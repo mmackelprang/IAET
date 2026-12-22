@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Catalog;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 using Iaet.Core.Models;
 using Iaet.JsAnalysis;
 using Microsoft.EntityFrameworkCore;
@@ -140,7 +141,7 @@ internal static class AnalyzeCommand
         };
 #pragma warning restore CA1308
 
-        await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(output, JsonOptions))
+        await AtomicFile.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(output, JsonOptions))
             .ConfigureAwait(false);
 
         Console.WriteLine();

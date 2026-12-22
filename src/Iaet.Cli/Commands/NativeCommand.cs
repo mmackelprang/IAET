@@ -103,10 +103,7 @@ internal static class NativeCommand
             {
                 var libs = NativeBinaryAnalyzer.DiscoverApkLibraries(Path.Combine(projectDir, "apk"));
                 if (libs.Count == 0)
-                {
-                    Console.WriteLine("No native libraries found under apk/. Pass --binary <path> or run 'iaet apk decompile' first.");
-                    return;
-                }
+                    throw new CliException("No native libraries found under apk/, so nothing was analyzed. Pass --binary <path> or run 'iaet apk decompile' first.");
                 Console.WriteLine($"Discovered {libs.Count} native librar{(libs.Count == 1 ? "y" : "ies")} in the APK (best ABI per library).");
                 targets.AddRange(libs.Select(l => (l.Path, (string?)l.Abi)));
             }
@@ -137,7 +134,7 @@ internal static class NativeCommand
             Directory.CreateDirectory(knowledgeDir);
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
             var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
-            await File.WriteAllTextAsync(
+            await AtomicFile.WriteAllTextAsync(
                 knowledgePath,
                 JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
                 ct).ConfigureAwait(false);
@@ -408,7 +405,7 @@ internal static class NativeCommand
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new
+        await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(new
         {
             updatedAt = DateTimeOffset.UtcNow,
             open = existing.Count(u => u.Status == UnknownStatus.Open),

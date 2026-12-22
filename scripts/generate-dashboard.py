@@ -347,6 +347,11 @@ def render_project_content(project):
     }
 
 
+def script_json(value):
+    """JSON for use inside a <script> element, where the text of a value must not be able to end the element."""
+    return json.dumps(value).replace('<', '\\u003c')
+
+
 def main():
     projects_root = '.iaet-projects'
 
@@ -446,8 +451,8 @@ def main():
 '''
 
     # Narrative + prompt data for JS
-    narrative_data = json.dumps({i: p['narrative'] for i, p in enumerate(projects)})
-    prompt_data = json.dumps({i: p['clientPrompt'] for i, p in enumerate(projects) if p['clientPrompt']})
+    narrative_data = script_json({i: p['narrative'] for i, p in enumerate(projects)})
+    prompt_data = script_json({i: p['clientPrompt'] for i, p in enumerate(projects) if p['clientPrompt']})
 
     page = f'''<!DOCTYPE html>
 <html lang="en">

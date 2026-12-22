@@ -4,7 +4,10 @@ using System.Net;
 using Iaet.Core.Abstractions;
 using Iaet.Crawler;
 using Iaet.Projects;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Playwright;
+using SQLitePCL;
 
 namespace Iaet.Cli;
 
@@ -22,7 +25,7 @@ internal static class CliRunner
 
             return await parsed.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
         {
             return 1;
         }
@@ -44,6 +47,14 @@ internal static class CliRunner
     {
         CliException or NavigationFailedException or InvalidDataException => ex.Message,
         IOException or UnauthorizedAccessException or HttpListenerException => ex.Message,
+        HttpRequestException => $"The request failed: {ex.Message}",
+        // HttpClient reports its timeout as a cancellation.
+        TimeoutException or OperationCanceledException { InnerException: TimeoutException } => $"Timed out: {ex.Message.Split('\n')[0].Trim()}",
+        DbUpdateException { InnerException: SqliteException inner } => Describe(inner),
+        // Only what the file or its use by another program causes. A wrong query is a defect.
+        SqliteException { SqliteErrorCode: raw.SQLITE_NOTADB or raw.SQLITE_CORRUPT or raw.SQLITE_CANTOPEN or raw.SQLITE_READONLY
+            or raw.SQLITE_BUSY or raw.SQLITE_LOCKED or raw.SQLITE_FULL or raw.SQLITE_IOERR } =>
+            $"The catalog database cannot be used: {ex.Message}",
         // Not every PlaywrightException: a mistake in our own calls is one too.
         PlaywrightException when ex.Message.Contains("Executable doesn't exist", StringComparison.Ordinal) =>
             "The Playwright browser is not installed. Run 'iaet doctor' to see how to install it.",

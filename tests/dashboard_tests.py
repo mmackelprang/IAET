@@ -173,3 +173,19 @@ class TestMain:
         generate_dashboard.main()
 
         assert os.path.isfile(os.path.join(project_dir, 'output', 'dashboard.html'))
+
+    def test_text_cannot_end_the_script_element(self, tmp_path, monkeypatch):
+        text = '</script><img src=x onerror=alert(1)><!--<script>'
+        project_dir = make_test_project(str(tmp_path))
+        with open(os.path.join(project_dir, 'output', 'narrative.md'), 'w') as f:
+            f.write(text)
+        monkeypatch.setattr(sys, 'argv', ['generate-dashboard.py', project_dir])
+
+        generate_dashboard.main()
+
+        with open(os.path.join(project_dir, 'output', 'dashboard.html'), encoding='utf-8') as f:
+            html = f.read()
+        line = next(l for l in html.splitlines() if 'const narrativeData = ' in l)
+        assert '<' not in line
+        assert json.loads(line.split(' = ', 1)[1].rstrip(';'))['0'] == text
+        assert 'onerror=alert(1)>' not in html.replace(line, '')

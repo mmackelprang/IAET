@@ -5,8 +5,10 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Iaet.Catalog;
+using Iaet.Catalog.Entities;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Core.Utilities;
@@ -192,7 +194,7 @@ internal static class ImportCommand
             var counts = await PersistAsync(iaetFile, services).ConfigureAwait(false);
             var sessionName = iaetFile.Session.Name ?? "unknown";
             await Console.Out.WriteLineAsync($"[{DateTimeOffset.UtcNow:HH:mm:ss}] Imported '{sessionName}': {counts}").ConfigureAwait(false);
-            return (200, new { ok = true, requestCount = counts.NewRequests + counts.KnownRequests, newRequestCount = counts.NewRequests, sessionName });
+            return (200, new { ok = true, requestCount = counts.NewRequests + counts.KnownRequests, newRequestCount = counts.NewRequests, differingRequestCount = counts.DifferingRequests, sessionName });
         }
 #pragma warning disable CA1031 // Without an answer the sender would wait forever, and the listener has to go on.
         catch (Exception ex)
@@ -223,20 +225,82 @@ internal static class ImportCommand
     private static readonly SemaphoreSlim ImportLock = new(1, 1);
 
     /// <summary>What an import added, and what the catalog already had.</summary>
-    private sealed record ImportCounts(int NewRequests, int KnownRequests, int NewStreams, int KnownStreams)
+    private sealed record ImportCounts(
+        int NewRequests, int KnownRequests, int DifferingRequests, int NewStreams, int KnownStreams, int DifferingStreams, bool SessionDiffers)
     {
         public override string ToString() =>
-            $"{NewRequests} new requests, {KnownRequests} already in the catalog; {NewStreams} new streams, {KnownStreams} already in the catalog";
+            $"{NewRequests} new requests, {KnownRequests} already in the catalog{Differing(DifferingRequests)}; "
+            + $"{NewStreams} new streams, {KnownStreams} already in the catalog{Differing(DifferingStreams)}"
+            + (SessionDiffers ? "; the session details differ from the stored version and were not updated" : string.Empty);
+
+        private static string Differing(int count) =>
+            count == 0 ? string.Empty : $" ({count} differ from the stored version and were not updated)";
     }
 
     /// <summary>
-    /// The id from the file. A missing or malformed one is derived from the content, so that importing the same file
-    /// again finds the same record.
+    /// True when the file has something else than the catalog for a record with the same id. Fields that the file does
+    /// not have were filled in at the first import and do not count.
     /// </summary>
-    private static Guid IdOrDerived(string? id, params object?[] content) =>
-        Guid.TryParse(id, out var parsed)
-            ? parsed
-            : new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(content)).AsSpan(0, 16));
+    private static bool Differs(RequestDto r, CapturedRequestEntity stored) =>
+        (r.HttpMethod ?? "GET") != stored.HttpMethod
+        || (r.Url ?? string.Empty) != stored.Url
+        || r.RequestBody != stored.RequestBody
+        || r.ResponseStatus != stored.ResponseStatus
+        || r.ResponseBody != stored.ResponseBody
+        || r.DurationMs != stored.DurationMs
+        || r.Tag != stored.Tag
+        || Differs(r.Timestamp, stored.Timestamp)
+        || Differs(r.RequestHeaders, stored.RequestHeaders)
+        || Differs(r.ResponseHeaders, stored.ResponseHeaders);
+
+    private static bool Differs(CapturedStream s, bool hasStart, CapturedStream stored) =>
+        s.Protocol != stored.Protocol
+        || s.Url != stored.Url
+        || (hasStart && s.StartedAt != stored.StartedAt)
+        || s.EndedAt != stored.EndedAt
+        || s.SamplePayloadPath != stored.SamplePayloadPath
+        || s.Tag != stored.Tag
+        || !SameJson(s.Metadata.Properties, stored.Metadata.Properties)
+        // A frame without a time gets the time of its import, so the times are left out.
+        || !JsonNode.DeepEquals(FrameContents(s), FrameContents(stored));
+
+    private static bool Differs(SessionDto s, CaptureSessionEntity stored) =>
+        (s.Name ?? stored.Name) != stored.Name
+        || (s.TargetApplication ?? stored.TargetApplication) != stored.TargetApplication
+        || (s.Profile ?? stored.Profile) != stored.Profile
+        || Differs(s.StartedAt, stored.StartedAt)
+        || Differs(s.StoppedAt, stored.StoppedAt);
+
+    private static bool Differs(string? text, DateTimeOffset? stored) =>
+        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time) && time != stored;
+
+    private static bool Differs(Dictionary<string, string>? headers, string? stored) =>
+        !JsonNode.DeepEquals(JsonSerializer.SerializeToNode(headers ?? []), JsonNode.Parse(stored ?? "{}"));
+
+    private static JsonNode? FrameContents(CapturedStream s) =>
+        JsonSerializer.SerializeToNode(s.Frames?.Select(f => new { f.Direction, f.TextPayload, f.BinaryPayload, f.SizeBytes }));
+
+    private static bool SameJson<T>(T a, T b) =>
+        JsonNode.DeepEquals(JsonSerializer.SerializeToNode(a), JsonSerializer.SerializeToNode(b));
+
+    /// <summary>
+    /// The id from the file. A missing or malformed one is derived from the whole content, so that importing the same
+    /// file again finds the same record. <paramref name="derived"/> has the ids derived so far: a record that a file
+    /// has twice was captured twice, and counts as two.
+    /// </summary>
+    private static Guid IdOrDerived<T>(string? id, Guid parent, T content, HashSet<Guid> derived)
+    {
+        if (Guid.TryParse(id, out var parsed))
+            return parsed;
+
+        for (var occurrence = 0; ; occurrence++)
+        {
+            var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { parent, occurrence, content }));
+            var result = new Guid(hash.AsSpan(0, 16));
+            if (derived.Add(result))
+                return result;
+        }
+    }
 
     private static async Task<ImportCounts> PersistAsync(
         IaetFileDto iaetFile, IServiceProvider services)
@@ -250,10 +314,12 @@ internal static class ImportCommand
 
         // Persist session
         var sessionDto = iaetFile.Session ?? throw new InvalidOperationException("Missing session object in .iaet.json");
-        var sessionId  = IdOrDerived(sessionDto.Id, sessionDto.Id, sessionDto.Name, sessionDto.TargetApplication, sessionDto.StartedAt);
+        var sessionId  = IdOrDerived(sessionDto.Id, Guid.Empty, new { iaetFile.Session, iaetFile.Requests, iaetFile.Streams }, []);
+        var derived    = new HashSet<Guid>();
 
         // Check if session already exists; skip if so
-        if (!await db.Sessions.AnyAsync(s => s.Id == sessionId).ConfigureAwait(false))
+        var storedSession = await db.Sessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == sessionId).ConfigureAwait(false);
+        if (storedSession is null)
         {
             await catalog.SaveSessionAsync(new CaptureSessionInfo
             {
@@ -267,13 +333,16 @@ internal static class ImportCommand
         }
 
         // Persist requests
-        int newRequests = 0, knownRequests = 0, newStreams = 0, knownStreams = 0;
-        foreach (var (index, r) in (iaetFile.Requests ?? []).Index())
+        int newRequests = 0, knownRequests = 0, differingRequests = 0, newStreams = 0, knownStreams = 0, differingStreams = 0;
+        foreach (var r in iaetFile.Requests ?? [])
         {
-            var reqId = IdOrDerived(r.Id, sessionId, r.Id, index, r.Timestamp, r.HttpMethod, r.Url);
-            if (await db.Requests.AnyAsync(known => known.Id == reqId).ConfigureAwait(false))
+            var reqId = IdOrDerived(r.Id, sessionId, r, derived);
+            var stored = await db.Requests.AsNoTracking().FirstOrDefaultAsync(known => known.Id == reqId).ConfigureAwait(false);
+            if (stored is not null)
             {
                 knownRequests++;
+                if (Differs(r, stored))
+                    differingRequests++;
                 continue;
             }
 
@@ -296,14 +365,9 @@ internal static class ImportCommand
         }
 
         // Persist streams (Phase 2 data — best-effort; skip unknown protocols)
-        foreach (var (index, s) in (iaetFile.Streams ?? []).Index())
+        foreach (var s in iaetFile.Streams ?? [])
         {
-            var streamId = IdOrDerived(s.Id, sessionId, s.Id, index, s.StartedAt, s.Protocol, s.Url);
-            if (await db.Streams.AnyAsync(known => known.Id == streamId).ConfigureAwait(false))
-            {
-                knownStreams++;
-                continue;
-            }
+            var streamId = IdOrDerived(s.Id, sessionId, s, derived);
 
             if (!Enum.TryParse<StreamProtocol>(s.Protocol, ignoreCase: true, out var proto))
                 proto = StreamProtocol.Unknown;
@@ -311,7 +375,7 @@ internal static class ImportCommand
             DateTimeOffset.TryParse(s.StartedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var streamStart);
             DateTimeOffset.TryParse(s.EndedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var streamEnd);
 
-            await streamCatalog.SaveStreamAsync(new CapturedStream
+            var stream = new CapturedStream
             {
                 Id        = streamId,
                 SessionId = sessionId,
@@ -323,11 +387,22 @@ internal static class ImportCommand
                 Frames    = BuildFrames(s.Frames),
                 SamplePayloadPath = s.SamplePayloadPath,
                 Tag       = s.Tag,
-            }).ConfigureAwait(false);
+            };
+            if (await streamCatalog.GetStreamByIdAsync(streamId).ConfigureAwait(false) is { } storedStream)
+            {
+                knownStreams++;
+                if (Differs(stream, streamStart != default, storedStream))
+                    differingStreams++;
+                continue;
+            }
+
+            await streamCatalog.SaveStreamAsync(stream).ConfigureAwait(false);
             newStreams++;
         }
 
-        return new ImportCounts(newRequests, knownRequests, newStreams, knownStreams);
+        return new ImportCounts(
+            newRequests, knownRequests, differingRequests, newStreams, knownStreams, differingStreams,
+            SessionDiffers: storedSession is not null && Differs(sessionDto, storedSession));
     }
 
     private static List<StreamFrame>? BuildFrames(List<StreamFrameDto>? frames)

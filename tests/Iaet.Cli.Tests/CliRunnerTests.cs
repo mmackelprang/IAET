@@ -7,8 +7,11 @@ using Iaet.Cli.Commands;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Projects;
+using Iaet.Secrets;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Iaet.Cli.Tests;
 
@@ -31,6 +34,7 @@ public sealed class CliRunnerTests : IDisposable
         services.AddLogging();
         services.AddIaetCatalog($"DataSource={Path.Combine(_dir.FullName, "catalog.db")};Pooling=False");
         services.AddIaetProjects(Path.Combine(_dir.FullName, "projects"));
+        services.AddIaetSecrets(Path.Combine(_dir.FullName, "projects"));
         _services = services.BuildServiceProvider();
     }
 
@@ -183,8 +187,8 @@ public sealed class CliRunnerTests : IDisposable
         var first = await PostAsync(Capture);
         var repeat = await PostAsync(Capture);
 
-        first.Should().Be((200, """{"ok":true,"requestCount":2,"newRequestCount":2,"sessionName":"s"}"""));
-        repeat.Should().Be((200, """{"ok":true,"requestCount":2,"newRequestCount":0,"sessionName":"s"}"""));
+        first.Should().Be((200, """{"ok":true,"requestCount":2,"newRequestCount":2,"differingRequestCount":0,"sessionName":"s"}"""));
+        repeat.Should().Be((200, """{"ok":true,"requestCount":2,"newRequestCount":0,"differingRequestCount":0,"sessionName":"s"}"""));
     }
 
     [Theory]
@@ -284,4 +288,107 @@ public sealed class CliRunnerTests : IDisposable
     [Fact]
     public void Dashboard_generator_is_embedded() =>
         DashboardCommand.ReadScript().Should().Contain("def main(");
+
+    [Fact]
+    public async Task Captures_without_ids_are_the_same_only_when_all_their_content_is()
+    {
+        const string Ok = """{"session":{"name":"s"},"requests":[{"url":"https://x/a","responseStatus":200,"responseBody":"one"}]}""";
+        var failed = Ok.Replace("200", "500", StringComparison.Ordinal);
+
+        await PostAsync(Ok);
+        var other = await PostAsync(failed);
+        var repeat = await PostAsync(Ok);
+
+        other.Body.Should().Contain("\"newRequestCount\":1");
+        repeat.Body.Should().Contain("\"newRequestCount\":0,\"differingRequestCount\":0");
+        using var scope = _services.CreateScope();
+        (await scope.ServiceProvider.GetRequiredService<CatalogDbContext>().Sessions.CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Identical_requests_without_ids_in_one_capture_are_all_kept()
+    {
+        const string Request = """{"url":"https://x/a","responseStatus":200}""";
+        var twice = $$"""{"session":{"id":"{{Guid.NewGuid()}}"},"requests":[{{Request}},{{Request}}]}""";
+
+        (await PostAsync(twice)).Body.Should().Contain("\"newRequestCount\":2");
+        (await PostAsync(twice)).Body.Should().Contain("\"newRequestCount\":0,\"differingRequestCount\":0");
+    }
+
+    [Theory]
+    [InlineData("\"responseStatus\":200", "\"responseStatus\":500")]
+    [InlineData("\"httpMethod\":\"GET\"", "\"httpMethod\":\"PUT\"")]
+    [InlineData("\"responseStatus\":200", "\"responseStatus\":200,\"responseBody\":\"later\"")]
+    [InlineData("\"responseStatus\":200", "\"responseStatus\":200,\"responseHeaders\":{\"a\":\"b\"}")]
+    public async Task A_known_request_with_other_content_is_reported(string stored, string changed)
+    {
+        var capture = $$"""{"session":{"id":"{{Guid.NewGuid()}}"},"requests":[{"id":"{{Guid.NewGuid()}}","httpMethod":"GET","url":"https://x/a","responseStatus":200}]}""";
+        await PostAsync(capture);
+
+        var (status, body) = await PostAsync(capture.Replace(stored, changed, StringComparison.Ordinal));
+
+        status.Should().Be(200);
+        body.Should().Contain("\"newRequestCount\":0,\"differingRequestCount\":1");
+    }
+
+    [Theory]
+    [InlineData("secrets get --project app --key NOPE", "Secret 'NOPE' not found")]
+    [InlineData("native analyze --project app", "nothing was analyzed")]
+    public async Task Finding_nothing_is_a_failure(string commandLine, string message)
+    {
+        await CreateProjectAsync("app");
+
+        var (exit, error) = await RunAsync(commandLine?.Split(' ') ?? []);
+
+        exit.Should().Be(1);
+        error.Should().Contain(message).And.NotContain("\n");
+    }
+
+    [Fact]
+    public void Network_and_database_file_errors_are_expected()
+    {
+        CliRunner.Describe(new HttpRequestException("refused")).Should().Contain("refused");
+        CliRunner.Describe(new TaskCanceledException("slow", new TimeoutException())).Should().StartWith("Timed out");
+        CliRunner.Describe(new SqliteException("no database", 26)).Should().Contain("catalog database");
+        CliRunner.Describe(new DbUpdateException("x", new SqliteException("busy", 5))).Should().Contain("busy");
+        CliRunner.Describe(new SqliteException("no such column", 1)).Should().BeNull();
+        CliRunner.Describe(new DbUpdateException("x", new SqliteException("constraint", 19))).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_catalog_that_is_not_a_database_prints_one_line()
+    {
+        WriteFile("catalog.db", new string('x', 4096));
+
+        var (exit, error) = await RunAsync("import", "--file", WriteFile("c.iaet.json", Capture));
+
+        exit.Should().Be(1);
+        error.Should().StartWith("Error: The catalog database cannot be used").And.NotContain("\n");
+    }
+
+    [Fact]
+    public async Task Stopping_a_capture_saves_first_and_then_reports_what_is_missing()
+    {
+        var steps = new List<string>();
+        var session = Substitute.For<ICaptureSession>();
+        session.GetCapturedRequestsAsync(Arg.Any<CancellationToken>()).Returns(One());
+        session.When(s => s.StopAsync(Arg.Any<CancellationToken>())).Do(_ => steps.Add("stop"));
+        session.Warnings.Returns(_ => { steps.Add("warnings"); return []; });
+        var catalog = Substitute.For<IEndpointCatalog>();
+        catalog.When(c => c.SaveRequestAsync(Arg.Any<CapturedRequest>(), Arg.Any<CancellationToken>())).Do(_ => steps.Add("save"));
+
+        await CaptureCommand.SaveAndStopAsync(session, catalog);
+
+        steps.Should().Equal("save", "stop", "warnings");
+
+        static async IAsyncEnumerable<CapturedRequest> One()
+        {
+            await Task.Yield();
+            yield return new CapturedRequest
+            {
+                Id = Guid.NewGuid(), SessionId = Guid.NewGuid(), Timestamp = DateTimeOffset.UtcNow, HttpMethod = "GET", Url = "https://x",
+                RequestHeaders = new Dictionary<string, string>(), ResponseStatus = 200, ResponseHeaders = new Dictionary<string, string>(), DurationMs = 1,
+            };
+        }
+    }
 }

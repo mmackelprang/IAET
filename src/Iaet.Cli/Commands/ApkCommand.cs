@@ -34,12 +34,16 @@ internal static class ApkCommand
     };
 
     /// <summary>Adds results to a knowledge file without losing what people or agents wrote there.</summary>
-    private static Task SaveKnowledgeAsync(string knowledgeDir, string file, object content, bool refreshFacts = true) =>
-        KnowledgeMerger.MergeFileAsync(
+    private static async Task SaveKnowledgeAsync(string knowledgeDir, string file, object content, bool refreshFacts = true)
+    {
+        var kept = await KnowledgeMerger.MergeFileAsync(
             Path.Combine(knowledgeDir, file),
             JsonSerializer.SerializeToNode(content, JsonOptions)!.AsObject(),
             EntryIdentity,
-            refreshFacts);
+            refreshFacts).ConfigureAwait(false);
+        foreach (var line in kept)
+            Console.WriteLine($"  {line}");
+    }
 
     internal static Command Create(IServiceProvider services)
     {
