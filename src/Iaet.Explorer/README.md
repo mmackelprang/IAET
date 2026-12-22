@@ -13,6 +13,7 @@
 - **Replay** — one-click replay of any captured request with live diff results
 - **Export downloads** — download session data as Markdown report, HTML, OpenAPI YAML, Postman collection, C# client, or HAR
 - **Native tab** (dashboard): application files, exports, imports, and searchable functions with pseudocode
+- **Report tab** (dashboard): `output/native-report.md`, when it exists
 - **Streams viewer** — WebSocket, SSE, and other captured data stream details with frame history
 
 ## Usage

@@ -7,8 +7,9 @@ using Iaet.Schema;
 using Iaet.Export;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Iaet.Explorer;
 
@@ -38,16 +39,23 @@ public static class ExplorerApp
 
     internal static WebApplication Build(WebApplicationBuilder builder, string? dbPath, string projectsRoot)
     {
+        // Captures are private, and a web page elsewhere can point its own host name at this computer to read them
+        // (DNS rebinding). So only the names of this computer are accepted.
+        builder.Services.Configure<HostFilteringOptions>(options =>
+        {
+            options.AllowedHosts = ["localhost", "127.0.0.1", "[::1]"];
+            options.AllowEmptyHosts = false;
+        });
         // The host is the CLI, so the framework does not find the pages of this assembly on its own.
         builder.Services.AddRazorPages().AddApplicationPart(typeof(ExplorerApp).Assembly);
         if (dbPath is not null)
         {
-            builder.Services.AddIaetCatalog($"DataSource={dbPath}");
+            builder.Services.AddIaetCatalog(CatalogFile.ConnectionString(dbPath));
         }
         else
         {
-            builder.Services.AddSingleton<IEndpointCatalog, EmptyCatalog>();
-            builder.Services.AddSingleton<IStreamCatalog, EmptyCatalog>();
+            builder.Services.TryAddSingleton<IEndpointCatalog, EmptyCatalog>();
+            builder.Services.TryAddSingleton<IStreamCatalog, EmptyCatalog>();
         }
         builder.Services.AddIaetSchema();
         builder.Services.AddIaetReplay();
@@ -56,7 +64,6 @@ public static class ExplorerApp
 
         var app = builder.Build();
 
-        app.UseStaticFiles();
         app.UseRouting();
         app.MapRazorPages();
 
@@ -69,18 +76,15 @@ public static class ExplorerApp
         ProjectsApi.Map(app);
         NativeApi.Map(app);
 
-        // Serve dashboard SPA at /dashboard — embedded as a resource for global tool compatibility
-        app.MapGet("/dashboard", () =>
-        {
-            using var stream = typeof(ExplorerApp).Assembly.GetManifestResourceStream("Iaet.Explorer.wwwroot.dashboard.html");
-            if (stream is null)
-                return Results.NotFound("dashboard.html not found as embedded resource.");
-
-            using var reader = new StreamReader(stream);
-            var html = reader.ReadToEnd();
-            return Results.Content(html, "text/html");
-        });
+        // Static files are embedded, because the global tool has no wwwroot folder and the current folder is the user's.
+        app.MapGet("/dashboard", () => Embedded("dashboard.html", "text/html"));
+        app.MapGet("/css/site.css", () => Embedded("css.site.css", "text/css"));
 
         return app;
     }
+
+    private static IResult Embedded(string name, string contentType) =>
+        typeof(ExplorerApp).Assembly.GetManifestResourceStream("Iaet.Explorer.wwwroot." + name) is { } stream
+            ? Results.Stream(stream, contentType + "; charset=utf-8")
+            : Results.NotFound(name + " not found as embedded resource.");
 }

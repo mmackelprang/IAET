@@ -7,9 +7,10 @@
     <NoWarn>$(NoWarn);CA1515</NoWarn>
   </PropertyGroup>
 
-  <!-- Embed dashboard.html as a resource so it's available in global tool deployments -->
+  <!-- Embed the static files as resources so they are available in global tool deployments -->
   <ItemGroup>
     <EmbeddedResource Include="wwwroot\dashboard.html" />
+    <EmbeddedResource Include="wwwroot\css\site.css" />
   </ItemGroup>
 
   <ItemGroup>

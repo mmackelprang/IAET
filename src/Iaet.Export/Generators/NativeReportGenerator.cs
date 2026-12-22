@@ -10,6 +10,9 @@ namespace Iaet.Export.Generators;
 /// </summary>
 public static class NativeReportGenerator
 {
+    /// <summary>For the command output next to the report and the prompt.</summary>
+    public const string RedactionNotice = SecretRedactor.Notice;
+
     private const int MaxFiles = 60;
     private const int MaxLibraries = 60;
     private const int MaxExports = 150;
@@ -33,11 +36,16 @@ public static class NativeReportGenerator
         /// <summary>Without copies of the same file, which would only repeat the details.</summary>
         private readonly List<NativeBinaryInfo> _distinct = knowledge.Binaries.DistinctBy(b => b.Sha256).ToList();
 
+        /// <summary>Texts quoted in the overview, which the list of texts does not repeat.</summary>
+        private readonly HashSet<string> _quoted = new(StringComparer.Ordinal);
+
         public string Write()
         {
             Line($"# {NativeFacts.Prose(projectName)}: what its files show");
             Line();
             Line("IAET made this document by reading the files. Nothing was run. Names and texts in `code style` are quoted from the files and may be wrong or misleading.");
+            Line();
+            Line("Values that look like credentials are replaced with `[REDACTED]`. This is best effort: **read this document for secrets before you share it.**");
             Line();
             Line("| Label | Meaning |");
             Line("|---|---|");
@@ -61,9 +69,14 @@ public static class NativeReportGenerator
 
         private void Line(string text = "") => _sb.Append(text).Append('\n');
 
-        private string Name(NativeBinaryInfo binary) => NativeFacts.Code(knowledge.DisplayName(binary));
+        private string Name(NativeBinaryInfo binary) => NativeFacts.Code(knowledge.DisplayName(binary)) + (knowledge.IsOutsideApp(binary) ? NativeKnowledge.OutsideAppRemark : string.Empty);
 
-        private static string More(int total, int shown, string what) => total > shown ? $" {total - shown} more {what} are in the knowledge files." : string.Empty;
+        private static string More(int total, int shown, string singular, string? plural = null) => total > shown
+            ? $" {NativeFacts.Count(total - shown, "more " + singular, "more " + (plural ?? singular + "s"))} {(total - shown == 1 ? "is" : "are")} in the knowledge files."
+            : string.Empty;
+
+        /// <summary>", and 3 more" for a list in a sentence that shows only its start.</summary>
+        private static string AndMore(int total, int shown) => total > shown ? $" and {total - shown} more" : string.Empty;
 
         // ------------------------------------------------------------------
 
@@ -74,36 +87,53 @@ public static class NativeReportGenerator
             if (_app is not null)
             {
                 var kinds = _app.KindCounts.Select(k => $"{k.Value} {KindName(k.Key)}");
-                Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder))} holds {_app.TotalFiles} files: {string.Join(", ", kinds)}.");
+                Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
                 var main = _app.Files.Where(f => f.IsMain).ToList();
+                var unread = _app.KindCounts.GetValueOrDefault(AppFileKind.Unreadable);
                 Line(main.Count == 0
-                    ? "- **Observed:** No program file was found, only libraries or other files."
+                    ? $"- **Observed:** No program file was found{(unread > 0 ? $", but {NativeFacts.Count(unread, "file")} could not be opened and may be one" : ", only libraries or other files")}."
                     : $"- **Inferred:** {(main.Count == 1 ? "The main program is" : "The main programs are")} {string.Join(", ", main.Take(8).Select(DescribeProgram))}{(main.Count > 8 ? $" and {main.Count - 8} more" : string.Empty)}. This is a guess from the file layout; see [Files](#files).");
                 foreach (var file in main.Where(f => f.StatedAs is not null).Take(8))
                     Line($"- **Observed:** The version information in {NativeFacts.Code(file.Path)} calls it {NativeFacts.Code(file.StatedAs!)}.");
+                if (main.Count(f => f.StatedAs is not null) is > 8 and var stated)
+                    Line($"- The names that {NativeFacts.Count(stated - 8, "more main program")} state are in the knowledge files.");
                 Runtimes(main);
+                var foreign = _binaries.Where(knowledge.IsOutsideApp).ToList();
+                if (foreign.Count > 0)
+                    Line($"- **Not part of the application:** This project also holds the analysis of {string.Join(", ", foreign.Take(8).Select(b => NativeFacts.Code(knowledge.DisplayName(b))))}{AndMore(foreign.Count, 8)}, analyzed on its own or from an APK.");
             }
             else
             {
                 Line($"- **Observed:** {_binaries.Count} {(_binaries.Count == 1 ? "file was" : "files were")} analyzed: {string.Join(", ", _binaries.Take(8).Select(b => $"{Name(b)} ({NativeFacts.DescribeMachine(b)})"))}{(_binaries.Count > 8 ? $" and {_binaries.Count - 8} more" : string.Empty)}.");
             }
 
-            foreach (var (binary, used) in _binaries.Select(b => (b, Used: OwnLibraries(b))).Where(x => x.Used.Count > 0).Take(MaxDetailedBinaries))
-                Line($"- **Observed:** {Name(binary)} uses {string.Join(", ", used.Select(u => NativeFacts.Code(u)))}{(_app is null ? ", which was analyzed too" : " from the same application")}.");
+            var application = _binaries.Where(b => !knowledge.IsOutsideApp(b)).ToList();
+            var uses = application.Select(b => (Binary: b, Used: OwnLibraries(b))).Where(x => x.Used.Count > 0).ToList();
+            foreach (var (binary, used) in uses.Take(MaxDetailedBinaries))
+                Line($"- **Inferred:** {Name(binary)} uses {string.Join(", ", used.Select(u => NativeFacts.Code(u)))}{(_app is null ? ", which was analyzed too" : " from the same application")}. It asks for a library with that name.");
+            if (uses.Count > MaxDetailedBinaries)
+                Line($"- {uses.Count - MaxDetailedBinaries} more files use a library of their own; see [Libraries](#libraries-it-uses).");
 
-            var purposes = _binaries.SelectMany(b => b.NeededLibraries)
+            var purposes = application.SelectMany(b => b.NeededLibraries)
                 .Select(l => (Library: NativeFacts.FileName(l), Purpose: NativeFacts.PurposeOf(l)))
                 .Where(x => x.Purpose is not null && x.Purpose != NativeFacts.GeneralPurpose)
                 .GroupBy(x => x.Purpose!, x => x.Library, StringComparer.Ordinal)
-                .Select(g => $"{g.Key} ({string.Join(", ", g.Distinct(StringComparer.OrdinalIgnoreCase).Take(3).Select(l => NativeFacts.Code(l)))})")
+                .Select(g => (Purpose: g.Key, Libraries: g.Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+                .Select(g => $"{g.Purpose} ({string.Join(", ", g.Libraries.Take(3).Select(l => NativeFacts.Code(l)))}{AndMore(g.Libraries.Count, 3)})")
                 .ToList();
             if (purposes.Count > 0)
                 Line($"- **Inferred:** The libraries it uses are usually for: {string.Join("; ", purposes)}.");
-            foreach (var copies in _binaries.GroupBy(b => b.Sha256, StringComparer.Ordinal).Where(g => g.Count() > 1).Take(MaxDetailedBinaries))
-                Line($"- **Observed:** {string.Join(" and ", copies.Take(5).Select(Name))} are identical. The details below cover only the first.");
+            foreach (var copies in _binaries.GroupBy(b => b.Sha256, StringComparer.Ordinal).Where(g => g.Count() > 1))
+                Line($"- **Observed:** {string.Join(" and ", copies.Take(5).Select(Name))}{AndMore(copies.Count(), 5)} are identical. The details below cover only the first.");
             var exporting = _binaries.Where(b => b.Exports.Count > 0).ToList();
             if (exporting.Count > 0)
                 Line($"- **Observed:** Functions offered to other programs: {string.Join(", ", exporting.Take(8).Select(b => $"{b.Exports.Count} by {Name(b)}"))}{(exporting.Count > 8 ? $" and more by {exporting.Count - 8} other files" : string.Empty)}.");
+            var bindings = _distinct.Sum(b => b.JniBindings.Count);
+            if (bindings > 0)
+                Line($"- **Observed:** {NativeFacts.Count(bindings, "function")} can be called from Java by name. The list is in the knowledge files.");
+            var uuids = _distinct.Sum(b => b.BleUuids.Count);
+            if (uuids > 0)
+                Line($"- **Observed:** The files hold {NativeFacts.Count(uuids, "text")} in the form of a Bluetooth identifier. The list is in the knowledge files.");
             Line();
             SelfDescriptions();
         }
@@ -117,9 +147,13 @@ public static class NativeReportGenerator
                 if (dotNet.Contains(assembly))
                     Line($"- **Inferred:** {NativeFacts.Code(starter.Path)} only starts the .NET program in {NativeFacts.Code(assembly)}. The logic of the application is there, and this document does not cover it.");
             }
+            foreach (var bundle in _app.Files.Where(f => f.IsDotNetBundle))
+                Line($"- **Observed:** {NativeFacts.Code(bundle.Path)} is a .NET program packed into a single file. Its own code is .NET code inside that file, and this document does not cover it. What is listed for it is mostly the .NET runtime.");
             if (main.Any(f => f.Kind == AppFileKind.DotNet))
                 Line("- **Observed:** A main program is a .NET file. This document does not cover the code in .NET files.");
-            if (_app.KindCounts.GetValueOrDefault(AppFileKind.ElectronArchive) > 0)
+            if (_app.UnpackedElectronApp is not null)
+                Line($"- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the folder {NativeFacts.Code(_app.UnpackedElectronApp)}, and this document does not cover it.");
+            else if (_app.KindCounts.GetValueOrDefault(AppFileKind.ElectronArchive) > 0)
                 Line("- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the archive, and this document does not cover it.");
         }
 
@@ -136,7 +170,7 @@ public static class NativeReportGenerator
         }
 
         private HashSet<string> OwnFiles() =>
-            (_app?.Files.Select(f => f.Path) ?? _binaries.Select(b => b.Path)).Select(NativeFacts.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            (_app?.Files.Where(f => f.Kind is AppFileKind.Native or AppFileKind.DotNet).Select(f => f.Path) ?? _binaries.Select(b => b.Path)).Select(NativeFacts.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         private void SelfDescriptions()
         {
@@ -154,11 +188,12 @@ public static class NativeReportGenerator
             NativeBinaryInfo? previous = null;
             foreach (var (binary, text) in texts)
             {
+                _quoted.Add(text);
                 if (binary != previous)
                     Line($"{Name(binary)}:\n");
                 previous = binary;
                 var shown = NativeFacts.Redact(NativeFacts.Unescape(text)).Trim();
-                Line(NativeFacts.Fence(shown.Length > 1500 ? shown[..1500] + "..." : shown));
+                Line(NativeFacts.Fence(shown.Length > 1500 ? shown[..1500] + "\n(cut by IAET)" : shown));
                 Line();
             }
         }
@@ -183,10 +218,12 @@ public static class NativeReportGenerator
                 }
                 Line();
                 if (code.Count > MaxFiles)
-                    Line($"The table shows {MaxFiles} files.{More(code.Count, MaxFiles, "code files")}\n");
+                    Line($"The table shows {MaxFiles} files.{More(code.Count, MaxFiles, "file")}\n");
             }
             if (_app.NotAnalyzed.Count > 0)
             {
+                if (_app.FilesNotListed > 0)
+                    Line($"The knowledge files list {_app.Files.Count} files and only count the other {_app.FilesNotListed}.\n");
                 Line("All files that were not analyzed, by reason:");
                 Line();
                 foreach (var (reason, count) in _app.NotAnalyzed)
@@ -244,11 +281,11 @@ public static class NativeReportGenerator
                     var examples = functions.Count == 0
                         ? "not recorded per library"
                         : $"{functions.Count}: {string.Join(", ", functions.Take(5).Select(f => NativeFacts.Code(f, 60)))}{(functions.Count > 5 ? ", ..." : string.Empty)}";
-                    Line($"| {NativeFacts.Code(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(Name))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? (_app is null ? "analyzed here; " : "part of this application; ") : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
+                    Line($"| {NativeFacts.Code(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(Name))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? (_app is null ? "analyzed here; " : "a file of this application has this name; ") : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
                 }
                 Line();
                 if (uses.Count > MaxLibraries)
-                    Line($"The table shows {MaxLibraries} libraries.{More(uses.Count, MaxLibraries, "libraries")}\n");
+                    Line($"The table shows {MaxLibraries} libraries.{More(uses.Count, MaxLibraries, "library", "libraries")}\n");
             }
 
             var embedded = _distinct.SelectMany(b => b.Libraries.Select(l => (Binary: b, Library: l))).ToList();
@@ -257,7 +294,9 @@ public static class NativeReportGenerator
             Line("Known open source code that seems to be used or built in, **inferred** from texts and names:");
             Line();
             foreach (var (binary, library) in embedded.Take(MaxLibraries))
-                Line($"- {NativeFacts.Prose(library.Library)}{(library.Version is null ? string.Empty : $" {NativeFacts.Prose(library.Version)}")} in {Name(binary)}, {ConfidenceName(library.Confidence)} confidence ({string.Join(", ", library.MatchedIndicators.Take(3).Select(i => NativeFacts.Code(i, 60)))})");
+                Line($"- {NativeFacts.Prose(library.Library)}{(library.Version is null ? string.Empty : $" {NativeFacts.Prose(library.Version)}")} in {Name(binary)}, {ConfidenceName(library.Confidence)} confidence ({string.Join(", ", library.MatchedIndicators.Take(3).Select(i => NativeFacts.Code(i, 60)))}{AndMore(library.MatchedIndicators.Count, 3)})");
+            if (embedded.Count > MaxLibraries)
+                Line($"-{More(embedded.Count, MaxLibraries, "entry", "entries")}");
             Line();
         }
 
@@ -288,9 +327,9 @@ public static class NativeReportGenerator
                 var exports = NativeFacts.WithoutAliases(binary.Exports);
                 var names = exports.OrderBy(e => e.Name, StringComparer.Ordinal).Take(MaxExports)
                     .Select(e => NativeFacts.Code(e.Name, 100) + (e.ForwardsTo is null ? string.Empty : $" (passed on to {NativeFacts.Code(e.ForwardsTo, 100)})"));
-                Line($"{string.Join(", ", names)}.{More(exports.Count, MaxExports, "names")}");
+                Line($"{string.Join(", ", names)}.{More(exports.Count, MaxExports, "name")}");
                 if (exports.Count < binary.Exports.Count)
-                    Line($"\nNot shown: {binary.Exports.Count - exports.Count} second names of the same functions, such as `name@8`.");
+                    Line($"\nNot shown: {NativeFacts.Count(binary.Exports.Count - exports.Count, "second name")} of the same functions, such as `name@8`.");
                 Line();
             }
         }
@@ -302,23 +341,26 @@ public static class NativeReportGenerator
             var urls = _distinct.SelectMany(b => b.Urls.Select(u => (Binary: b, Url: u)))
                 .Where(x => x.Url.Confidence != ConfidenceLevel.Low)
                 .GroupBy(x => x.Url.Url, StringComparer.Ordinal).ToList();
+            var doubtful = _distinct.Sum(b => b.Urls.Count(u => u.Confidence == ConfidenceLevel.Low));
             if (urls.Count > 0)
             {
                 Line("**Observed** web addresses. They are in the file; that does not show that the program contacts them.");
                 Line();
                 foreach (var url in urls.Take(40))
-                    Line($"- {NativeFacts.Code(url.Key)} in {string.Join(", ", url.Select(x => x.Binary).Distinct().Take(3).Select(Name))}");
+                    Line($"- {NativeFacts.Code(url.Key)} in {string.Join(", ", url.Select(x => x.Binary).Distinct().Take(3).Select(Name))}{AndMore(url.Select(x => x.Binary).Distinct().Count(), 3)}");
                 if (urls.Count > 40)
-                    Line($"-{More(urls.Count, 40, "addresses")}");
+                    Line($"-{More(urls.Count, 40, "address", "addresses")}");
                 Line();
             }
+            if (doubtful > 0)
+                Line($"{NativeFacts.Count(doubtful, "doubtful address", "doubtful addresses")} (short or incomplete) {(doubtful == 1 ? "is" : "are")} only in the knowledge files.\n");
 
             var any = false;
-            foreach (var binary in _distinct.Take(MaxDetailedBinaries))
+            var withTexts = _distinct
+                .Select(b => (Binary: b, Texts: NativeFacts.NotableStrings(b).Where(t => !_quoted.Contains(t)).ToList()))
+                .Where(x => x.Texts.Count > 0).ToList();
+            foreach (var (binary, texts) in withTexts.Take(MaxDetailedBinaries))
             {
-                var texts = NativeFacts.NotableStrings(binary).Where(t => !NativeFacts.IsSelfDescription(t)).ToList();
-                if (texts.Count == 0)
-                    continue;
                 if (!any)
                 {
                     Line("**Observed** texts that functions refer to, such as messages. `%s` and `%d` stand for values that the program fills in.");
@@ -330,9 +372,11 @@ public static class NativeReportGenerator
                 foreach (var text in texts.Take(MaxTexts))
                     Line($"- {NativeFacts.Code(NativeFacts.Unescape(text))}");
                 if (texts.Count > MaxTexts)
-                    Line($"-{More(texts.Count, MaxTexts, "texts")}");
+                    Line($"-{More(texts.Count, MaxTexts, "text")}");
                 Line();
             }
+            if (withTexts.Count > MaxDetailedBinaries)
+                Line($"Texts of {NativeFacts.Count(withTexts.Count - MaxDetailedBinaries, "more file")} are in the knowledge files.\n");
             if (!any && urls.Count == 0)
                 Line("None were found. Only web addresses and texts that a decompiled function refers to are recorded.\n");
         }
@@ -353,11 +397,12 @@ public static class NativeReportGenerator
             foreach (var binary in detailed.Take(MaxDetailedBinaries))
             {
                 var exported = NativeFacts.ExportedNames(binary);
-                Line($"### {Name(binary)}: {binary.Functions.Count} entries, {Math.Min(MaxFunctions, binary.Functions.Count)} shown");
+                var notable = NativeFacts.NotableFunctions(binary).ToList();
+                Line($"### {Name(binary)}: {NativeFacts.FunctionCount(binary)}, {Math.Min(MaxFunctions, notable.Count)} shown");
                 Line();
                 Line("| Function | Address | Decompiled | Texts it refers to |");
                 Line("|---|---|---|---|");
-                foreach (var function in NativeFacts.NotableFunctions(binary).Take(MaxFunctions))
+                foreach (var function in notable.Take(MaxFunctions))
                 {
                     var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.Code(NativeFacts.Unescape(t), 60));
                     Line($"| {NativeFacts.Code(function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} | {NativeFacts.Code(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? "not stated")} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
@@ -365,7 +410,7 @@ public static class NativeReportGenerator
                 Line();
             }
             if (detailed.Count > MaxDetailedBinaries)
-                Line($"Functions of {detailed.Count - MaxDetailedBinaries} more files are in the knowledge files.\n");
+                Line($"Functions of {NativeFacts.Count(detailed.Count - MaxDetailedBinaries, "more file")} are in the knowledge files.\n");
             Line("To read one function, run `iaet native function --project <name> --name <function or address>`.");
             Line();
         }
@@ -379,7 +424,7 @@ public static class NativeReportGenerator
             Line("- Nothing was run, so this document cannot say what happens at run time: which functions are used, which files or servers are opened, and what a user sees.");
             var skipped = _app?.NotAnalyzed.Values.Sum() ?? 0;
             if (skipped > 0)
-                Line($"- {skipped} of {_app!.TotalFiles} files were not analyzed; see [Files](#files).");
+                Line($"- {skipped} of {NativeFacts.Count(_app!.TotalFiles, "file")} {(skipped == 1 ? "was" : "were")} not analyzed; see [Files](#files).");
             var shared = _distinct.Count < 2
                 ? []
                 : _distinct[0].Limitations.Where(l => _distinct.All(b => b.Limitations.Contains(l, StringComparer.Ordinal))).ToHashSet(StringComparer.Ordinal);
@@ -399,7 +444,7 @@ public static class NativeReportGenerator
             foreach (var unknown in knowledge.OpenUnknowns.Take(50))
                 Line($"- {NativeFacts.Prose(unknown.Question.TrimEnd() is var q && q.EndsWith('?') || q.EndsWith('.') ? q : q + ".")}{(unknown.SuggestedAction is null ? string.Empty : $" Next step: {NativeFacts.Prose(unknown.SuggestedAction)}")}");
             if (knowledge.OpenUnknowns.Count > 50)
-                Line($"-{More(knowledge.OpenUnknowns.Count, 50, "questions")}");
+                Line($"-{More(knowledge.OpenUnknowns.Count, 50, "question")}");
             Line();
         }
 
@@ -414,9 +459,9 @@ public static class NativeReportGenerator
             foreach (var binary in _binaries.Take(MaxFiles))
                 Line($"| {Name(binary)} | {NativeFacts.Prose(string.Join(", ", binary.Providers))} | `{NativeFacts.Prose(binary.Sha256)}` |");
             if (_binaries.Count > MaxFiles)
-                Line($"\nThe table shows {MaxFiles} files.{More(_binaries.Count, MaxFiles, "files")}");
+                Line($"\nThe table shows {MaxFiles} files.{More(_binaries.Count, MaxFiles, "file")}");
             var engines = _binaries.SelectMany(b => b.Evidence).Where(e => e.Provider is "zword" or "ghidra")
-                .Select(e => e.Location?.Split(',')[0]).Where(l => l is not null).Distinct(StringComparer.Ordinal).Take(5).ToList();
+                .Select(e => e.Location?.Split(',')[0]).Where(l => l is not null).Distinct(StringComparer.Ordinal).ToList();
             if (engines.Count > 0)
                 Line($"\nDecompiler: {string.Join("; ", engines.Select(e => NativeFacts.Prose(e!)))}. The evidence for each finding is in `knowledge/native-binaries.json`.");
         }

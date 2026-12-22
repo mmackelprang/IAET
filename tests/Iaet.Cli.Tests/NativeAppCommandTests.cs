@@ -123,6 +123,112 @@ public sealed class NativeAppCommandTests : IDisposable
         (await RunNativeAsync("analyze", "--app", Path.Combine(_dir, "missing"))).Should().Be(1);
     }
 
+    private Task<NativeKnowledge?> LoadAsync() => NativeKnowledge.LoadAsync(Path.Combine(Project, "knowledge"));
+
+    [Fact]
+    public async Task Second_application_replaces_the_first_and_keeps_single_binaries()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("https://old.vendor.com/a", type: 2));
+        Put("old.so", Elf("https://oldlib.vendor.com/a"));
+        await RunNativeAsync("analyze", "--binary", Path.Combine(App, "old.so"));
+        await RunNativeAsync("analyze", "--app", App);
+        await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.UnknownsFile), """
+            {"unknowns":[
+              {"id":"1","question":"app?","context":"native/binaries/app/old.so","source":"ghidra"},
+              {"id":"2","question":"single?","context":"native/binaries/old.so","source":"ghidra"}]}
+            """);
+        (await LoadAsync())!.OpenUnknowns.Should().HaveCount(2);
+
+        var second = Path.Combine(_dir, "second");
+        Directory.CreateDirectory(second);
+        await File.WriteAllBytesAsync(Path.Combine(second, "main"), Elf("https://new.vendor.com/a", type: 2));
+        (await RunNativeAsync("analyze", "--app", second)).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Select(b => (b.Path, b.Urls.Single().Url, !knowledge.IsOutsideApp(b))).Should().BeEquivalentTo(
+        [
+            ("native/binaries/app/main", "https://new.vendor.com/a", true),
+            ("native/binaries/old.so", "https://oldlib.vendor.com/a", false),
+        ]);
+        knowledge.OpenUnknowns.Should().NotContain(u => u.Context == "native/binaries/app/old.so").And.Contain(u => u.Context == "native/binaries/old.so");
+        File.Exists(Path.Combine(App, "old.so")).Should().BeTrue("only IAET's own data changes");
+
+        await ExportAsync("native-report");
+        var report = await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"));
+        report.Should().NotContain("old.vendor.com").And.Contain("`old.so` (not part of the application)");
+    }
+
+    [Fact]
+    public async Task Lower_limit_or_no_native_file_drops_earlier_results()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        Put("lib.so", Elf("b"));
+        await RunNativeAsync("analyze", "--app", App);
+
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "1");
+        (await LoadAsync())!.Binaries.Should().ContainSingle().Which.Path.Should().EndWith("main");
+
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
+        (await LoadAsync())!.Binaries.Should().BeEmpty();
+        (await LoadAsync())!.OpenUnknowns.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(NativeKnowledge.BinariesFile, "{ broken")]
+    [InlineData(NativeKnowledge.BinariesFile, "[]")]
+    [InlineData(NativeKnowledge.BinariesFile, """{"binaries":[{"path":"no other field"}]}""")]
+    [InlineData(NativeKnowledge.UnknownsFile, "[]")]
+    [InlineData(NativeKnowledge.UnknownsFile, """{"unknowns":{}}""")]
+    public async Task Damaged_knowledge_stops_the_run_before_anything_changes(string file, string content)
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        var knowledge = Path.Combine(Project, "knowledge");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, file), content);
+        await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.InventoryFile), "untouched");
+
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(1);
+
+        (await File.ReadAllTextAsync(Path.Combine(knowledge, file))).Should().Be(content);
+        (await File.ReadAllTextAsync(Path.Combine(knowledge, NativeKnowledge.InventoryFile))).Should().Be("untouched");
+        Directory.Exists(Path.Combine(Project, "native", "binaries")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Nulls_in_knowledge_are_survived()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        var knowledge = Path.Combine(Project, "knowledge");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.BinariesFile),
+            """{"binaries":[null,{"path":"native/binaries/x.so","sha256":"1","format":"elf","functions":[null],"exports":null,"limitations":[null,"kept"]}]}""");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.UnknownsFile), """{"unknowns":[null]}""");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.InventoryFile), """{"folder":"C:/x","files":null,"kindCounts":null,"mainSelection":null}""");
+
+        (await ExportAsync("native-report")).Should().Be(0);
+        (await ExportAsync("smart-client-prompt")).Should().Be(0);
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        (await LoadAsync())!.Binaries.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Iaet_project_data_is_not_an_application()
+    {
+        await CreateProjectAsync();
+        var projects = Path.Combine(_dir, "projects");
+
+        foreach (var folder in new[] { projects, projects + Path.DirectorySeparatorChar, Project, Path.Combine(Project, "knowledge") })
+            (await RunNativeAsync("analyze", "--app", folder)).Should().Be(1, folder);
+        (await LoadAsync()).Should().BeNull();
+
+        Put("main", Elf("a", type: 2));
+        (await RunNativeAsync("analyze", "--app", _dir)).Should().Be(0, "a folder around the projects is fine");
+        (await LoadAsync())!.Binaries.Should().ContainSingle();
+    }
+
     private Task<int> ExportAsync(string command, params string[] args) =>
         ExportCommand.Create(_services).Parse([command, "--project", "demo", .. args]).InvokeAsync();
 

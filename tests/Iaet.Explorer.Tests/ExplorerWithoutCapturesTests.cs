@@ -71,6 +71,33 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Style_sheet_of_the_pages_is_part_of_the_tool()
+    {
+        var response = await GetAsync("/css/site.css");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Content.Headers.ContentType!.MediaType.Should().Be("text/css");
+    }
+
+    [Theory]
+    [InlineData("localhost", HttpStatusCode.OK)]
+    [InlineData("localhost:9347", HttpStatusCode.OK)]
+    [InlineData("127.0.0.1:80", HttpStatusCode.OK)]
+    [InlineData("[::1]:9200", HttpStatusCode.OK)]
+    [InlineData("evil.test", HttpStatusCode.BadRequest)]
+    [InlineData("localhost.evil.test:9200", HttpStatusCode.BadRequest)]
+    [InlineData("192.168.1.5:9200", HttpStatusCode.BadRequest)]
+    public async Task Only_this_computer_is_accepted_as_host(string host, HttpStatusCode expected)
+    {
+        foreach (var url in new[] { "/api/projects", "/dashboard" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url, UriKind.Relative));
+            request.Headers.Host = host;
+            (await _client!.SendAsync(request)).StatusCode.Should().Be(expected);
+        }
+    }
+
+    [Fact]
     public async Task Native_findings_come_in_parts()
     {
         (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(1);

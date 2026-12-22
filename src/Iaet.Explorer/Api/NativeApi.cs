@@ -31,7 +31,7 @@ internal static class NativeApi
                 knowledge.Inventory,
                 Unknowns = knowledge.OpenUnknowns,
                 knowledge.Problems,
-                Binaries = knowledge.Binaries.Select(b => new { b.Path, Name = knowledge.DisplayName(b) }),
+                Binaries = knowledge.Binaries.Select(b => new { b.Path, Name = knowledge.Label(b) }),
             });
         });
 
@@ -46,7 +46,7 @@ internal static class NativeApi
             return Json(new
             {
                 binary.Path,
-                Name = knowledge!.DisplayName(binary),
+                Name = knowledge!.Label(binary),
                 Format = NativeFacts.FormatName(binary.Format),
                 binary.Architecture,
                 binary.Bitness,
@@ -54,6 +54,7 @@ internal static class NativeApi
                 binary.Sha256,
                 binary.Abi,
                 Engine = NativeBinaryAnalyzer.FunctionEngine(binary),
+                binary.FunctionTotal,
                 binary.Limitations,
                 binary.Libraries,
                 Urls = binary.Urls.Where(u => u.Confidence != ConfidenceLevel.Low).Select(u => u.Url),

@@ -18,10 +18,23 @@ internal sealed class NativeAppRun
     /// <summary>The files to analyze, in order.</summary>
     public IReadOnlyList<string> Copies { get; private set; } = [];
 
+    /// <summary>Follows a link to the folder, so that IAET's own data inside it is recognized.</summary>
+    public static string RealPath(string folder) => Directory.ResolveLinkTarget(folder, returnFinalTarget: true)?.FullName ?? Path.GetFullPath(folder);
+
+    /// <summary>True for the folder with all projects, and for a project or anything in it.</summary>
+    public static bool IsProjectData(string folder, string projectDir)
+    {
+        var projects = RealPath(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDir)))!);
+        if (!AppInventoryScanner.IsInside(projects, folder))
+            return false;
+        var first = Path.GetRelativePath(projects, folder).Split(Path.DirectorySeparatorChar)[0];
+        return first == "." || File.Exists(Path.Combine(projects, first, "project.json"));
+    }
+
     public static NativeAppRun Start(string folder, string projectDir, int maxFiles, CancellationToken ct)
     {
         // The projects folder can lie inside the application folder. It holds copies of these files.
-        var scanned = AppInventoryScanner.Scan(folder, Path.GetDirectoryName(Path.GetFullPath(projectDir)), ct);
+        var scanned = AppInventoryScanner.Scan(folder, RealPath(Path.GetDirectoryName(Path.GetFullPath(projectDir))!), ct);
         var (files, selected) = AppInventoryScanner.Select(scanned, maxFiles);
         var run = new NativeAppRun(folder, maxFiles, [.. files]);
 
@@ -54,9 +67,9 @@ internal sealed class NativeAppRun
     {
         var kinds = _files.GroupBy(f => f.Kind).OrderBy(g => g.Key).Select(g => $"{g.Count()} {Label(g.Key)}");
         var main = _files.Where(f => f.IsMain).Select(f => f.Path).ToList();
-        return $"Found {_files.Count} files in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
+        return $"Found {Files(_files.Count, "file")} in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
             + (main.Count == 0 ? "No main program found." : $"Main programs: {string.Join(", ", main.Take(5))}{(main.Count > 5 ? $" and {main.Count - 5} more" : string.Empty)}. {AppInventoryScanner.MainSelection}")
-            + Environment.NewLine + $"Analyzing {Copies.Count} native files (limit {_maxFiles}, set with --max-files).";
+            + Environment.NewLine + $"Analyzing {Files(Copies.Count, "native file")} (limit {_maxFiles}, set with --max-files).";
     }
 
     public void RecordResult(string copy, string analyzedAs) =>
@@ -74,6 +87,8 @@ internal sealed class NativeAppRun
         };
 
     public AppInventory ToInventory() => AppInventoryScanner.Build(_folder, _maxFiles, _files);
+
+    private static string Files(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
     private static string Label(AppFileKind kind) => kind switch
     {

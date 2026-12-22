@@ -34,6 +34,9 @@ public sealed record AppFile
     /// <summary>Description, product and company from the version information in the file; not checked by anyone.</summary>
     public string? StatedAs { get; init; }
 
+    /// <summary>A .NET program published as a single file: a native host with the .NET code inside.</summary>
+    public bool IsDotNetBundle { get; init; }
+
     /// <summary>Taken for a main program of the application; <see cref="AppInventory.MainSelection"/> says how.</summary>
     public bool IsMain { get; init; }
 
@@ -58,6 +61,9 @@ public sealed record AppInventory
 
     /// <summary>Number of files not analyzed, by reason. Covers every file, also those not in <see cref="Files"/>.</summary>
     public IReadOnlyDictionary<string, int> NotAnalyzed { get; init; } = new Dictionary<string, int>();
+
+    /// <summary>The folder with the JavaScript of an Electron application that is not packed into an archive.</summary>
+    public string? UnpackedElectronApp { get; init; }
 
     /// <summary>Main programs first, then other code files, then the rest.</summary>
     public IReadOnlyList<AppFile> Files { get; init; } = [];

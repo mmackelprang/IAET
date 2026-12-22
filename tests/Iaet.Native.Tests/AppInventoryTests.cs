@@ -107,7 +107,7 @@ public sealed class AppInventoryTests : IDisposable
             }
         }
         Classify(Pe()[..300]).Reason.Should().Be(AppFileClassifier.DamagedReason);
-        Classify(Pe()[..70]).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.Other && c.Reason == AppFileClassifier.DamagedReason);
+        Classify(Pe()[..70]).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.Other && c.Reason == AppFileClassifier.NoPeHeaderReason);
     }
 
     [Fact]
@@ -135,6 +135,75 @@ public sealed class AppInventoryTests : IDisposable
         Classify([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2, .. new byte[40]]).Kind.Should().Be(AppFileKind.Native);
         Classify("MZ is also how a text can start"u8.ToArray(), "notes.exe").Kind.Should().Be(AppFileKind.Other);
         Classify("text"u8.ToArray(), "fake.dll").Reason.Should().Be(AppFileClassifier.NotCodeReason);
+    }
+
+    [Theory]
+    [InlineData("NE", AppFileClassifier.Program16BitReason)]
+    [InlineData("LE", AppFileClassifier.Program16BitReason)]
+    [InlineData("LX", AppFileClassifier.Program16BitReason)]
+    [InlineData("??", AppFileClassifier.NoPeHeaderReason)]
+    public void Old_program_formats_are_not_called_damaged(string signature, string reason)
+    {
+        var image = Pe();
+        Encoding.ASCII.GetBytes(signature).CopyTo(image, 0x80);
+
+        Classify(image).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.Other && c.Reason == reason);
+    }
+
+    [Theory]
+    [InlineData(500, 700, true)]
+    [InlineData(500, 0, false)]
+    [InlineData(500, long.MaxValue, false)]
+    [InlineData((1 << 20) - 10, 700, true)]
+    public void A_dotnet_single_file_program_is_recognized(int markerAt, long place, bool expected)
+    {
+        var image = Pe(length: 3 << 20);
+        BinaryPrimitives.WriteInt64LittleEndian(image.AsSpan(markerAt - 8), place);
+        AppFileClassifier.DotNetHostMarker.CopyTo(image, markerAt);
+        Put("app.exe", image);
+
+        AppInventoryScanner.Scan(Root, null).Single().IsDotNetBundle.Should().Be(expected);
+    }
+
+    [Fact]
+    public void An_unpacked_electron_application_is_recognized()
+    {
+        Put("resources/app/package.json", "{}"u8.ToArray());
+        AppInventoryScanner.Build(Root, 25, AppInventoryScanner.Scan(Root, null)).UnpackedElectronApp.Should().BeNull("other programs can have such a folder");
+
+        Put("chrome_100_percent.pak", "x"u8.ToArray());
+        AppInventoryScanner.Build(Root, 25, AppInventoryScanner.Scan(Root, null)).UnpackedElectronApp.Should().Be("resources/app");
+    }
+
+    [Fact]
+    public void A_file_with_a_device_name_does_not_end_the_scan()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Only Windows has such names.
+        Put("a.exe", Pe());
+        string[] names = ["nul", "con", "aux.txt", "COM1.dll"];
+        foreach (var name in names)
+            File.WriteAllBytes(@"\\?\" + Path.Combine(Root, name), Pe());
+
+        var files = AppInventoryScanner.Scan(Root, null);
+
+        foreach (var name in names)
+            File.Delete(@"\\?\" + Path.Combine(Root, name));
+        files.Should().HaveCount(5);
+        files.Where(f => f.Path != "a.exe").Should().OnlyContain(f => f.Kind == AppFileKind.Unreadable && f.NotAnalyzedReason!.Contains("device"));
+    }
+
+    [Theory]
+    [InlineData("C:\\", "C:\\a\\b", true)]
+    [InlineData("C:\\", "D:\\a", false)]
+    [InlineData("C:\\app", "C:\\app", true)]
+    [InlineData("C:\\app", "C:\\app2", false)]
+    [InlineData("C:\\app", "C:\\app\\..hidden", true)]
+    [InlineData("C:\\app", "C:\\", false)]
+    public void Inside_is_right_for_drive_roots(string folder, string path, bool expected)
+    {
+        if (OperatingSystem.IsWindows())
+            AppInventoryScanner.IsInside(folder, path).Should().Be(expected);
     }
 
     [Fact]

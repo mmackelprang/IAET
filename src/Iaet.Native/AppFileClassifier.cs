@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using Iaet.Core.Models;
 
@@ -17,6 +18,8 @@ public static class AppFileClassifier
     public const string NotCodeReason = "not a program or library";
     public const string EmptyReason = "empty file";
     public const string DamagedReason = "starts like a program but its header is incomplete or damaged";
+    public const string Program16BitReason = "old 16-bit or OS/2 program, which is not supported";
+    public const string NoPeHeaderReason = "starts like a DOS or Windows program but has no Windows (PE) header: an old DOS program, or damaged";
     public const string JavaReason = "Java class file";
 
     private const int CliHeaderDirectory = 14;
@@ -51,9 +54,13 @@ public static class AppFileClassifier
     private static AppFileClassification ClassifyPe(Stream stream, byte[] head)
     {
         if (head.Length < 64)
-            return Other(DamagedReason);
+            return Other(NoPeHeaderReason);
         var pe = ReadAt(stream, BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x3C)), 264);
-        if (pe is not [(byte)'P', (byte)'E', 0, 0, ..] || pe.Length < 26)
+        if (pe is [(byte)'N', (byte)'E', ..] or [(byte)'L', (byte)'E' or (byte)'X', ..])
+            return Other(Program16BitReason);
+        if (pe is not [(byte)'P', (byte)'E', 0, 0, ..])
+            return Other(NoPeHeaderReason);
+        if (pe.Length < 26)
             return Other(DamagedReason);
 
         // The detector expects one block, so the PE header is placed directly behind the DOS header.
@@ -161,6 +168,44 @@ public static class AppFileClassifier
             6 or 8 => "library",
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Marks the native host of a .NET program (<c>bundle_marker.cpp</c> in dotnet/runtime). The 8 bytes in front hold
+    /// the place of the packed .NET files, or zero when they lie next to the host.
+    /// </summary>
+    internal static readonly byte[] DotNetHostMarker =
+    [
+        0x8B, 0x12, 0x02, 0xB9, 0x6A, 0x61, 0x20, 0x38, 0x72, 0x7B, 0x93, 0x02, 0x14, 0xD7, 0xA0, 0x32,
+        0x13, 0xF5, 0xB9, 0xE6, 0xEF, 0xAE, 0x33, 0x18, 0xEE, 0x3B, 0x2D, 0xCE, 0x24, 0xB3, 0x6A, 0xAE,
+    ];
+
+    /// <summary>Whether a native program carries .NET files inside. Reads the file once, in blocks.</summary>
+    public static bool IsDotNetBundle(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        const int Overlap = 8 + 32 - 1;
+        var buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
+        {
+            stream.Position = 0;
+            var kept = 0;
+            int read;
+            while ((read = stream.Read(buffer, kept, buffer.Length - kept)) > 0)
+            {
+                var block = buffer.AsSpan(0, kept + read);
+                var at = block.IndexOf(DotNetHostMarker);
+                if (at >= 8)
+                    return BinaryPrimitives.ReadInt64LittleEndian(block[(at - 8)..]) is var place && place > 0 && place < stream.Length;
+                kept = Math.Min(Overlap, block.Length);
+                block[^kept..].CopyTo(buffer);
+            }
+            return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static byte[] ReadAt(Stream stream, long offset, int count)

@@ -196,6 +196,7 @@ internal static class ExportCommand
             }
             await File.WriteAllTextAsync(outputPath, report, ct).ConfigureAwait(false);
             Console.WriteLine($"Native report written to {outputPath}");
+            Console.WriteLine(NativeReportGenerator.RedactionNotice);
             return 0;
         });
 
@@ -399,6 +400,8 @@ internal static class ExportCommand
             var outputPath = Path.Combine(outputDir, "client-prompt.md");
             await File.WriteAllTextAsync(outputPath, sb.ToString()).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
+            if (native is not null)
+                Console.WriteLine(NativeReportGenerator.RedactionNotice);
         });
 
         return cmd;

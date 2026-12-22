@@ -12,19 +12,11 @@ namespace Iaet.Export.Generators;
 /// </summary>
 internal static partial class NativeFacts
 {
-    [GeneratedRegex(@"\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|signature|sig)(=(?![%{<\s])|\s*[=:]\s*(?![%{<])(?=[^\s&;,""']*\d))[^\s&;,""']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex SecretAssignment();
-
-    [GeneratedRegex(@"(?<=://)[^/@\s]+(?=@)|\bAKIA[0-9A-Z]{16}\b|(?<=\bBearer\s)[A-Za-z0-9\-._~+/]{16,}=*", RegexOptions.CultureInvariant)]
-    private static partial Regex SecretToken();
-
-    [GeneratedRegex("\"(?:[^\"\\\\\n]|\\\\.)*\"", RegexOptions.CultureInvariant)]
-    private static partial Regex StringLiteral();
-
     [GeneratedRegex(@"[A-Za-z]{3,}", RegexOptions.CultureInvariant)]
     private static partial Regex Word();
 
-    /// <summary>What a library is usually used for, by the start of its file name. The first match counts.</summary>
+    /// <summary>What a library is usually used for, by the start of its file name. A prefix that ends
+    /// with a dot also matches the name alone. The first match counts.</summary>
     private static readonly (string[] Prefixes, string Purpose)[] Purposes =
     [
         (["libusb", "winusb", "hid.dll", "setupapi", "cfgmgr32"], "access to USB or other connected devices"),
@@ -34,7 +26,7 @@ internal static partial class NativeFacts
         (["iphlpapi", "dnsapi"], "network settings or name lookup"),
         (["libssl", "ssleay32", "secur32", "schannel"], "encrypted connections or sign-in"),
         (["bcrypt", "ncrypt", "crypt32", "libcrypto", "libeay32"], "encryption, hashing or certificates"),
-        (["d3d", "dxgi", "opengl32", "vulkan", "libgl", "metal"], "graphics"),
+        (["d3d", "dxgi", "opengl32", "vulkan", "libgl.", "libglx", "libgles", "libegl", "metal."], "graphics"),
         (["winmm", "dsound", "xaudio", "avrt", "libasound", "coreaudio"], "sound or precise timing"),
         (["sqlite", "libsqlite", "winsqlite", "odbc32"], "a database"),
         (["qt5", "qt6", "libqt", "libgtk", "libx11", "appkit"], "a graphical user interface"),
@@ -54,7 +46,8 @@ internal static partial class NativeFacts
     public static string? PurposeOf(string library)
     {
         var name = FileName(library);
-        return Purposes.FirstOrDefault(p => p.Prefixes.Any(x => name.StartsWith(x, StringComparison.OrdinalIgnoreCase))).Purpose;
+        return Purposes.FirstOrDefault(p => p.Prefixes.Any(x => name.StartsWith(x, StringComparison.OrdinalIgnoreCase)
+            || (x[^1] == '.' && name.AsSpan().Equals(x.AsSpan(0, x.Length - 1), StringComparison.OrdinalIgnoreCase)))).Purpose;
     }
 
     /// <summary>Works for Windows and Unix paths on every system.</summary>
@@ -103,13 +96,10 @@ internal static partial class NativeFacts
 
     private static bool IsReadable(string text) => text.Contains(' ', StringComparison.Ordinal) && Word().Count(text) >= 2;
 
-    /// <summary>
-    /// Hides values that look like credentials. This catches common forms only. In code, only string literals are
-    /// changed, because <c>token = read()</c> is not a secret.
-    /// </summary>
-    public static string Redact(string text) => SecretToken().Replace(SecretAssignment().Replace(text, "$1$2[REDACTED]"), "[REDACTED]");
+    /// <inheritdoc cref="SecretRedactor"/>
+    public static string Redact(string text) => SecretRedactor.Redact(text);
 
-    public static string RedactCode(string code) => StringLiteral().Replace(code, m => Redact(m.Value));
+    public static string RedactCode(string code) => SecretRedactor.RedactCode(code);
 
     /// <summary>One line without control or direction characters, which can hide or reorder text.</summary>
     public static string OneLine(string text, int maxLength = 160)
@@ -183,6 +173,14 @@ internal static partial class NativeFacts
         .Replace("\\r", string.Empty, StringComparison.Ordinal)
         .Replace("\\n", "\n", StringComparison.Ordinal)
         .Replace("\\t", "\t", StringComparison.Ordinal);
+
+    /// <summary>"1 file", "2 files".</summary>
+    public static string Count(int number, string singular, string? plural = null) => $"{number} {(number == 1 ? singular : plural ?? singular + "s")}";
+
+    /// <summary>The number of functions, and how many the engine found when only a part was stored.</summary>
+    public static string FunctionCount(NativeBinaryInfo binary) => binary.FunctionTotal > binary.Functions.Count
+        ? $"{binary.Functions.Count} of {binary.FunctionTotal} functions stored"
+        : Count(binary.Functions.Count, "function");
 
     public static string DescribeMachine(NativeBinaryInfo binary) =>
         $"{FormatName(binary.Format)}, {(binary.Bitness > 0 ? $"{binary.Bitness}-bit " : string.Empty)}{binary.Architecture}";

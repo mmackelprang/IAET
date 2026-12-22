@@ -13,9 +13,9 @@ internal static class SchemaApi
     internal static void Map(IEndpointRouteBuilder app)
     {
         app.MapGet("/api/sessions/{id:guid}/endpoints/{sig}/schema",
-            async (Guid id, string sig, IEndpointCatalog catalog, ISchemaInferrer schemaInferrer, CancellationToken ct) =>
+            async (Guid id, string sig, HttpContext context, IEndpointCatalog catalog, ISchemaInferrer schemaInferrer, CancellationToken ct) =>
             {
-                var decoded = Uri.UnescapeDataString(sig);
+                var decoded = EndpointSignature.Read(context, sig, segment: 4);
                 var bodies = await catalog.GetResponseBodiesAsync(id, decoded, ct).ConfigureAwait(false);
                 if (bodies.Count == 0)
                     return Results.NotFound(new { message = "No response bodies found for this endpoint." });

@@ -2,6 +2,8 @@
 #pragma warning disable CA1303
 
 using System.CommandLine;
+using Iaet.Catalog;
+using Iaet.Core.Utilities;
 using Iaet.Explorer;
 
 namespace Iaet.Cli.Commands;
@@ -26,17 +28,15 @@ internal static class ExploreCommand
             var port         = parseResult.GetValue(portOption);
             var projectsRoot = parseResult.GetValue(projectsOption) ?? Path.Combine(Directory.GetCurrentDirectory(), ".iaet-projects");
 
-            var (dbPath, error) = ResolveDatabase(db, projectsRoot, Directory.GetCurrentDirectory());
-            if (error is not null)
+            var source = ResolveDatabase(db, projectsRoot, Directory.GetCurrentDirectory());
+            if (source.Error is not null)
             {
-                await Console.Error.WriteLineAsync($"Error: {error}").ConfigureAwait(false);
+                await Console.Error.WriteLineAsync($"Error: {source.Error}").ConfigureAwait(false);
                 return 1;
             }
-            Console.WriteLine(dbPath is not null ? $"Capture database: {dbPath}"
-                : db is null ? "No capture database (catalog.db) here, showing project data only."
-                : $"Warning: database file not found: {db}. Showing project data only.");
+            Console.WriteLine(source.Notice);
 
-            var app = ExplorerApp.Build(dbPath, port, projectsRoot);
+            var app = ExplorerApp.Build(source.Path, port, projectsRoot);
 
             Console.WriteLine($"IAET Explorer running at http://localhost:{port}");
             Console.WriteLine($"Dashboard: http://localhost:{port}/dashboard");
@@ -49,17 +49,27 @@ internal static class ExploreCommand
         return exploreCmd;
     }
 
+    /// <summary>The database to open, or null to show project data only; what to tell the user; or why nothing can be shown.</summary>
+    internal sealed record CaptureSource(string? Path, string? Notice, string? Error);
+
     /// <summary>
-    /// The database to open, or null to go on without captures. Opening a path that does not exist would create a
-    /// file, so that never happens. Without a database and without projects there is nothing to show.
+    /// Opening a path that does not exist would create a file, and opening one that is not a catalog makes every
+    /// capture view fail, so neither happens. Without a database and without projects there is nothing to show.
     /// </summary>
-    internal static (string? Path, string? Error) ResolveDatabase(string? requested, string projectsRoot, string currentDirectory)
+    internal static CaptureSource ResolveDatabase(string? requested, string projectsRoot, string currentDirectory)
     {
         var path = requested ?? Path.Combine(currentDirectory, "catalog.db");
+        var problem = $"database file not found: {path}";
         if (File.Exists(path))
-            return (path, null);
-        return Directory.Exists(projectsRoot)
-            ? (null, null)
-            : (null, $"nothing to show: database file not found: {path}, and projects folder not found: {projectsRoot}");
+        {
+            if (CatalogFile.FindProblem(path) is not { } reason)
+                return new CaptureSource(path, $"Capture database: {path}", null);
+            problem = $"{path} is not a capture database this version can read ({TerminalText.Escape(reason)}). The file was not changed. If an older version of IAET made it, any capture or import command with --db updates it";
+        }
+        if (!Directory.Exists(projectsRoot))
+            return new CaptureSource(null, null, $"nothing to show: {problem}, and projects folder not found: {projectsRoot}");
+        return new CaptureSource(null, requested is null && !File.Exists(path)
+            ? "No capture database (catalog.db) here, showing project data only."
+            : $"Warning: {problem}. Showing project data only.", null);
     }
 }

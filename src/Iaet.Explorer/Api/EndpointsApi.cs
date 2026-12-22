@@ -20,10 +20,10 @@ internal static class EndpointsApi
             });
 
         app.MapGet("/api/sessions/{id:guid}/endpoints/{sig}/requests",
-            async (Guid id, string sig, IEndpointCatalog catalog, CancellationToken ct) =>
+            async (Guid id, string sig, HttpContext context, IEndpointCatalog catalog, CancellationToken ct) =>
             {
                 var requests = await catalog.GetRequestsBySessionAsync(id, ct).ConfigureAwait(false);
-                var decoded = Uri.UnescapeDataString(sig);
+                var decoded = EndpointSignature.Read(context, sig, segment: 4);
                 var filtered = requests
                     .Where(r =>
                     {

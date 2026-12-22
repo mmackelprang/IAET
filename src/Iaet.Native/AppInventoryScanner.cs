@@ -47,7 +47,7 @@ public static class AppInventoryScanner
             {
                 entries = new DirectoryInfo(directory).EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }).ToList();
             }
-            catch (Exception ex) when (directory != root && ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (directory != root && ex is (IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException))
             {
                 files.Add(Unreadable(root, directory, "folder could not be read"));
                 continue;
@@ -58,6 +58,8 @@ public static class AppInventoryScanner
                 ct.ThrowIfCancellationRequested();
                 if (IsLink(entry))
                     files.Add(Unreadable(root, entry.FullName, DescribeLink(root, entry)));
+                else if (IsDeviceName(entry.Name))
+                    files.Add(Unreadable(root, entry.FullName, "has the name of a Windows device, not opened"));
                 else if (entry is FileInfo file)
                     files.Add(Describe(root, file));
                 else if (entry.FullName.Equals(exclude, PathComparison))
@@ -104,6 +106,7 @@ public static class AppInventoryScanner
                 .GroupBy(f => f.NotAnalyzedReason ?? "unknown", StringComparer.Ordinal)
                 .OrderByDescending(g => g.Count())
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
+            UnpackedElectronApp = FindUnpackedElectronApp(files),
             Files = files.Take(MaxListedFiles).ToList(),
             FilesNotListed = Math.Max(0, files.Count - MaxListedFiles),
         };
@@ -113,6 +116,39 @@ public static class AppInventoryScanner
     {
         ArgumentNullException.ThrowIfNull(file);
         return file.Role?.EndsWith("program", StringComparison.Ordinal) == true;
+    }
+
+    /// <summary>
+    /// On Windows and Linux, Electron runs <c>resources/app</c> when there is no archive, and ships
+    /// <c>chrome_100_percent.pak</c> next to <c>resources</c>. Both together are a reliable sign. On macOS this is not detected.
+    /// </summary>
+    private static string? FindUnpackedElectronApp(IReadOnlyList<AppFile> files)
+    {
+        const string Package = "resources/app/package.json";
+        var paths = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return paths.Where(p => p.EndsWith(Package, StringComparison.OrdinalIgnoreCase))
+            .Where(p => paths.Contains(p[..^Package.Length] + "chrome_100_percent.pak"))
+            .Select(p => p[..p.LastIndexOf('/')])
+            .FirstOrDefault();
+    }
+
+    /// <summary>Opening such a name can reach a device instead of the file, and wait for it forever.</summary>
+    private static bool IsDeviceName(string name)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+        var stem = name.AsSpan(0, name.IndexOf('.', StringComparison.Ordinal) is var dot and >= 0 ? dot : name.Length).TrimEnd();
+        return DeviceNames.Contains(stem.ToString(), StringComparer.OrdinalIgnoreCase)
+            || (stem.Length == 4 && char.IsAsciiDigit(stem[3]) && (stem.StartsWith("com", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("lpt", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static readonly string[] DeviceNames = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+
+    /// <summary>Whether a path is the folder itself or lies inside it. Also right for a drive root, which ends with a separator.</summary>
+    public static bool IsInside(string folder, string path)
+    {
+        var relative = Path.GetRelativePath(folder, path);
+        return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
     }
 
     private static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
@@ -132,7 +168,7 @@ public static class AppInventoryScanner
         try
         {
             var target = entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
-            return target is not null && (target + Path.DirectorySeparatorChar).StartsWith(root + Path.DirectorySeparatorChar, PathComparison)
+            return target is not null && IsInside(root, target)
                 ? "link to another place in this folder"
                 : "link that leads outside the folder, not followed";
         }
@@ -153,7 +189,11 @@ public static class AppInventoryScanner
                 return new AppFile { Path = path, Kind = AppFileKind.Other, NotAnalyzedReason = AppFileClassifier.EmptyReason };
 
             using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+            if (!stream.CanSeek)
+                return Unreadable(root, info.FullName, "not a regular file");
             var found = AppFileClassifier.Classify(stream, info.Name);
+            var isBundle = found.Kind == AppFileKind.Native && size <= MaxFileBytes && found.Role?.EndsWith("program", StringComparison.Ordinal) == true
+                && AppFileClassifier.IsDotNetBundle(stream);
             // The machine type of a .NET file does not say where it runs, so it is not shown.
             var machine = found.Kind == AppFileKind.Native ? found.Detection : null;
             return new AppFile
@@ -165,6 +205,7 @@ public static class AppInventoryScanner
                 Architecture = machine?.Architecture,
                 Bitness = machine?.Bitness,
                 Role = found.Role,
+                IsDotNetBundle = isBundle,
                 StatedAs = found.Detection?.Format == BinaryFormat.Pe ? ReadVersionInformation(info.FullName) : null,
                 NotAnalyzedReason = found.Reason ?? (size > MaxFileBytes ? $"larger than {MaxFileBytes / (1024 * 1024)} MB" : null),
             };
@@ -176,6 +217,12 @@ public static class AppInventoryScanner
         catch (IOException)
         {
             return Unreadable(root, info.FullName, "could not be read (in use, or a disk error)");
+        }
+#pragma warning disable CA1031 // One odd file must not end the scan of all the others.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return Unreadable(root, info.FullName, $"could not be read ({ex.GetType().Name})");
         }
     }
 

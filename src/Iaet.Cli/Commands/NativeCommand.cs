@@ -110,13 +110,34 @@ internal static class NativeCommand
             Directory.CreateDirectory(nativeDir);
             options = options with { WorkDirectory = Path.Combine(nativeDir, "work") };
 
+            // Both files are merged and written back at the end, so a damaged one is found before the work, not after it.
+            var knowledgeDir = Path.Combine(projectDir, "knowledge");
+            var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
+            var unknownsPath = Path.Combine(knowledgeDir, UnknownsFile);
+            try
+            {
+                await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
+                await ReadUnknownsAsync(unknownsPath, ct).ConfigureAwait(false);
+            }
+            catch (InvalidDataException ex)
+            {
+                await Console.Error.WriteLineAsync($"Error: {TerminalText.Escape(ex.Message)}{Environment.NewLine}Repair the file in {knowledgeDir} or move it away, then run this again. Nothing was analyzed or changed.").ConfigureAwait(false);
+                return 1;
+            }
+
             var targets = new List<(string Path, string? Abi)>();
             NativeAppRun? app = null;
             if (appFolder is not null)
             {
                 try
                 {
-                    app = NativeAppRun.Start(appFolder.FullName, projectDir, maxFiles, ct);
+                    var folder = NativeAppRun.RealPath(appFolder.FullName);
+                    if (NativeAppRun.IsProjectData(folder, projectDir))
+                    {
+                        await Console.Error.WriteLineAsync($"Error: {appFolder.FullName} holds IAET's own project data. Pass the folder where the application is installed.").ConfigureAwait(false);
+                        return 1;
+                    }
+                    app = NativeAppRun.Start(folder, projectDir, maxFiles, ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -188,16 +209,13 @@ internal static class NativeCommand
                     Print($"  limitation: {lim}");
             }
 
-            var knowledgeDir = Path.Combine(projectDir, "knowledge");
             Directory.CreateDirectory(knowledgeDir);
-            var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
-            if (app is not null)
-            {
-                var inventoryPath = Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile);
-                await File.WriteAllTextAsync(inventoryPath, JsonSerializer.Serialize(app.ToInventory(), JsonOptions), ct).ConfigureAwait(false);
-            }
-            var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
-            if (merged.Count > 0)
+            var existing = await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
+            // The inventory describes one application, so results of an earlier --app run do not stay next to it.
+            var kept = app is null ? existing : existing.Where(b => !NativeKnowledge.IsAppCopy(b.Path)).ToList();
+            var dropped = existing.Count(b => !kept.Contains(b) && !results.Any(r => r.Path.Equals(b.Path, StringComparison.OrdinalIgnoreCase)));
+            var merged = MergeBinaries(kept, results);
+            if (merged.Count > 0 || existing.Count > 0)
             {
                 await File.WriteAllTextAsync(
                     knowledgePath,
@@ -205,12 +223,19 @@ internal static class NativeCommand
                     ct).ConfigureAwait(false);
             }
 
+            if (app is not null)
+            {
+                var inventoryPath = Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile);
+                await File.WriteAllTextAsync(inventoryPath, JsonSerializer.Serialize(app.ToInventory(), JsonOptions), ct).ConfigureAwait(false);
+            }
+
             var unknowns = await MergeUnknownsAsync(
-                Path.Combine(knowledgeDir, UnknownsFile),
+                unknownsPath,
                 results.SelectMany(r => r.Unknowns),
                 results.Select(r => r.Path),
                 results.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null).Select(r => r.Path),
-                ct).ConfigureAwait(false);
+                ct,
+                app is null ? null : path => IsFromEarlierAppRun(path, existing, results)).ConfigureAwait(false);
 
             // Diagram: Java ↔ native bridge, when JNI bindings exist.
             var jniBindings = results.SelectMany(r => r.JniBindings.Select(j => (Library: Path.GetFileName(r.Path), Binding: j))).ToList();
@@ -225,6 +250,8 @@ internal static class NativeCommand
             Console.WriteLine();
             Console.WriteLine("Native analysis complete. Knowledge base updated.");
             Console.WriteLine($"  Binaries:    {results.Count} analyzed, {merged.Count} in knowledge");
+            if (dropped > 0)
+                Console.WriteLine($"               {dropped} from an earlier --app run removed, because this run did not analyze them");
             Console.WriteLine($"  JNI exports: {results.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.Sum(r => r.Urls.Count)}");
             Console.WriteLine($"  Functions:   {results.Sum(r => r.Functions.Count)}");
@@ -399,22 +426,31 @@ internal static class NativeCommand
             return null;
         }
 
-        return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
+        try
+        {
+            return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (InvalidDataException ex)
+        {
+            await Console.Error.WriteLineAsync($"Error: {TerminalText.Escape(ex.Message)}").ConfigureAwait(false);
+            return null;
+        }
     }
 
-    internal static async Task<List<NativeBinaryInfo>> ReadBinariesAsync(string path, CancellationToken ct)
-    {
-        if (!File.Exists(path))
-            return [];
+    private static Task<List<NativeBinaryInfo>> ReadBinariesAsync(string path, CancellationToken ct) =>
+        KnowledgeReader.ReadListAsync<NativeBinaryInfo>(path, "binaries", ct);
 
-        var stream = File.OpenRead(path);
-        await using (stream.ConfigureAwait(false))
-        {
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-            if (!doc.RootElement.TryGetProperty("binaries", out var arr))
-                return [];
-            return arr.Deserialize<List<NativeBinaryInfo>>(JsonOptions) ?? [];
-        }
+    private static Task<List<ResidualUnknown>> ReadUnknownsAsync(string path, CancellationToken ct) =>
+        KnowledgeReader.ReadListAsync<ResidualUnknown>(path, "unknowns", ct);
+
+    /// <summary>True for an <c>--app</c> copy that this run did not analyze, or that was another file before.</summary>
+    private static bool IsFromEarlierAppRun(string path, List<NativeBinaryInfo> before, List<NativeBinaryInfo> now)
+    {
+        if (!NativeKnowledge.IsAppCopy(path))
+            return false;
+        var current = now.Find(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        var earlier = before.Find(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        return current is null || (earlier is not null && earlier.Sha256 != current.Sha256);
     }
 
     /// <summary>Replaces entries for re-analyzed paths and keeps everything else, so partial re-runs never drop knowledge.</summary>
@@ -457,20 +493,11 @@ internal static class NativeCommand
     /// unknowns for a binary that was just re-analyzed and did not raise them again are marked resolved automatically.
     /// Those about a missing or failed decompiler are resolved only when some engine recovered functions this time.
     /// An entry that was resolved automatically reopens when it is raised again. Paths are relative to the project.
+    /// Questions about a path for which <paramref name="isGone"/> is true are resolved too, whoever of the analyzers raised them.
     /// </summary>
-    internal static async Task<UnknownsMerge> MergeUnknownsAsync(string path, IEnumerable<ResidualUnknown> fresh, IEnumerable<string> reanalyzedPaths, IEnumerable<string> decompiledPaths, CancellationToken ct)
+    internal static async Task<UnknownsMerge> MergeUnknownsAsync(string path, IEnumerable<ResidualUnknown> fresh, IEnumerable<string> reanalyzedPaths, IEnumerable<string> decompiledPaths, CancellationToken ct, Func<string, bool>? isGone = null)
     {
-        var existing = new List<ResidualUnknown>();
-        if (File.Exists(path))
-        {
-            var stream = File.OpenRead(path);
-            await using (stream.ConfigureAwait(false))
-            {
-                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-                if (doc.RootElement.TryGetProperty("unknowns", out var arr))
-                    existing = arr.Deserialize<List<ResidualUnknown>>(JsonOptions) ?? [];
-            }
-        }
+        var existing = await ReadUnknownsAsync(path, ct).ConfigureAwait(false);
 
         var freshList = GiveEachFileItsOwnId(existing, fresh);
         var freshIds = freshList.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
@@ -481,9 +508,10 @@ internal static class NativeCommand
             var u = existing[i];
             if (u.Status != UnknownStatus.Open || freshIds.Contains(u.Id))
                 continue;
-            var settledBy = EngineSources.Contains(u.Source, StringComparer.Ordinal) ? decompiled
-                : AnalyzerSources.Contains(u.Source, StringComparer.Ordinal) ? reanalyzed : [];
-            if (settledBy.Any(path => IsAbout(u, path)))
+            var fromEngine = EngineSources.Contains(u.Source, StringComparer.Ordinal);
+            if (!fromEngine && !AnalyzerSources.Contains(u.Source, StringComparer.Ordinal))
+                continue;
+            if ((fromEngine ? decompiled : reanalyzed).Any(path => IsAbout(u, path)) || (u.Context is not null && isGone?.Invoke(u.Context) == true))
                 existing[i] = u with { Status = UnknownStatus.Resolved, ResolvedBy = ResidualUnknown.ResolvedByAnalyzer };
         }
 

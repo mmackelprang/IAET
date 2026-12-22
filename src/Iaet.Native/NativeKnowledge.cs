@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Iaet.Core.Models;
 
 namespace Iaet.Native;
@@ -9,6 +8,9 @@ public sealed record NativeKnowledge
     public const string BinariesFile = "native-binaries.json";
     public const string InventoryFile = "app-inventory.json";
     public const string UnknownsFile = "unknowns.json";
+
+    /// <summary>Where <c>--app</c> puts its copies, relative to the project.</summary>
+    public const string AppBinariesFolder = "native/binaries/app/";
 
     /// <summary>In the order of the inventory, main programs first; binaries passed one by one come last.</summary>
     public IReadOnlyList<NativeBinaryInfo> Binaries { get; init; } = [];
@@ -32,6 +34,28 @@ public sealed record NativeKnowledge
         return Inventory?.Files.FirstOrDefault(f => binary.Path.Equals(f.AnalyzedAs, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// True for a file that does not belong to the inventoried application: one passed with <c>--binary</c> or found
+    /// in an APK. Always false without an inventory.
+    /// </summary>
+    public bool IsOutsideApp(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        return Inventory is not null && FileOf(binary) is null && !(Inventory.FilesNotListed > 0 && IsAppCopy(binary.Path));
+    }
+
+    /// <summary>The name to show, with a remark when the file is not part of the application.</summary>
+    public string Label(NativeBinaryInfo binary) => DisplayName(binary) + (IsOutsideApp(binary) ? OutsideAppRemark : string.Empty);
+
+    public const string OutsideAppRemark = " (not part of the application)";
+
+    /// <summary>Whether a project-relative path is one of the copies that <c>--app</c> makes.</summary>
+    public static bool IsAppCopy(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return path.StartsWith(AppBinariesFolder, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The name to show: the path inside the application folder, or the file name.</summary>
     public string DisplayName(NativeBinaryInfo binary)
     {
@@ -47,9 +71,9 @@ public sealed record NativeKnowledge
             return null;
 
         var problems = new List<string>();
-        var inventory = await ReadAsync<AppInventory>(InventoryFile, null).ConfigureAwait(false);
-        var binaries = await ReadAsync<List<NativeBinaryInfo>>(BinariesFile, "binaries").ConfigureAwait(false) ?? [];
-        var unknowns = await ReadAsync<List<ResidualUnknown>>(UnknownsFile, "unknowns").ConfigureAwait(false) ?? [];
+        var inventory = await KnowledgeReader.ReadObjectAsync<AppInventory>(Path.Combine(knowledgeDirectory, InventoryFile), problems, ct).ConfigureAwait(false);
+        var binaries = await KnowledgeReader.ReadListAsync<NativeBinaryInfo>(Path.Combine(knowledgeDirectory, BinariesFile), "binaries", problems, ct).ConfigureAwait(false);
+        var unknowns = await KnowledgeReader.ReadListAsync<ResidualUnknown>(Path.Combine(knowledgeDirectory, UnknownsFile), "unknowns", problems, ct).ConfigureAwait(false);
 
         var position = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in inventory?.Files ?? [])
@@ -64,30 +88,5 @@ public sealed record NativeKnowledge
             OpenUnknowns = unknowns.Where(u => u.Status == UnknownStatus.Open && NativeSources.Contains(u.Source, StringComparer.Ordinal)).ToList(),
             Problems = problems,
         };
-
-        async Task<T?> ReadAsync<T>(string file, string? property) where T : class
-        {
-            var path = Path.Combine(knowledgeDirectory, file);
-            if (!File.Exists(path))
-                return null;
-            try
-            {
-                var stream = File.OpenRead(path);
-                await using (stream.ConfigureAwait(false))
-                {
-                    if (property is null)
-                        return await JsonSerializer.DeserializeAsync<T>(stream, NativeBinaryAnalyzer.JsonOptions, ct).ConfigureAwait(false);
-                    using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-                    return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(property, out var value)
-                        ? value.Deserialize<T>(NativeBinaryAnalyzer.JsonOptions)
-                        : null;
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
-            {
-                problems.Add($"knowledge/{file} could not be read, so what it holds is missing here: {ex.Message}");
-                return null;
-            }
-        }
     }
 }

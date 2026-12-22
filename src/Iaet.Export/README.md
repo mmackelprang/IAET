@@ -98,5 +98,5 @@ iaet export csharp --session-id <guid> --output ApiClient.cs
 iaet export har --session-id <guid> --output session.har
 
 # Report about native code (project knowledge, no session)
-iaet export native-report --project <name>
+iaet export native-report --project <name>   # redaction is best effort: read it before you share it
 ```

@@ -15,7 +15,7 @@
 <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/js-yaml@4/dist/js-yaml.min.js"></script>
 <style>
-  :root {--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#6366f1;--green:#22c55e;--amber:#f59e0b;}
+  :root {color-scheme:dark;--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#6366f1;--green:#22c55e;--amber:#f59e0b;}
   *{margin:0;padding:0;box-sizing:border-box}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
   .container{max-width:1200px;margin:0 auto;padding:24px}
@@ -41,18 +41,20 @@
   .tab-tile.active .tab-tile-dot{background:var(--accent)}
   .tab-content{display:none}.tab-content.active{display:block}
   .diagram-card,.data-card{background:var(--card);border-radius:8px;padding:20px;margin-bottom:16px;overflow-x:auto}
-  pre.mermaid{background:white;border-radius:6px;padding:16px;margin:12px 0;color:#333}
+  pre.mermaid{color-scheme:light;background:white;border-radius:6px;padding:16px;margin:12px 0;color:#333}
   details{margin-top:8px} summary{cursor:pointer;color:var(--muted);font-size:13px}
   pre{background:#0d1117;border-radius:6px;padding:16px;overflow-x:auto;font-size:13px;margin-top:8px}
   code{font-family:"Cascadia Code","Fira Code",Consolas,monospace}
-  .narrative{background:var(--card);border-radius:8px;padding:24px}
+  .narrative{background:var(--card);border-radius:8px;padding:24px;overflow-x:auto;overflow-wrap:anywhere}
+  .narrative p{margin:8px 0} .narrative th,.narrative td{min-width:88px}
+  .narrative ul,.narrative ol{padding-left:20px} .narrative a{color:#a5b4fc}
   .narrative h1,.narrative h2,.narrative h3{color:white;margin-top:20px}
   .narrative table{width:100%;border-collapse:collapse;margin:12px 0}
   .narrative th,.narrative td{padding:8px 12px;border:1px solid var(--border);text-align:left;font-size:13px}
   .narrative th{background:var(--card);color:var(--accent)}
   .narrative code{background:#0d1117;padding:2px 6px;border-radius:3px;font-size:12px}
   .narrative blockquote{border-left:3px solid var(--accent);padding-left:12px;color:var(--muted);margin:12px 0}
-  .openapi{background:var(--card);border-radius:8px;padding:20px}
+  .openapi{color-scheme:light;background:var(--card);border-radius:8px;padding:20px}
   .steps-group{display:flex;flex-direction:column;gap:8px;margin-bottom:20px}
   .step-card{background:var(--card);border-radius:8px;padding:14px 18px;border-left:3px solid var(--amber)}
   .step-header{font-size:14px;margin-bottom:6px}
@@ -89,7 +91,7 @@
   .native-tag.complete{background:#14532d;color:#4ade80} .native-tag.partial{background:#78350f;color:#fcd34d}
   .native-detail{padding:8px 4px 16px;border-bottom:1px solid var(--border)}
   .native-detail pre{max-height:480px;overflow:auto}
-  .native-note{color:var(--muted);font-size:13px;margin:4px 0}
+  .native-note{color:var(--muted);font-size:13px;margin:4px 0;overflow-wrap:anywhere}
   @media (max-width:600px){.container{padding:12px}.nav-bar{padding:0 12px;gap:8px}.nav-bar .selector{min-width:0;max-width:60%}.diagram-card,.data-card{padding:12px}}
   .loading{color:var(--muted);padding:40px;text-align:center}
   .error-msg{color:#f87171;padding:20px;background:rgba(248,113,113,.1);border-radius:8px;margin:16px 0}
@@ -190,6 +192,7 @@ function renderProjectView() {
   const hasKnowledge = files.knowledge && files.knowledge.length > 0;
   const hasOpenapi = files.output && files.output.some(f => f && (f.endsWith('.yaml') || f.endsWith('.yml')));
   const hasNative = hasNativeKnowledge(files);
+  const hasReport = files.output && files.output.includes(NATIVE_REPORT);
   const hasPrompt = files.output && files.output.some(f => f && f.includes('client-prompt'));
 
   // Status bar
@@ -218,12 +221,13 @@ function renderProjectView() {
   html += '<p class="subtitle">' + escapeHtml(p.displayName) + ' &mdash; ' + escapeHtml(url) + '</p>';
 
   // Default tab selection
-  const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : hasNative ? 'native' : 'knowledge';
+  const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : hasReport ? 'report' : hasNative ? 'native' : 'knowledge';
 
   // Unified tab-tiles
   html += '<div class="tab-tiles">';
   if (hasDiagrams) html += tabTile('diagrams', 'Diagrams', dCount, defaultTab);
   if (hasNarrative) html += tabTile('narrative', 'Narrative', null, defaultTab);
+  if (hasReport) html += tabTile('report', 'Report', null, defaultTab);
   if (hasNative) html += tabTile('native', 'Native', null, defaultTab);
   html += tabTile('knowledge', 'Knowledge', kCount, defaultTab);
   if (hasOpenapi) html += tabTile('openapi', 'OpenAPI', null, defaultTab);
@@ -234,6 +238,7 @@ function renderProjectView() {
   // Tab content containers
   html += '<div id="tc-diagrams" class="tab-content' + (defaultTab === 'diagrams' ? ' active' : '') + '"><div class="loading">Loading diagrams...</div></div>';
   html += '<div id="tc-narrative" class="tab-content' + (defaultTab === 'narrative' ? ' active' : '') + '"><div class="loading">Loading...</div></div>';
+  html += '<div id="tc-report" class="tab-content' + (defaultTab === 'report' ? ' active' : '') + '"><div class="loading">Loading...</div></div>';
   html += '<div id="tc-native" class="tab-content' + (defaultTab === 'native' ? ' active' : '') + '"><div class="loading">Loading native findings...</div></div>';
   html += '<div id="tc-knowledge" class="tab-content' + (defaultTab === 'knowledge' ? ' active' : '') + '"><div class="loading">Loading knowledge...</div></div>';
   html += '<div id="tc-openapi" class="tab-content"><div class="loading">Loading...</div></div>';
@@ -281,6 +286,8 @@ async function loadTab(name) {
       await loadDiagrams(p.name, files.diagrams || [], panel);
     } else if (name === 'narrative') {
       await loadMarkdownOutput(p.name, files.output, 'narrative', panel);
+    } else if (name === 'report') {
+      await loadNativeReport(p.name, panel);
     } else if (name === 'native') {
       await loadNative(p.name, panel);
     } else if (name === 'knowledge') {
@@ -373,6 +380,7 @@ async function loadKnowledge(projectName, knowledgeFiles, panel) {
 // Names, texts and pseudocode come from the analyzed files and can hold anything. This code never builds HTML from
 // strings: h() sets text as text nodes and handlers with addEventListener.
 const NATIVE_FILES = ['native-binaries.json', 'app-inventory.json'];
+const NATIVE_REPORT = 'native-report.md';
 const NATIVE_PAGE = 100;
 
 function hasNativeKnowledge(files) {
@@ -395,6 +403,25 @@ async function getNative(projectName, part, query) {
   const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/native' + part + (query ? '?' + new URLSearchParams(query) : ''));
   if (!res.ok) throw new Error(res.status === 404 ? 'not found; the analysis may have changed, so reload the page' : 'the server answered ' + res.status);
   return res.json();
+}
+
+// The report quotes texts from the analyzed files. IAET escapes them, and this is the second barrier: only the elements
+// that the report itself uses remain, and links lead only to its own sections, so nothing can be loaded or opened.
+async function loadNativeReport(projectName, panel) {
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + NATIVE_REPORT);
+  if (!res.ok) throw new Error('the server answered ' + res.status);
+  const body = DOMPurify.sanitize(marked.parse(await res.text()), {
+    ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a'],
+    ALLOWED_ATTR: ['href'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOWED_URI_REGEXP: /^#/, RETURN_DOM_FRAGMENT: true});
+  // The ids get a prefix, so that no heading can take the id of another part of this page.
+  body.querySelectorAll('h2').forEach(el => { el.id = 'report-' + el.textContent.trim().toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-'); });
+  body.querySelectorAll('a[href]').forEach(el => el.setAttribute('href', '#report-' + el.getAttribute('href').slice(1)));
+  body.querySelectorAll('pre').forEach(el => { el.tabIndex = 0; });
+  panel.replaceChildren(h('div', {class: 'narrative'}, body));
+}
+
+function plural(count, noun) {
+  return count + ' ' + noun + (count === 1 ? '' : 's');
 }
 
 function formatSize(bytes) {
@@ -469,7 +496,7 @@ function nativeInventory(app, open) {
   const row = f => h('tr', {},
     h('td', {}, f.analyzedAs ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
     h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
-      [kinds[f.kind] || f.kind, f.role, f.architecture].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
+      [kinds[f.kind] || f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
     h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
     h('td', {}, f.analyzedAs ? 'yes' : 'no: ' + (f.notAnalyzedReason || 'unknown')));
   const reasons = Object.entries(app.notAnalyzed);
@@ -477,25 +504,28 @@ function nativeInventory(app, open) {
     h('h3', {}, 'Application files (' + app.totalFiles + ')'),
     h('p', {class: 'native-note'}, app.folder),
     h('p', {class: 'native-note'}, app.mainSelection),
-    reasons.length ? h('details', {}, h('summary', {}, reasons.reduce((n, r) => n + r[1], 0) + ' files not analyzed, by reason'),
+    app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + ' and is not analyzed.') : null,
+    reasons.length ? h('details', {}, h('summary', {}, plural(reasons.reduce((n, r) => n + r[1], 0), 'file') + ' not analyzed, by reason'),
       h('ul', {class: 'native-list'}, reasons.map(([reason, count]) => h('li', {}, count + ': ' + reason)))) : null,
     pagedList(app.files, {tag: 'tbody', row, match: app.files.length > 10 ? f => f.path : null, placeholder: 'Find a file',
       wrap: body => h('table', {class: 'native-table'}, h('thead', {}, h('tr', {}, ['File', 'What it is', 'Size', 'Analyzed'].map(t => h('th', {}, t)))), body)}),
-    app.filesNotListed ? h('p', {class: 'native-note'}, app.filesNotListed + ' more files are only counted, not listed.') : null);
+    app.filesNotListed ? h('p', {class: 'native-note'}, plural(app.filesNotListed, 'more file') + ' only counted, not listed.') : null);
 }
 
 function nativeBinary(projectName, b) {
   const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
+  const functionCount = b.functionTotal > b.functions.length ? b.functions.length + ' of ' + b.functionTotal : b.functions.length;
   const importCount = b.imports.reduce((n, g) => n + g.names.length, 0);
   return h('div', {},
     h('div', {class: 'data-card', style: 'margin-top:16px'}, h('h3', {}, b.name),
       h('dl', {class: 'native-facts'},
         fact('Format', b.format), fact('Architecture', b.architecture + (b.bitness ? ', ' + b.bitness + '-bit' : '')), fact('Size', formatSize(b.sizeBytes)),
-        fact('Decompiler', b.engine || 'none ran'), fact('Functions', b.functions.length), fact('Exports', b.exports.length), fact('Imports', importCount)),
-      h('p', {class: 'native-note', style: 'overflow-wrap:anywhere'}, 'SHA-256 ' + b.sha256),
+        fact('Decompiler', b.engine || 'none ran'), fact('Functions', functionCount), fact('Exports', b.exports.length), fact('Imports', importCount)),
+      h('p', {class: 'native-note'}, 'SHA-256 ' + b.sha256),
       b.libraries.length ? h('p', {class: 'native-note'}, 'Seems to use or contain (inferred): ' + b.libraries.map(l => l.library + (l.version ? ' ' + l.version : '') + ' (' + l.confidence + ' confidence)').join(', ')) : null,
       b.limitations.length ? h('div', {}, h('h3', {}, 'Limitations'), h('ul', {class: 'native-list'}, b.limitations.map(l => h('li', {}, l)))) : null),
-    h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + b.functions.length + ')'),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + functionCount + ')'),
+      b.functionTotal > b.functions.length ? h('p', {class: 'native-note'}, 'The decompiler found ' + b.functionTotal + ' functions. Only a part of them was stored.') : null,
       h('p', {class: 'native-note'}, b.functions.length ? 'Recovered by ' + b.engine + '. Exported functions and those with readable texts come first. Select one to read its code.'
         : 'No functions were recovered. See the limitations and open questions.'),
       b.functions.length ? pagedList(b.functions, {row: f => nativeFunction(projectName, b.path, f), match: f => f.name + ' ' + f.address, placeholder: 'Find a function by name or address'}) : null),
@@ -522,7 +552,7 @@ function nativeFunction(projectName, path, f) {
     detail.replaceChildren(h('p', {class: 'native-note'}, 'Loading...'));
     try {
       const d = await getNative(projectName, '/function', {path, address: f.address});
-      const line = (label, names) => h('p', {class: 'native-note', style: 'overflow-wrap:anywhere'}, label + ': ' + (names === null || names === undefined ? 'not stored, ask with iaet native function' : names.join(', ') || 'none found'));
+      const line = (label, names) => h('p', {class: 'native-note'}, label + ': ' + (names === null || names === undefined ? 'not stored, ask with iaet native function' : names.join(', ') || 'none found'));
       detail.replaceChildren(
         d.status && d.status !== 'complete' ? h('p', {class: 'native-note'}, 'The decompiler finished this function only in part, so the code does not show everything it does.') : '',
         d.strings.length ? h('div', {}, h('p', {class: 'native-note'}, 'Texts it refers to:'), h('ul', {class: 'native-list'}, d.strings.map(s => h('li', {}, h('code', {}, s))))) : '',
