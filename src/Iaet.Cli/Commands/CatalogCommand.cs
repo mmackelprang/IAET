@@ -1,6 +1,7 @@
 using System.CommandLine;
 using Iaet.Catalog;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -58,7 +59,7 @@ internal static class CatalogCommand
             Console.WriteLine(new string('-', 105));
             foreach (var g in groups)
             {
-                Console.WriteLine($"{g.Signature.Normalized,-50} {g.ObservationCount,-8} {g.FirstSeen:g,-22} {g.LastSeen:g}");
+                Console.WriteLine(FormatRow(g));
             }
         });
 
@@ -66,4 +67,7 @@ internal static class CatalogCommand
         catalogCmd.Add(endpointsCmd);
         return catalogCmd;
     }
+
+    internal static string FormatRow(EndpointGroup g) =>
+        $"{g.Signature.Normalized,-50} {g.ObservationCount,-8} {g.FirstSeen,-22:g} {g.LastSeen:g}";
 }

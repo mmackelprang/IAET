@@ -36,8 +36,7 @@ internal static class StreamsCommand
             Console.WriteLine(new string('-', 120));
             foreach (var s in streams)
             {
-                var metaSummary = string.Join(", ", s.Metadata.Properties.Select(kv => $"{kv.Key}={kv.Value}"));
-                Console.WriteLine($"{s.Protocol,-20} {s.Url,-50} {s.StartedAt:g,-22} {metaSummary}");
+                Console.WriteLine(FormatRow(s));
             }
         });
 
@@ -113,14 +112,7 @@ internal static class StreamsCommand
             var index = 0;
             foreach (var frame in stream.Frames)
             {
-                var preview = frame.TextPayload is not null
-                    ? frame.TextPayload.Length > 40
-                        ? string.Concat(frame.TextPayload.AsSpan(0, 40), "...")
-                        : frame.TextPayload
-                    : frame.BinaryPayload is not null
-                        ? $"[binary {frame.BinaryPayload.Length}b]"
-                        : "(empty)";
-                Console.WriteLine($"{index,-5} {frame.Direction,-12} {frame.SizeBytes,-10} {frame.Timestamp:g,-22} {preview}");
+                Console.WriteLine(FormatRow(index, frame));
                 index++;
             }
         });
@@ -129,5 +121,23 @@ internal static class StreamsCommand
         streamsCmd.Add(showCmd);
         streamsCmd.Add(framesCmd);
         return streamsCmd;
+    }
+
+    internal static string FormatRow(CapturedStream s)
+    {
+        var metaSummary = string.Join(", ", s.Metadata.Properties.Select(kv => $"{kv.Key}={kv.Value}"));
+        return $"{s.Protocol,-20} {s.Url,-50} {s.StartedAt,-22:g} {metaSummary}";
+    }
+
+    internal static string FormatRow(int index, StreamFrame frame)
+    {
+        var preview = frame.TextPayload is not null
+            ? frame.TextPayload.Length > 40
+                ? string.Concat(frame.TextPayload.AsSpan(0, 40), "...")
+                : frame.TextPayload
+            : frame.BinaryPayload is not null
+                ? $"[binary {frame.BinaryPayload.Length}b]"
+                : "(empty)";
+        return $"{index,-5} {frame.Direction,-12} {frame.SizeBytes,-10} {frame.Timestamp,-22:g} {preview}";
     }
 }

@@ -113,7 +113,11 @@ def load_project(project_dir):
     # Load outputs
     project['narrative'] = read_optional(os.path.join(output_dir, 'narrative.md')) or ''
     project['openapi'] = read_optional(os.path.join(output_dir, 'api.yaml')) or ''
-    project['clientPrompt'] = read_optional(os.path.join(output_dir, 'client-prompt.md')) or ''
+    project['clientPrompt'] = (
+        read_optional(os.path.join(output_dir, 'smart-client-prompt.md'))
+        or read_optional(os.path.join(output_dir, 'client-prompt.md'))
+        or ''
+    )
 
     # Load diagrams
     project['diagrams'] = {}

@@ -333,7 +333,7 @@ internal static class ExportCommand
             sb.AppendLine();
             sb.AppendLine("Generate the complete client code now.");
 
-            var outputPath = Path.Combine(outputDir, "client-prompt.md");
+            var outputPath = Path.Combine(outputDir, "smart-client-prompt.md");
             await File.WriteAllTextAsync(outputPath, sb.ToString()).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
         });

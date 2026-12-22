@@ -476,6 +476,15 @@ internal static class ImportCommand
 
     // ---- Capture archival ----
 
+    /// <summary>Names the archive of <c>x.iaet.json</c> or <c>x.json</c> <c>{timestamp}-x.iaet.json.gz</c>.</summary>
+    internal static string GetArchiveName(string captureFileName, string timestamp)
+    {
+        var name = Path.GetFileNameWithoutExtension(captureFileName);
+        if (name.EndsWith(".iaet", StringComparison.OrdinalIgnoreCase))
+            name = name[..^".iaet".Length];
+        return $"{timestamp}-{name}.iaet.json.gz";
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types")]
     private static async Task ArchiveCaptureAsync(FileInfo captureFile, string projectName, IServiceProvider services)
     {
@@ -489,7 +498,7 @@ internal static class ImportCommand
             Directory.CreateDirectory(capturesDir);
 
             var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-            var archiveName = $"{timestamp}-{Path.GetFileNameWithoutExtension(captureFile.Name)}.iaet.json.gz";
+            var archiveName = GetArchiveName(captureFile.Name, timestamp);
             var archivePath = Path.Combine(capturesDir, archiveName);
 
             var inputStream = captureFile.OpenRead();
