@@ -118,12 +118,13 @@ public sealed class NativeFunctionLookupTests : IDisposable
 
     [Theory]
     [InlineData("int tune() {\\n    v1 = _calloc(1);\\n    send(v1);\\n    __rotate_left16(v1);\\n}", "", "Callees (2): _calloc (from the pseudocode), send (from the pseudocode)")]
+    [InlineData("int tune() {\\n    v1 = zw_divsd(zw_as_double(v2), v3);\\n    send(v1);\\n    zw_own(v1);\\n}", "", "Callees (2): send (from the pseudocode), zw_own (from the pseudocode)")]
     [InlineData("int tune() {\\n    send(v1);\\n    __errno(tune(2));\\n}", "{\"name\":\"send\",\"library\":\"USB.dll\"}", "Callees (2): USB.dll!send, __errno (from the pseudocode)")]
     [InlineData("int tune() {\\n    ((int (*)())v1)(2);\\n}", "", "Callees (0): none found; the pseudocode has indirect calls")]
     [InlineData("int tune() {\\n    return 1;\\n}", "", "Callees (0): none found\n")]
     public async Task Calls_in_the_pseudocode_are_never_reported_as_none(string pseudocode, string callees, string expected)
     {
-        var binary = Binary("zword", Stored) with { Imports = [new NativeSymbol { Name = "__errno" }] };
+        var binary = Binary("zword", Stored) with { Imports = [new NativeSymbol { Name = "__errno" }, new NativeSymbol { Name = "zw_own" }] };
 
         var text = (await Lookup(new StubZword { Pseudocode = pseudocode, Callees = callees }).FindAsync([binary], "tune", null, default)).Should().ContainSingle().Subject;
 

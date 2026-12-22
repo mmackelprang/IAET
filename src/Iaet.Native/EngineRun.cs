@@ -22,8 +22,10 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "iaet native analyze --project <name> --decompile";
+    private const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
+    private readonly List<string> _zwordNotes = [];
     private readonly string _workDir = options.WorkDirectory ?? Path.Combine(Path.GetTempPath(), "iaet-native");
 
     public IReadOnlyList<NativeFunction> Functions { get; private set; } = [];
@@ -105,7 +107,10 @@ internal sealed class EngineRun(
         if (version is null)
             return versionError;
         if (ZwordClient.UntestedVersionNote(version) is { } note)
+        {
             limitations.Add(note);
+            _zwordNotes.Add(note);
+        }
 
         using var run = new RunDirectory(_workDir);
         // Zword returns stored results from an existing store, so only an empty one really analyzes again.
@@ -148,11 +153,9 @@ internal sealed class EngineRun(
         if (sweep is not null)
         {
             var (names, namesError) = await client.ReadFunctionNamesAsync(imageId, options.MaxFunctions, ct).ConfigureAwait(false);
-            if (namesError is not null)
-                limitations.Add($"zword function names incomplete: {namesError}");
             Functions = ApplyNames(sweep.Functions, names);
             FunctionTotal = sweep.TotalFunctions;
-            RecordFunctions(summary!, sweep, version);
+            RecordFunctions(summary!, sweep, version, namesError);
         }
 
         if (Tables is not null || sweep is not null)
@@ -231,7 +234,7 @@ internal sealed class EngineRun(
                 .ToList(),
         };
         AddEvidence(EvidenceKind.Observation, "zword", $"zword {version}, import and export tables",
-            tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, tables.Problems);
+            tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, [.. _zwordNotes, .. tables.Problems]);
     }
 
     private List<NativeFunction> ApplyNames(IReadOnlyList<NativeFunction> functions, IReadOnlyDictionary<string, string> names)
@@ -245,7 +248,7 @@ internal sealed class EngineRun(
             .ToList();
     }
 
-    private void RecordFunctions(ZwordSweepSummary summary, ZwordSweep sweep, string version)
+    private void RecordFunctions(ZwordSweepSummary summary, ZwordSweep sweep, string version, string? namesError)
     {
         var found = new List<string>();
         if (summary.SliceArchitecture is { } slice)
@@ -262,8 +265,14 @@ internal sealed class EngineRun(
             found.Add(string.Create(CultureInfo.InvariantCulture, $"Read {sweep.TotalFunctions} of {summary.Exported} exported functions ({sweep.MalformedRows} malformed rows skipped)."));
         if (sweep.TotalFunctions > sweep.Functions.Count)
             found.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {sweep.Functions.Count} of {sweep.TotalFunctions} (raise --max-functions)."));
+        if (namesError is not null)
+            found.Add($"zword function names incomplete: {namesError}");
+        found.Add("Callers and callees are not stored for zword; `iaet native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
+        if (!options.Decompile)
+            found.Add(NoPseudocode);
 
-        string[] general = ["Static analysis; function starts, types and call arguments are inferred, also where the status is complete", "Referenced strings are those zword resolved in the pseudocode; others can be missing"];
+        // Everything a reader must know about the functions goes into the evidence too, because that is what a later run keeps.
+        string[] general = [.. _zwordNotes, "Static analysis; function starts, types and call arguments are inferred, also where the status is complete", "Referenced strings are those zword resolved in the pseudocode; others can be missing"];
         if (sweep.Complete > 0)
         {
             AddEvidence(EvidenceKind.Derivation, "zword", string.Create(CultureInfo.InvariantCulture, $"zword {version}, {sweep.Complete} functions with status complete"),
@@ -278,14 +287,13 @@ internal sealed class EngineRun(
         }
 
         limitations.AddRange(found);
-        limitations.Add("Callers and callees are not stored for zword; `iaet native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
-        if (!options.Decompile)
-            limitations.Add("Pseudocode not exported — re-run with --decompile to include it.");
     }
 
     private async Task RunGhidraAsync(string launcher, CancellationToken ct)
     {
         var ghidra = await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
+        if (ghidra.Export is { Functions.Count: 0 })
+            ghidra = new GhidraOutcome(null, false, "the export has no functions");
         if (ghidra.Export is not null)
         {
             providers.Add("ghidra");
@@ -296,7 +304,7 @@ internal sealed class EngineRun(
             if (ghidra.Export.Truncated)
                 limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
             if (!options.Decompile)
-                limitations.Add("Pseudocode not exported — re-run with --decompile to include it.");
+                limitations.Add(NoPseudocode);
         }
         else
         {
@@ -313,6 +321,8 @@ internal sealed class EngineRun(
         var list = new List<string> { "Static analysis — call graph edges are resolved calls only; indirect/virtual calls are not followed" };
         if (export.Truncated)
             list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}"));
+        if (!options.Decompile)
+            list.Add(NoPseudocode);
         if (fromCache)
             list.Add("Served from snapshot cache (same bytes, options and script version)");
         return list;

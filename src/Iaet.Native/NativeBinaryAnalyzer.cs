@@ -259,9 +259,10 @@ public static class NativeBinaryAnalyzer
     public static string? FunctionEngine(NativeBinaryInfo binary)
     {
         ArgumentNullException.ThrowIfNull(binary);
-        if (binary.Providers.Contains("ghidra", StringComparer.Ordinal))
-            return "ghidra";
-        return binary.Functions.Count > 0 && binary.Providers.Contains("zword", StringComparer.Ordinal) ? "zword" : null;
+        if (binary.Functions.Count == 0)
+            return null;
+        return binary.Providers.Contains("ghidra", StringComparer.Ordinal) ? "ghidra"
+            : binary.Providers.Contains("zword", StringComparer.Ordinal) ? "zword" : null;
     }
 
     /// <summary>Maps <c>libfoo.so</c> to the name Java passes to <c>System.loadLibrary</c> (<c>foo</c>).</summary>

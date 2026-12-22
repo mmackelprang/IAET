@@ -33,7 +33,7 @@ internal sealed class RunDirectory : IDisposable
     {
         if (!Directory.Exists(workDirectory))
             return;
-        foreach (var directory in Directory.EnumerateDirectories(workDirectory, Prefix + "*").Where(d => !IsInUse(d)))
+        foreach (var directory in Directory.EnumerateDirectories(workDirectory, Prefix + "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }).Where(d => !IsInUse(d)))
             TryDelete(directory);
 
         // Earlier versions let zword write next to the cache. Nothing marks those files as in use, so only old ones go.
@@ -67,14 +67,29 @@ internal sealed class RunDirectory : IDisposable
     {
         try
         {
-            // Zword marks its copy of the binary read-only, which blocks deletion on Windows.
-            foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories).Where(f => f.IsReadOnly))
-                file.IsReadOnly = false;
+            PrepareDelete(new DirectoryInfo(directory));
             Directory.Delete(directory, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Still open somewhere; a later run tries again.
+        }
+    }
+
+    /// <summary>
+    /// Zword marks its copy of the binary read-only, which blocks deletion on Windows. Links are removed first, because
+    /// what they point to is not ours and .NET cannot delete a folder with a junction in one step.
+    /// </summary>
+    private static void PrepareDelete(DirectoryInfo directory)
+    {
+        foreach (var entry in directory.EnumerateFileSystemInfos().ToList())
+        {
+            if (entry.LinkTarget is not null)
+                entry.Delete();
+            else if (entry is DirectoryInfo child)
+                PrepareDelete(child);
+            else if (entry is FileInfo { IsReadOnly: true } file)
+                file.IsReadOnly = false;
         }
     }
 

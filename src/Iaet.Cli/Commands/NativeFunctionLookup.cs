@@ -140,8 +140,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         bool IsListed(string call) => listed.Contains(Plain(call))
             || (call.Contains("::", StringComparison.Ordinal) && listed.Any(l => l.Contains(call[(call.LastIndexOf(':') + 1)..], StringComparison.Ordinal)));
 
-        // Names like __rotate_left16 stand for an instruction, unless the binary has a symbol of that name.
-        bool IsNotation(string call) => call.StartsWith("__", StringComparison.Ordinal)
+        // Names like __rotate_left16 and zw_divsd stand for an instruction, unless the binary has a symbol of that name.
+        bool IsNotation(string call) => (call.StartsWith("__", StringComparison.Ordinal) || call.StartsWith("zw_", StringComparison.Ordinal))
             && !binary.Imports.Concat(binary.Exports).Any(s => Plain(s.Name) == Plain(call))
             && !binary.Functions.Any(f => Plain(f.Name) == Plain(call));
     }
