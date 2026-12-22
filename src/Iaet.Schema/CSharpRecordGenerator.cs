@@ -87,8 +87,14 @@ public static class CSharpRecordGenerator
         return item.IsNullable ? $"{typeName}?" : typeName;
     }
 
+    /// <summary>JSON keys can be longer than the names the C# compiler allows.</summary>
+    private const int MaxNameLength = 120;
+
     private static string Reserve(HashSet<string> used, string name)
     {
+        if (name.Length > MaxNameLength)
+            name = name[..MaxNameLength];
+
         var candidate = name;
         for (var suffix = 2; !used.Add(candidate); suffix++)
             candidate = string.Create(CultureInfo.InvariantCulture, $"{name}{suffix}");

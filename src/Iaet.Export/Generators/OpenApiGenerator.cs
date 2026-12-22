@@ -62,7 +62,17 @@ public static class OpenApiGenerator
                 .Select(g => (g.Signature, Shape: EndpointShape.From(g.Signature, requests[g.Signature.Normalized])))
                 .ToList();
 
-            sb.AppendLine(CultureInfo.InvariantCulture, $"  {Quote(operations[0].Shape.Path)}:");
+            // YAML limits a plain "key:" to 1024 characters, but not a key marked with "?"
+            var path = Quote(operations[0].Shape.Path);
+            if (path.Length <= 1000)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  {path}:");
+            }
+            else
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  ? {path}");
+                sb.AppendLine("  :");
+            }
 
             foreach (var (signature, shape) in operations)
             {

@@ -17,6 +17,9 @@ internal static class CSharpNames
         "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void", "volatile", "while",
     };
 
+    /// <summary>Captured paths can be longer than the names compilers and YAML keys allow.</summary>
+    private const int MaxLength = 120;
+
     /// <summary>Joins the letter and digit runs of <paramref name="value"/>, each starting with a capital.</summary>
     public static string ToPascalCase(string value)
     {
@@ -52,9 +55,14 @@ internal static class CSharpNames
         return Keywords.Contains(name) ? "@" + name : name;
     }
 
-    /// <summary>Returns <paramref name="name"/>, or the name with a number added when it is taken.</summary>
+    /// <summary>
+    /// Returns <paramref name="name"/>, shortened if it is very long, with a number added when it is taken.
+    /// </summary>
     public static string Reserve(HashSet<string> used, string name, IReadOnlyList<string>? alsoTaken = null)
     {
+        if (name.Length > MaxLength)
+            name = name[..MaxLength];
+
         var candidate = name;
         for (var suffix = 2; alsoTaken?.Contains(candidate) == true || !used.Add(candidate); suffix++)
             candidate = string.Create(CultureInfo.InvariantCulture, $"{name}{suffix}");

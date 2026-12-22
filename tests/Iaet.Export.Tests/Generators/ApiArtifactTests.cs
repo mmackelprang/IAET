@@ -65,6 +65,21 @@ public class ApiArtifactTests
         code.Should().Contain(" GetABRpcAsync(").And.Contain(" GetABRpc2Async(");
     }
 
+    [Fact]
+    public async Task VeryLongPaths_KeepNamesAndYamlKeysWithinLimits()
+    {
+        var tail = new string('x', 1500);
+        var ctx = await LoadAsync(
+            Request("GET", $"/{tail}/a", response: """{"a":1}"""), Request("GET", $"/{tail}/b", response: """{"b":1}"""));
+
+        CSharpClientGenerator.Generate(ctx).Split(' ', '(', '<')
+            .Where(w => w.StartsWith("Getx", StringComparison.OrdinalIgnoreCase) || w.StartsWith("GetX", StringComparison.Ordinal))
+            .Should().NotBeEmpty().And.OnlyContain(w => w.Length < 200).And.OnlyHaveUniqueItems();
+        var yaml = Normalize(OpenApiGenerator.Generate(ctx));
+        yaml.Should().Contain($"  ? '/{tail}/a'\n  :\n    get:");
+        yaml.Split('\n').Where(l => l.EndsWith(':')).Should().OnlyContain(l => l.Length < 1000);
+    }
+
     [Theory]
     [InlineData("42 app.new", "namespace _42app.@new.GeneratedClient;")]
     [InlineData("..", "namespace GeneratedClient.GeneratedClient;")]
