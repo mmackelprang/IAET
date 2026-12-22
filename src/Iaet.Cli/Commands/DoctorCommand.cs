@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
@@ -97,6 +98,7 @@ internal static class DoctorCommand
 
     private static async Task<ToolHealth> ProbeAsync(string name, string[] capabilities, string executable, string versionArg, string installHint, CancellationToken ct)
     {
+        executable = ToolLocator.Resolve(executable);
         try
         {
             var psi = new ProcessStartInfo(executable, versionArg)

@@ -86,6 +86,8 @@ internal static class ApkCommand
             {
                 Console.WriteLine($"Decompilation complete: {result.FileCount} Java files in {result.DurationMs}ms");
                 Console.WriteLine($"Output: {result.OutputDirectory}");
+                if (result.Warning is not null)
+                    Console.WriteLine($"Warning: {result.Warning}");
                 await projectStore.RefreshStatusAsync(project).ConfigureAwait(false);
             }
             else

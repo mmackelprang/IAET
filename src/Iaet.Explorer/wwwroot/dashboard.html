@@ -158,6 +158,8 @@ function tabTile(id, label, value, activeTab) {
 
 function renderProjectView() {
   const p = currentProject;
+  // The panels are rebuilt below, so nothing loaded for an earlier view is on the page any more.
+  for (const key of Object.keys(contentCache)) delete contentCache[key];
   const files = fileCache[p.name] || {knowledge:[], output:[], diagrams:[]};
 
   // Determine available tabs
