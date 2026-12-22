@@ -105,7 +105,7 @@ iaet project list
 iaet project status --name my-target
 ```
 
-Project status is auto-detected from the presence of captures, knowledge files, and exports. A project name is used as a folder name, so it cannot contain `/`, `\` or `..`. Creating a project that already exists fails and changes nothing. You can also manually set lifecycle state:
+Project status is auto-detected from the presence of captures, knowledge files, and exports. A project name is used as a folder name, so it cannot contain `..` or any of `/ \ : * ? " < > |`, and cannot be a Windows device name such as `con`. Creating a project that already exists fails and changes nothing. You can also manually set lifecycle state:
 
 ```bash
 iaet project complete --name my-target   # mark investigation as done
@@ -166,7 +166,7 @@ iaet import --file capture.iaet.json --project my-target
 
 The `--project` flag copies a `.gz`-compressed version of the capture into `.iaet-projects/my-target/captures/` for long-term storage, in addition to importing into the catalog.
 
-Importing the same capture again is safe: requests and streams that are already in the catalog are skipped, and the output says how many were new.
+Importing the same capture again is safe: requests and streams that are already in the catalog are skipped, and the output says how many were new. When a known request, stream or session has other content than the stored one, the output says so. The stored version is not updated.
 
 **Automated import via HTTP listener** (useful for one-click export from the extension):
 
@@ -340,7 +340,14 @@ Analysis writes to `.iaet-projects/my-app/knowledge/`:
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
 
-If these files already exist, new results are merged into them. Entries and fields added by a person or an agent are never removed, and a corrected value is kept. To start over, delete the file first.
+If these files already exist, new results are merged into them. These rules apply:
+
+- Entries and fields added by a person or an agent are never removed.
+- In a matched entry, such as an endpoint with the same signature, existing values stay and only missing ones are filled in.
+- Single values, such as `versionName`, follow the analysis until someone changes them. The file keeps the last analysis results under `analyzedValues` to tell the difference. A corrected value stays, and the command prints which other value it found. Values in files from before this rule are treated as corrected.
+- The `hciLog` and `correlation` sections of `bluetooth.json` are results of the last HCI log and are replaced by the next one. Only extra fields added to them stay.
+
+To start over, delete the file first.
 
 ### Step 3b: Analyze Native Libraries (`lib/*.so`)
 
@@ -492,7 +499,7 @@ IAET includes a team of specialist Claude Code sub-agents coordinated by a **Lea
 | Lead Investigator | `agents/lead-investigator.md` | Autonomous coordinator — plans rounds, dispatches specialists, merges findings, drives to completion |
 | Network Capture | `agents/network-capture.md` | HTTP and stream traffic capture via Playwright |
 | Cookie & Session | `agents/cookie-session.md` | Cookie enumeration, lifecycle analysis, storage scanning |
-| Crawler | `agents/crawler.md` | BFS page traversal, element discovery |
+| Crawler | `agents/crawler.md` | Sample crawl (first link per page), element discovery |
 | JS Analyzer | `agents/js-analyzer.md` | Static JS bundle analysis for URL and API extraction |
 | Protocol Analyzer | `agents/protocol-analyzer.md` | WebSocket, SIP, SDP, WebRTC, and HLS stream analysis |
 | Schema Analyzer | `agents/schema-analyzer.md` | Dependency graphs, auth chains, rate limit detection |
@@ -749,7 +756,7 @@ iaet import --listen                  [--port <n>]    # default: 7474
 
 The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog. The project has to exist.
 
-The listener answers a repeated capture with status 200. In the response, `requestCount` is the number of requests in the capture and `newRequestCount` the number that were not in the catalog yet.
+The listener answers a repeated capture with status 200. In the response, `requestCount` is the number of requests in the capture, `newRequestCount` the number that were not in the catalog yet, and `differingRequestCount` the number of known ones with other content than the stored version.
 
 ### `iaet catalog`
 
@@ -840,6 +847,10 @@ iaet crawl --url <url>
            [--exclude-selector <css>]...  # skip elements matching selector
            [--output <path>]             # write crawl report JSON
 ```
+
+**Current limits:** the crawl follows only the first link on each page, and then goes on with the page behind it. It clicks buttons only on pages without a usable link. Elements that share a selector, such as several links without an id or class, count as one element in the report. A crawl is therefore a sample and not an inventory of the site; use a capture for that.
+
+Pages that cannot be loaded, or that redirect while they are being read, are listed under `FailedUrls` in the report.
 
 ### `iaet apk`
 
