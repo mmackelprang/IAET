@@ -43,6 +43,9 @@ public sealed record AppFile
     /// <summary><see cref="NativeBinaryInfo.Path"/> of the analysis of this file; null when it was not analyzed.</summary>
     public string? AnalyzedAs { get; init; }
 
+    /// <summary>The last run did not analyze this file again; the results are from a run before, on the same bytes.</summary>
+    public bool FromEarlierRun { get; init; }
+
     public string? NotAnalyzedReason { get; init; }
 }
 

@@ -51,7 +51,7 @@ public static class NativePromptSection
                 Count("listed files without recognized code", withoutCode, withoutCode);
                 Count("application files that the inventory only counts", app.FilesNotListed, app.TotalFiles + (app.TotalFiles > app.Files.Count ? 0 : app.FilesNotListed));
                 Add("file list", "Files of the application", Block(app.Files.Where(f => f.Kind is not AppFileKind.Other), 40, f =>
-                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? BundleRemark : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : string.Empty)}",
+                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? BundleRemark : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : f.FromEarlierRun ? ", analyzed in an earlier run" : string.Empty)}",
                     "application files with code",
                     app.UnpackedElectronApp is null ? null : $"Electron application (inferred): its logic is mostly JavaScript in {app.UnpackedElectronApp}, which was not analyzed"));
             }

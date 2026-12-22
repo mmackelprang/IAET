@@ -160,7 +160,7 @@ public sealed class NativeAppCommandTests : IDisposable
     }
 
     [Fact]
-    public async Task Lower_limit_or_no_native_file_drops_earlier_results()
+    public async Task Lower_limit_keeps_only_unchanged_files()
     {
         await CreateProjectAsync();
         Put("main", Elf("a", type: 2));
@@ -168,11 +168,20 @@ public sealed class NativeAppCommandTests : IDisposable
         await RunNativeAsync("analyze", "--app", App);
 
         await RunNativeAsync("analyze", "--app", App, "--max-files", "1");
-        (await LoadAsync())!.Binaries.Should().ContainSingle().Which.Path.Should().EndWith("main");
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Select(knowledge.DisplayName).Should().Equal("main", "lib.so");
+        knowledge.Binaries.Select(b => b.Limitations.Contains(NativeAppRun.NotRepeated)).Should().Equal(false, true);
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "1");
+        (await LoadAsync())!.Binaries[1].Limitations.Count(l => l == NativeAppRun.NotRepeated).Should().Be(1);
+        await ExportAsync("native-report");
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("yes, in an earlier run");
+        await RunNativeAsync("analyze", "--app", App);
+        (await LoadAsync())!.Binaries.Should().OnlyContain(b => !b.Limitations.Contains(NativeAppRun.NotRepeated));
 
+        Put("lib.so", Elf("changed"));
         Put("main", Elf("c", type: 2));
         await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
-        (await LoadAsync())!.Binaries.Should().BeEmpty("the file changed");
+        (await LoadAsync())!.Binaries.Should().BeEmpty("the files changed");
         (await LoadAsync())!.OpenUnknowns.Should().BeEmpty();
     }
 
@@ -203,9 +212,25 @@ public sealed class NativeAppCommandTests : IDisposable
 
         var inventory = Path.Combine(Project, "knowledge", NativeKnowledge.InventoryFile);
         await File.WriteAllTextAsync(inventory, "[]");
-        (await RunNativeAsync("analyze", "--app", App, "--max-files", "0")).Should().Be(1, "without the old list, unchanged files cannot be told");
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(1, "without the old list, unchanged files cannot be told");
         (await File.ReadAllTextAsync(inventory)).Should().Be("[]");
-        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0, "a full run replaces the list");
+    }
+
+    [Fact]
+    public async Task Files_with_the_same_name_keep_their_copies()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("m", type: 2));
+        Put("b/core.so", Elf("https://b.vendor.com/x"));
+        await RunNativeAsync("analyze", "--app", App);
+
+        Put("a/core.so", Elf("https://a.vendor.com/x")); // sorts before the old one
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "2");
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Skip(1).Select(b => (knowledge.DisplayName(b), b.Urls.Single().Url)).Should().BeEquivalentTo(
+            [("a/core.so", "https://a.vendor.com/x"), ("b/core.so", "https://b.vendor.com/x")]);
+        knowledge.Binaries.Select(b => b.Path).Should().OnlyHaveUniqueItems();
     }
 
     [Theory]

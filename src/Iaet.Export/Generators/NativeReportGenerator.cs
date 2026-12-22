@@ -217,7 +217,7 @@ public static class NativeReportGenerator
                 foreach (var file in code.Take(MaxFiles))
                 {
                     var stated = file.StatedAs is null || file.IsMain ? string.Empty : $"; calls itself {NativeFacts.Code(file.StatedAs, 100)}";
-                    Line($"| {NativeFacts.Code(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.AnalyzedAs is not null ? "yes" : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
+                    Line($"| {NativeFacts.Code(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.FromEarlierRun ? "yes, in an earlier run" : file.AnalyzedAs is not null ? "yes" : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
                 }
                 Line();
                 if (code.Count > MaxFiles)

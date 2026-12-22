@@ -629,7 +629,7 @@ Other ways to pack a program into one file, such as PyInstaller, Java or an inst
 
 Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
 
-To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files it did not analyze again, and closes the open questions about them. This also happens with a lower `--max-files`. Only `--max-files 0`, which lists without analyzing, keeps the results of files whose path and content are unchanged. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files it did not analyze again, and closes the open questions about them. Files that are over `--max-files` but have the same path and content as before keep their results, marked as from an earlier run. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
 
 `--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
 
@@ -970,7 +970,7 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
 
-`--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and analyzes the native ones. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many are analyzed; `0` only lists and keeps earlier results of unchanged files. Files over 512 MB are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
+`--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and analyzes the native ones. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many are analyzed; `0` only lists. Files over 512 MB are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
 
 `--engine` selects the decompiler:
 

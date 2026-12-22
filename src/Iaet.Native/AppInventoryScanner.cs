@@ -75,18 +75,20 @@ public static class AppInventoryScanner
     /// Picks the first <paramref name="maxFiles"/> native files and gives each a file name of its own, because two
     /// folders can hold files with the same name. All other native files get the reason they are left out.
     /// </summary>
-    public static (IReadOnlyList<AppFile> Files, IReadOnlyList<(AppFile File, string CopyName)> Selected) Select(IReadOnlyList<AppFile> files, int maxFiles)
+    public static (IReadOnlyList<AppFile> Files, IReadOnlyList<(AppFile File, string CopyName)> Selected) Select(IReadOnlyList<AppFile> files, int maxFiles, IReadOnlyDictionary<string, string>? earlierNames = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         var selected = new List<(AppFile, string)>();
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A file keeps the name of its copy, so its earlier results are found and no other file takes the name.
+        var names = earlierNames ?? new Dictionary<string, string>();
+        var taken = files.Select(f => names.GetValueOrDefault(f.Path)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var result = files.Select(file =>
         {
             if (file.Kind != AppFileKind.Native || file.NotAnalyzedReason is not null)
                 return file;
             if (selected.Count >= maxFiles)
                 return file with { NotAnalyzedReason = $"over the limit of {maxFiles} files (raise --max-files)" };
-            selected.Add((file, UniqueName(file.Path, taken)));
+            selected.Add((file, names.TryGetValue(file.Path, out var name) ? name : UniqueName(file.Path, taken)));
             return file;
         }).ToList();
         return (result, selected);

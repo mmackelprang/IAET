@@ -498,7 +498,7 @@ function nativeInventory(app, open) {
     h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
       [kinds[f.kind] || f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
     h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
-    h('td', {}, f.analyzedAs ? 'yes' : 'no: ' + (f.notAnalyzedReason || 'unknown')));
+    h('td', {}, f.analyzedAs ? (f.fromEarlierRun ? 'yes, in an earlier run' : 'yes') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
   const reasons = Object.entries(app.notAnalyzed);
   return h('div', {class: 'data-card'},
     h('h3', {}, 'Application files (' + app.totalFiles + ')'),
