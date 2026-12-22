@@ -1,0 +1,233 @@
+using System.Diagnostics;
+using Iaet.Core.Models;
+
+namespace Iaet.Native;
+
+/// <summary>
+/// Lists the files of an application folder and picks the native ones to analyze. Links are never followed: a target
+/// inside the folder is met on its own path, and one outside does not belong to the application.
+/// </summary>
+public static class AppInventoryScanner
+{
+    public const int DefaultMaxFiles = 25;
+
+    /// <summary>Files are read into memory for the static analysis, so a larger one is only listed.</summary>
+    public const long MaxFileBytes = 512L * 1024 * 1024;
+
+    /// <summary>At most this many files are listed one by one; the counts always cover all of them.</summary>
+    public const int MaxListedFiles = 2000;
+
+    public const string MainSelection =
+        "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
+        "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
+        "This is a guess from the file layout, not something the application states.";
+
+    private static readonly string[] SupportingNames = ["unins", "setup", "install", "updat", "crash", "helper"];
+
+    // Runtime files that ship with many applications say little about this one, so they are analyzed last.
+    private static readonly string[] RuntimeNames =
+        ["api-ms-win-", "ext-ms-", "vcruntime", "msvcp", "msvcr", "ucrtbase", "concrt", "mfc1", "d3dcompiler", "libgcc", "libstdc++", "libwinpthread"];
+
+    /// <summary>Lists every file, in the order in which they should be analyzed and shown.</summary>
+    /// <param name="folder">The application folder. The folder itself may be a link.</param>
+    /// <param name="excludeDirectory">A directory below <paramref name="folder"/> to skip (IAET's own project data).</param>
+    /// <param name="ct">Cancels the scan.</param>
+    public static IReadOnlyList<AppFile> Scan(string folder, string? excludeDirectory, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        var exclude = excludeDirectory is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludeDirectory));
+        var files = new List<AppFile>();
+        var pending = new Stack<string>([root]);
+        while (pending.TryPop(out var directory))
+        {
+            ct.ThrowIfCancellationRequested();
+            List<FileSystemInfo> entries;
+            try
+            {
+                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }).ToList();
+            }
+            catch (Exception ex) when (directory != root && ex is IOException or UnauthorizedAccessException)
+            {
+                files.Add(Unreadable(root, directory, "folder could not be read"));
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (IsLink(entry))
+                    files.Add(Unreadable(root, entry.FullName, DescribeLink(root, entry)));
+                else if (entry is FileInfo file)
+                    files.Add(Describe(root, file));
+                else if (entry.FullName.Equals(exclude, PathComparison))
+                    files.Add(Unreadable(root, entry.FullName, "IAET project data, skipped"));
+                else
+                    pending.Push(entry.FullName);
+            }
+        }
+        return Order(files);
+    }
+
+    /// <summary>
+    /// Picks the first <paramref name="maxFiles"/> native files and gives each a file name of its own, because two
+    /// folders can hold files with the same name. All other native files get the reason they are left out.
+    /// </summary>
+    public static (IReadOnlyList<AppFile> Files, IReadOnlyList<(AppFile File, string CopyName)> Selected) Select(IReadOnlyList<AppFile> files, int maxFiles)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var selected = new List<(AppFile, string)>();
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = files.Select(file =>
+        {
+            if (file.Kind != AppFileKind.Native || file.NotAnalyzedReason is not null)
+                return file;
+            if (selected.Count >= maxFiles)
+                return file with { NotAnalyzedReason = $"over the limit of {maxFiles} files (raise --max-files)" };
+            selected.Add((file, UniqueName(file.Path, taken)));
+            return file;
+        }).ToList();
+        return (result, selected);
+    }
+
+    public static AppInventory Build(string folder, int maxFiles, IReadOnlyList<AppFile> files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        return new AppInventory
+        {
+            Folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),
+            MaxFiles = maxFiles,
+            MainSelection = MainSelection,
+            TotalFiles = files.Count,
+            KindCounts = files.GroupBy(f => f.Kind).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()),
+            NotAnalyzed = files.Where(f => f.AnalyzedAs is null)
+                .GroupBy(f => f.NotAnalyzedReason ?? "unknown", StringComparer.Ordinal)
+                .OrderByDescending(g => g.Count())
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
+            Files = files.Take(MaxListedFiles).ToList(),
+            FilesNotListed = Math.Max(0, files.Count - MaxListedFiles),
+        };
+    }
+
+    public static bool IsProgram(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return file.Role?.EndsWith("program", StringComparison.Ordinal) == true;
+    }
+
+    private static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    private static string Relative(string root, string path) =>
+        Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
+
+    private static AppFile Unreadable(string root, string path, string reason) =>
+        new() { Path = Relative(root, path), Kind = AppFileKind.Unreadable, NotAnalyzedReason = reason };
+
+    /// <summary>Other reparse points, such as cloud files, have no link target and are read as normal files.</summary>
+    private static bool IsLink(FileSystemInfo entry) =>
+        entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is not null;
+
+    private static string DescribeLink(string root, FileSystemInfo entry)
+    {
+        try
+        {
+            var target = entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+            return target is not null && (target + Path.DirectorySeparatorChar).StartsWith(root + Path.DirectorySeparatorChar, PathComparison)
+                ? "link to another place in this folder"
+                : "link that leads outside the folder, not followed";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "link that cannot be resolved, not followed";
+        }
+    }
+
+    private static AppFile Describe(string root, FileInfo info)
+    {
+        var path = Relative(root, info.FullName);
+        try
+        {
+            var size = info.Length;
+            // Also keeps pipes and sockets, which have no length, from being opened.
+            if (size == 0)
+                return new AppFile { Path = path, Kind = AppFileKind.Other, NotAnalyzedReason = AppFileClassifier.EmptyReason };
+
+            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+            var found = AppFileClassifier.Classify(stream, info.Name);
+            // The machine type of a .NET file does not say where it runs, so it is not shown.
+            var machine = found.Kind == AppFileKind.Native ? found.Detection : null;
+            return new AppFile
+            {
+                Path = path,
+                Kind = found.Kind,
+                SizeBytes = size,
+                Format = found.Detection?.Format,
+                Architecture = machine?.Architecture,
+                Bitness = machine?.Bitness,
+                Role = found.Role,
+                StatedAs = found.Detection?.Format == BinaryFormat.Pe ? ReadVersionInformation(info.FullName) : null,
+                NotAnalyzedReason = found.Reason ?? (size > MaxFileBytes ? $"larger than {MaxFileBytes / (1024 * 1024)} MB" : null),
+            };
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Unreadable(root, info.FullName, "access denied");
+        }
+        catch (IOException)
+        {
+            return Unreadable(root, info.FullName, "could not be read (in use, or a disk error)");
+        }
+    }
+
+    /// <summary>Reads the version resource; the file is not loaded as code. Outside Windows only .NET files give a result.</summary>
+    private static string? ReadVersionInformation(string path)
+    {
+        var version = FileVersionInfo.GetVersionInfo(path);
+        var parts = new[] { version.FileDescription, $"{version.ProductName} {version.ProductVersion}", version.CompanyName }
+            .Select(p => p?.Trim())
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Distinct(StringComparer.Ordinal);
+        var text = string.Join(", ", parts);
+        return text.Length switch { 0 => null, > 300 => text[..300], _ => text };
+    }
+
+    private static List<AppFile> Order(List<AppFile> files)
+    {
+        var programs = files.Where(IsProgram).ToList();
+        if (programs.Any(f => !IsSupporting(f)))
+            programs.RemoveAll(IsSupporting);
+        var depth = programs.Count == 0 ? 0 : programs.Min(Depth);
+        var main = programs.Where(f => Depth(f) == depth).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+
+        return files
+            .Select(f => main.Contains(f.Path) ? f with { IsMain = true } : f)
+            .OrderBy(f => f.IsMain ? 0 : 1)
+            .ThenBy(f => f.Kind switch { AppFileKind.Unreadable => 1, AppFileKind.Other => 2, _ => 0 })
+            .ThenBy(f => IsProgram(f) ? 0 : 1)
+            .ThenBy(f => StartsWithAny(f, RuntimeNames) ? 1 : 0)
+            .ThenBy(Depth)
+            .ThenByDescending(f => f.IsMain ? f.SizeBytes : 0)
+            .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static int Depth(AppFile file) => file.Path.Count(c => c == '/');
+
+    private static bool IsSupporting(AppFile file) =>
+        SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    private static bool StartsWithAny(AppFile file, string[] prefixes) =>
+        prefixes.Any(p => Path.GetFileName(file.Path).StartsWith(p, StringComparison.OrdinalIgnoreCase));
+
+    private static string UniqueName(string path, HashSet<string> taken)
+    {
+        var name = Path.GetFileName(path);
+        if (taken.Add(name))
+            return name;
+        var withFolders = path.Replace('/', '_');
+        var candidate = withFolders.Length <= 120 ? withFolders : name;
+        for (var n = 2; !taken.Add(candidate); n++)
+            candidate = $"{Path.GetFileNameWithoutExtension(name)}_{n}{Path.GetExtension(name)}";
+        return candidate;
+    }
+}

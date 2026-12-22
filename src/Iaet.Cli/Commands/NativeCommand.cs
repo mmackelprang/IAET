@@ -21,8 +21,8 @@ internal static class NativeCommand
 {
     private static readonly JsonSerializerOptions JsonOptions = NativeBinaryAnalyzer.JsonOptions;
 
-    internal const string KnowledgeFile = "native-binaries.json";
-    internal const string UnknownsFile = "unknowns.json";
+    internal const string KnowledgeFile = NativeKnowledge.BinariesFile;
+    internal const string UnknownsFile = NativeKnowledge.UnknownsFile;
 
     internal static Command Create(IServiceProvider services)
     {
@@ -35,9 +35,11 @@ internal static class NativeCommand
 
     private static Command CreateAnalyzeCmd(IServiceProvider services)
     {
-        var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so or takes explicit --binary paths");
+        var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so, or takes explicit --binary paths or an application folder with --app");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
+        var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then analyze the native ones, main programs first" };
+        var maxFilesOption = new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files)", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles };
         var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none", DefaultValueFactory = _ => NativeEngine.Auto };
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
@@ -51,6 +53,8 @@ internal static class NativeCommand
 
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
+        analyzeCmd.Add(appOption);
+        analyzeCmd.Add(maxFilesOption);
         analyzeCmd.Add(engineOption);
         analyzeCmd.Add(zwordPathOption);
         analyzeCmd.Add(zwordTimeoutOption);
@@ -66,6 +70,8 @@ internal static class NativeCommand
         {
             var project = parseResult.GetRequiredValue(projectOption);
             var binaries = parseResult.GetValue(binaryOption) ?? [];
+            var appFolder = parseResult.GetValue(appOption);
+            var maxFiles = Math.Max(0, parseResult.GetValue(maxFilesOption));
             var options = new NativeAnalysisOptions
             {
                 Engine = parseResult.GetValue(engineOption),
@@ -84,6 +90,11 @@ internal static class NativeCommand
                 await Console.Error.WriteLineAsync("Error: --engine ghidra and --no-ghidra contradict each other.").ConfigureAwait(false);
                 return 1;
             }
+            if (appFolder is not null && (binaries.Length > 0 || !appFolder.Exists))
+            {
+                await Console.Error.WriteLineAsync(appFolder.Exists ? "Error: use either --app or --binary, not both." : $"Error: folder not found: {appFolder.FullName}").ConfigureAwait(false);
+                return 1;
+            }
 
             using var scope = services.CreateScope();
             var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
@@ -100,7 +111,22 @@ internal static class NativeCommand
             options = options with { WorkDirectory = Path.Combine(nativeDir, "work") };
 
             var targets = new List<(string Path, string? Abi)>();
-            if (binaries.Length > 0)
+            NativeAppRun? app = null;
+            if (appFolder is not null)
+            {
+                try
+                {
+                    app = NativeAppRun.Start(appFolder.FullName, projectDir, maxFiles, ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    await Console.Error.WriteLineAsync($"Error: cannot read {appFolder.FullName}: {ex.Message}").ConfigureAwait(false);
+                    return 1;
+                }
+                targets.AddRange(app.Copies.Select(c => (c, (string?)null)));
+                Console.WriteLine(app.Describe());
+            }
+            else if (binaries.Length > 0)
             {
                 foreach (var b in binaries)
                 {
@@ -140,8 +166,21 @@ internal static class NativeCommand
             {
                 var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
                 Print($"Analyzing {rel}{(abi is null ? string.Empty : $" [{abi}]")}...");
-                var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false);
+                NativeBinaryInfo info;
+                try
+                {
+                    info = await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // One damaged file must not lose the results of the others; the reason is recorded.
+                catch (Exception ex) when (app is not null && ex is not OperationCanceledException)
+#pragma warning restore CA1031
+                {
+                    app.RecordFailure(path, ex);
+                    Print($"  not analyzed: {ex.Message}");
+                    continue;
+                }
                 results.Add(info);
+                app?.RecordResult(path, rel);
                 Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                 if (info.Functions.Count > 0)
                     Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
@@ -152,11 +191,19 @@ internal static class NativeCommand
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
             Directory.CreateDirectory(knowledgeDir);
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
+            if (app is not null)
+            {
+                var inventoryPath = Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile);
+                await File.WriteAllTextAsync(inventoryPath, JsonSerializer.Serialize(app.ToInventory(), JsonOptions), ct).ConfigureAwait(false);
+            }
             var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
-            await File.WriteAllTextAsync(
-                knowledgePath,
-                JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
-                ct).ConfigureAwait(false);
+            if (merged.Count > 0)
+            {
+                await File.WriteAllTextAsync(
+                    knowledgePath,
+                    JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
+                    ct).ConfigureAwait(false);
+            }
 
             var unknowns = await MergeUnknownsAsync(
                 Path.Combine(knowledgeDir, UnknownsFile),
@@ -184,6 +231,14 @@ internal static class NativeCommand
             Console.WriteLine($"  Unknowns:    {unknowns.Added} new{(unknowns.Reopened > 0 ? $", {unknowns.Reopened} reopened" : string.Empty)} (knowledge/{UnknownsFile})");
             if (unknowns.KeptClosed > 0)
                 Console.WriteLine($"               {unknowns.KeptClosed} raised again but left closed, because they were not closed by a re-analysis");
+            if (app is not null)
+            {
+                var notAnalyzed = app.ToInventory().NotAnalyzed;
+                Console.WriteLine($"  App files:   {notAnalyzed.Values.Sum()} not analyzed (knowledge/{NativeKnowledge.InventoryFile})");
+                foreach (var (reason, count) in notAnalyzed)
+                    Console.WriteLine($"    {count,6}  {reason}");
+                Console.WriteLine($"  Next:        iaet export native-report --project {project}");
+            }
 
             await projectStore.RefreshStatusAsync(project, ct).ConfigureAwait(false);
             return selection.Error is null ? 0 : 1;
