@@ -33,7 +33,7 @@ data flow tracing (Cronet)"]
     Native["Iaet.Native
 ELF/PE/Mach-O detection · ELF reader
 strings · JNI decoder · library fingerprints
-Ghidra headless provider + cache"]
+zword / Ghidra engines + cache"]
     JsAnalysis["Iaet.JsAnalysis
 Bundle analysis · URL extraction
 CrossEndpointCorrelator
@@ -123,7 +123,7 @@ DeepFieldResolver"]
     Native["Iaet.Native
 ELF/PE/Mach-O detection · ELF reader
 strings · JNI decoder · library fingerprints
-Ghidra headless provider + cache"]
+zword / Ghidra engines + cache"]
     JsAnalysis["Iaet.JsAnalysis
 CrossEndpointCorrelator
 value tracing across endpoints"]
@@ -140,7 +140,7 @@ data flow tracing (Cronet)"]
     NativeAnalysis["Iaet.Native
 lib/*.so → ELF symbols · strings
 JNI bridge · fingerprints
-Ghidra: functions · pseudocode"]
+zword or Ghidra: functions · pseudocode"]
     Unknowns["knowledge/unknowns.json
 residual-unknowns ledger"]
     Knowledge["knowledge/*.json
@@ -209,11 +209,17 @@ Many BLE devices use L2CAP dynamic channels instead of GATT for high-throughput 
 ### Evidence over assertion
 Borrowed from REA ("Reverse Engineer Anything"): a finding is only as good as the statement of how it was established. `Evidence` records carry an `EvidenceKind` (observation, derivation, inference, unknown), the producing provider, the artifact and its SHA-256, a location, a confidence level and explicit limitations. Questions that could not be answered become `ResidualUnknown` entries in `knowledge/unknowns.json` (merged by id, hand-resolvable) rather than disappearing from the narrative. Agents label every claim with one of the four kinds.
 
-### Native analysis delegates to Ghidra, never reimplements it
+### Native analysis delegates to zword or Ghidra, never reimplements them
 `Iaet.Native` runs cheap static providers itself (format detection, ELF `.dynsym`/`.dynamic`, strings, JNI name decoding, library fingerprints) because they need no external tool and already answer most API-investigation questions (which hosts, which UUIDs, which Java methods cross into native code, which crypto library). Disassembly and decompilation are delegated to Ghidra's headless analyzer through a packaged post-script (`IaetGhidraExport.java`) that exports functions, callers/callees, referenced strings and pseudocode as JSON. Ghidra is bring-your-own (located via `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH), works in a scratch project that is deleted afterwards, and never modifies the input.
+
+Zword is the first choice when it is found, because it is one executable without Java and also reads PE and Mach-O import and export tables. `ZwordClient` runs its command line and checks every JSON reply: exit code 0 can still mean `not_found` or `partial`, and a reply it does not understand becomes a limitation, never an empty result. The adapter is tested with zword 0.2.4 only, so any other version adds a limitation. Zword's debug, patch and emulate commands are not used.
+
+Tables are recorded as observations. Functions are derivations: high confidence for status `complete`, medium for `partial`. Referenced strings are taken from the pseudocode, where zword prints the address of each string it resolved. Its full string index gave almost the same strings for `rtlsdr.dll` but needs minutes for a file the size of `ntdll.dll`. Callers and callees cost one process per function, so `iaet native function` asks for them on demand.
 
 ### Content-addressed provider cache
 Headless Ghidra runs take minutes. Results are cached under `<project>/native/work/cache/` keyed by SHA-256(binary) + operation + script version + options, so identical inputs are never re-analyzed while a rebuilt binary or a new script version always is.
+
+For zword the cache holds the exported sweep file, keyed by binary and zword version. It does not depend on IAET's options, so adding `--decompile` later does not sweep again. The cache exists because a second export from zword's store checks every stored function and took 85 s for `ntdll.dll`, against 2.5 s for the first sweep.
 
 ### Tool providers and `iaet doctor`
 External engines implement `IToolProvider` (name, capabilities, `CheckAsync`). `iaet doctor [--json]` probes them together with jadx, apktool, Java, Node, Playwright and Python and reports which IAET capabilities each unlocks, so an investigation knows up front what it can and cannot do. It is read-only and never installs anything.

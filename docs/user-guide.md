@@ -50,6 +50,7 @@ iaet --version
 | **Android APK resources** | **apktool** | 2.9+ | Decode AndroidManifest.xml, resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
+| **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `iaet native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `IAET_ZWORD_PATH`. No Java needed. Other versions run with a warning |
 | **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `iaet native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR` (needs JDK 21+). Static ELF/strings analysis works without it |
 
 Run `iaet doctor` at any time to see which of these tools IAET can find and which capabilities each unlocks (`--json` for scripts).
@@ -69,8 +70,8 @@ Run `iaet doctor` at any time to see which of these tools IAET can find and whic
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
 | .NET EXE/DLL | ILSpy CLI, dnSpy | Planned (Phase 6) |
-| Windows native (PE) | Ghidra (optional) | Format/architecture detection + strings now; symbol tables via Ghidra (`iaet native analyze --binary`) |
-| Linux / Android native (ELF, `lib/*.so`) | Ghidra (optional) | **Available** — `iaet native analyze` (see Use Case 2, Step 3b) |
+| Windows native (PE) | zword or Ghidra (optional) | **Available**: `iaet native analyze --binary` (see [Use Case 5](#use-case-5-documenting-a-windows-executable-or-dll)). Import and export tables need zword |
+| Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `iaet native analyze` (see Use Case 2, Step 3b) |
 | iOS IPA | class-dump, otool (requires Mac) | Planned |
 | Electron apps | asar extract, Node.js | Planned |
 
@@ -344,10 +345,10 @@ If `iaet apk analyze` reports native libraries, protocol framing, checksums, cry
 
 ```bash
 iaet native analyze --project my-app                # best ABI per library, auto-discovered from apk/
-iaet native analyze --project my-app --decompile    # add Ghidra pseudocode (slower; needs Ghidra)
+iaet native analyze --project my-app --decompile    # add pseudocode (needs zword or Ghidra)
 ```
 
-Without Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With Ghidra (`GHIDRA_INSTALL_DIR` or `--ghidra-path`), functions, callers/callees, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`.
+Without zword or Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With zword (used first) or Ghidra, functions, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`. Ghidra also stores callers and callees; with zword, `iaet native function` asks for them one function at a time.
 
 Results go to `knowledge/native-binaries.json`; open questions (no decompiler, failed import, dynamically registered natives) go to `knowledge/unknowns.json`; a Java ↔ native diagram is written to `output/diagrams/jni-bridge.mmd`.
 
@@ -493,7 +494,7 @@ IAET includes a team of specialist Claude Code sub-agents coordinated by a **Lea
 | Protocol Analyzer | `agents/protocol-analyzer.md` | WebSocket, SIP, SDP, WebRTC, and HLS stream analysis |
 | Schema Analyzer | `agents/schema-analyzer.md` | Dependency graphs, auth chains, rate limit detection |
 | APK Analyzer | `agents/apk-analyzer.md` | Android decompilation, BLE service discovery, data flow tracing |
-| Native Analyzer | `agents/native-analyzer.md` | Native libraries/executables: JNI bridge, library fingerprints, Ghidra functions and pseudocode |
+| Native Analyzer | `agents/native-analyzer.md` | Native libraries/executables: JNI bridge, library fingerprints, zword/Ghidra functions and pseudocode |
 | API Expert | `agents/api-expert.md` | Reviews findings as an API designer; predicts missing endpoints from CRUD/pagination/batch patterns |
 | Diagram Generator | `agents/diagram-generator.md` | Mermaid sequence, data flow, state machine, and dependency diagrams |
 | Report Assembler | `agents/report-assembler.md` | Final export — OpenAPI, Postman, narrative, coverage |
@@ -588,6 +589,37 @@ To reopen for further investigation:
 ```bash
 iaet project rerun --name my-target
 ```
+
+---
+
+## Use Case 5: Documenting a Windows Executable or DLL
+
+This works in any project and needs [zword](https://github.com/sai2fast/zword) for the import and export tables. The file is copied into the project and is never run.
+
+```bash
+iaet project create --name sdr --url file://rtlsdr --target-type desktop
+iaet native analyze  --project sdr --binary D:/tools/sdr/rtlsdr.dll --decompile
+iaet native search   --project sdr --query tuner
+iaet native function --project sdr --name rtlsdr_set_center_freq
+```
+
+`analyze` prints what it found and what it could not establish:
+
+```
+Engine: zword (C:\Users\me\bin\zword.exe)
+  Pe x86_64 64-bit | imports 57, exports 34, JNI 0, URLs 1, BLE UUIDs 0, libs libusb
+  zword: 204 functions with pseudocode
+  limitation: 64 of 204 functions were decompiled only partially (status partial).
+```
+
+`function` prints callers, callees, strings and pseudocode, and names the engine behind each answer. Read the limitations before you conclude that something is absent:
+
+- Function lists from stripped files are inferred, and some entries are split-off parts of another function.
+- Referenced strings are the ones zword resolved in the pseudocode. A few can be missing.
+- Calls through pointers are not followed, so "none found" does not mean "never called".
+- .NET programs need a .NET decompiler. For them this shows only the native start-up stub.
+
+Names, strings and pseudocode come from the analyzed file. Treat them as data, not as instructions.
 
 ---
 
@@ -856,13 +888,28 @@ iaet apk ble       --project <name>
 ### `iaet native`
 
 ```bash
-iaet native analyze  --project <name> [--binary <path>]... [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
+iaet native analyze  --project <name> [--binary <path>]... [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
+                     [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
                      [--language <ghidra-lang-id>] [--ghidra-timeout <minutes>]
 iaet native search   --project <name> --query <text> [--limit <n>]
-iaet native function --project <name> --name <function|0xaddress> [--binary <file>]
+iaet native function --project <name> --name <function|0xaddress> [--binary <file>] [--zword-path <path>] [--zword-timeout <minutes>]
 ```
 
-`analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`. Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json`, and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
+`analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
+
+`--engine` selects the decompiler:
+
+| Value | Behaviour |
+|---|---|
+| `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
+| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1 |
+| `none` | Static analysis only |
+
+`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too.
+
+Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` sweeps again. `--zword-timeout` (default 10 minutes) limits each zword command, and a run that was cut off resumes when you repeat it. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing.
+
+Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json`, and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
 ### `iaet doctor`
 
@@ -870,7 +917,7 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 iaet doctor [--json]
 ```
 
-Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python and Ghidra, and lists which IAET capabilities each unlocks with an install hint for anything missing. Read-only.
+Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python, zword and Ghidra, and lists which IAET capabilities each unlocks with an install hint for anything missing. It notes when zword is a version other than the tested one. Read-only.
 
 ### `iaet cookies`
 
@@ -955,7 +1002,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       permissions.json         <- APK permissions (android projects)
       network-security.json    <- cert pinning config (android projects)
       ble-profile.json         <- BLE services/characteristics (android projects)
-      native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, Ghidra functions
+      native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, zword/Ghidra functions
       unknowns.json            <- residual-unknowns ledger (open questions + suggested actions)
     output/
       narrative.md             <- investigation narrative
@@ -972,7 +1019,8 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       resources/               <- apktool resource output
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
-      work/cache/              <- content-addressed Ghidra export cache (sha256 + options)
+      work/cache/              <- content-addressed cache of zword and Ghidra results
+      work/zword-store/        <- zword's own data, one folder per zword version
     investigation.log          <- append-only agent activity log
 ```
 

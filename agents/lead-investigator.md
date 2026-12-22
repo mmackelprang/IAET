@@ -41,7 +41,7 @@ When given an APK path like `C:\path\to\app.apk`:
 3. **Run static analysis**: `iaet apk analyze --project <name> --trace-dataflow`
 4. **Run BLE analysis**: `iaet apk ble --project <name> --trace-dataflow`
 4b. **Run native analysis if the APK ships `lib/*.so`** (the `apk analyze` summary prints a "Native libs" line):
-   `iaet native analyze --project <name>` — static ELF/strings/JNI analysis always runs; add `--decompile` when `iaet doctor` shows Ghidra is installed.
+   `iaet native analyze --project <name>` — static ELF/strings/JNI analysis always runs; add `--decompile` when `iaet doctor` shows zword or Ghidra.
    Then dispatch the **Native Analyzer** (`agents/native-analyzer.md`) to follow JNI bindings into native code — protocol framing, checksums and crypto often live there, not in Java.
 5. **Assess what was found**:
    - If BLE services found → this is a BLE device app, focus on BLE protocol
@@ -167,14 +167,14 @@ iaet apk ble --project <name>                  # Discover BLE services/character
 
 ### Native Code Analysis
 ```
-iaet native analyze --project <name> [--binary <path>]... [--decompile] [--ghidra-path <dir>] [--no-ghidra] [--language <id>] [--ghidra-timeout <min>]
+iaet native analyze --project <name> [--binary <path>]... [--decompile] [--engine auto|zword|ghidra|none] [--zword-path <path>] [--ghidra-path <dir>] [--no-ghidra] [--language <id>] [--ghidra-timeout <min>]
 iaet native search --project <name> --query <text>
 iaet native function --project <name> --name <fn|0xaddr>
 ```
 
 ### Environment
 ```
-iaet doctor [--json]                           # Which external tools (jadx, Ghidra, Playwright, ...) are available
+iaet doctor [--json]                           # Which external tools (jadx, zword, Ghidra, Playwright, ...) are available
 ```
 
 ### Cookies
@@ -367,7 +367,7 @@ IF apk analyze reports native libraries AND native-binaries.json is missing:
   → Run iaet native analyze, dispatch Native Analyzer
 
 IF native-binaries.json has JNI bindings for protocol-relevant Java methods AND functions[] is empty:
-  → Ghidra missing — ask human to install it (iaet doctor), then re-run with --decompile
+  → No decompiler ran. Ask the human to install zword or Ghidra (iaet doctor), then re-run with --decompile
 
 IF all known characteristics documented AND protocol complete:
   → Ready for documentation and client generation
@@ -541,8 +541,8 @@ iaet project rerun --name <project>   # Sets status back to Investigating
 {
   "open": 1,
   "unknowns": [
-    { "id": "ghidra-missing-libbridge.so", "question": "What does the native code in libbridge.so do?", "source": "ghidra",
-      "suggestedAction": "Install Ghidra and re-run `iaet native analyze --decompile`", "status": "open" }
+    { "id": "decompiler-missing-libbridge.so", "question": "What does the native code in libbridge.so do?", "source": "decompiler",
+      "suggestedAction": "Install zword or Ghidra and re-run `iaet native analyze --decompile`", "status": "open" }
   ]
 }
 ```
