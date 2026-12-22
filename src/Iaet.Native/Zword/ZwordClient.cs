@@ -182,12 +182,13 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
     public async Task<(ZwordFunctionAnswer? Answer, string? Error)> DescribeFunctionAsync(string binaryId, string nameOrAddress, CancellationToken ct = default)
     {
         var problems = new List<string>();
-        var (callerRows, subject, callerError) = await ReadCallsAsync("callers", binaryId, nameOrAddress, ct).ConfigureAwait(false);
+        var (callerRows, subject, callerGaps, callerError) = await ReadCallsAsync("callers", binaryId, nameOrAddress, ct).ConfigureAwait(false);
         var function = Prop(subject, "function");
         if (Str(function, "address") is not { } start || !ZwordSweepParser.TryParseAddress(start, out var address))
             return (null, callerError ?? FunctionNotFound);
         if (callerError is not null)
             problems.Add($"Callers incomplete: {callerError}");
+        problems.AddRange(callerGaps);
 
         var fragmentOf = Str(Prop(subject, "fragment_of"), "address") is { } parent ? $" (part of {Label(Prop(subject, "fragment_of")) ?? parent})" : string.Empty;
 
@@ -199,7 +200,8 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
         var calleesRead = false;
         while (pending.TryDequeue(out var part))
         {
-            var (rows, partSubject, error) = await ReadCallsAsync("callees", binaryId, part, ct).ConfigureAwait(false);
+            var (rows, partSubject, gaps, error) = await ReadCallsAsync("callees", binaryId, part, ct).ConfigureAwait(false);
+            problems.AddRange(gaps);
             if (error is not null)
                 problems.Add($"Callees incomplete: {error}");
             if (error is not null && rows.Count == 0)
@@ -276,26 +278,61 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
         return name is not null && Str(target, "library") is { } library ? $"{library}!{name}" : name;
     }
 
-    private async Task<(List<JsonElement> Rows, JsonElement Subject, string? Error)> ReadCallsAsync(string command, string binaryId, string target, CancellationToken ct)
+    private async Task<(List<JsonElement> Rows, JsonElement Subject, IReadOnlyList<string> Gaps, string? Error)> ReadCallsAsync(string command, string binaryId, string target, CancellationToken ct)
     {
         var rows = new List<JsonElement>();
         JsonElement subject = default;
+        var gaps = new List<string>();
         for (long offset = 0; ;)
         {
             var (reply, error) = await QueryReadyAsync(
                 [command, "--detail", "full", "--limit", Text(CallPageSize), "--offset", Text(offset), "--store", storeDirectory, "--", binaryId, target], ct).ConfigureAwait(false);
             if (error is not null)
-                return (rows, subject, error);
+                return (rows, subject, gaps, error);
             subject = Prop(reply, "subject");
+            gaps.AddRange(IndexGaps(reply).Except(gaps, StringComparer.Ordinal));
             if (Prop(reply, command) is not { ValueKind: JsonValueKind.Array } page)
-                return (rows, subject, $"zword {command} reply has no '{command}' list");
+                return (rows, subject, gaps, $"zword {command} reply has no '{command}' list");
             rows.AddRange(page.EnumerateArray());
             if (!TryLong(reply, "next_offset", out var next))
-                return (rows, subject, null);
+                return (rows, subject, gaps, null);
             if (next <= offset)
-                return (rows, subject, $"zword {command} repeated page {offset}");
+                return (rows, subject, gaps, $"zword {command} repeated page {offset}");
             offset = next;
         }
+    }
+
+    /// <summary>
+    /// Why a partial callers or callees answer can miss calls. A partly decoded function index is normal for nearly
+    /// every binary and gets a short note; a scan limit or unreadable functions means much more can be missing.
+    /// </summary>
+    private static List<string> IndexGaps(JsonElement reply)
+    {
+        var gaps = new List<string>();
+        var index = Prop(reply, "reference_index");
+        var completeness = Prop(index, "completeness");
+        if (Prop(index, "decode_limit_reached").ValueKind == JsonValueKind.True)
+            gaps.Add("Callers and callees are INCOMPLETE: zword hit its decoding limit and did not scan all functions.");
+        if (Prop(index, "row_limit_reached").ValueKind == JsonValueKind.True)
+            gaps.Add("Callers and callees are INCOMPLETE: zword hit its reference limit and dropped the rest.");
+        if (TryLong(index, "unreadable_functions", out var unreadable) && unreadable > 0)
+            gaps.Add($"Callers and callees are INCOMPLETE: zword could not read {Text(unreadable)} functions.");
+        if (gaps.Count == 0 && Str(completeness, "state") is { } state and not ("complete" or "incomplete"))
+            gaps.Add($"Callers and callees are INCOMPLETE: zword's reference index is {state} ({Prop(completeness, "bounded_by")}).");
+
+        if (Prop(completeness, "reasons") is { ValueKind: JsonValueKind.Array } reasons)
+        {
+            foreach (var reason in reasons.EnumerateArray().Select(r => Str(r, "reason") ?? r.ToString()))
+            {
+                if (reason == "function_index_partial")
+                    gaps.Add("Some code was not decoded, so a caller or callee can be missing.");
+                else if (reason != "unreadable_functions")
+                    gaps.Add($"Callers and callees are INCOMPLETE: {reason}.");
+            }
+        }
+        if (gaps.Count == 0 && Str(reply, "status") == "partial")
+            gaps.Add("zword marked the callers or callees as partial without a reason.");
+        return gaps;
     }
 
     /// <summary>Reads pages until <c>next_offset</c> is null. Rows read before an error are kept and returned with it.</summary>

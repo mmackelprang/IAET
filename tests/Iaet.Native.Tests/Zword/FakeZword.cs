@@ -19,6 +19,9 @@ internal sealed class FakeZword : IZwordRunner
     /// <summary>Written to the <c>--output</c> file by sweep-export; null writes nothing.</summary>
     public string? Tsv { get; set; }
 
+    /// <summary>Called with the store path on import.</summary>
+    public Action<string>? OnImport { get; set; }
+
     /// <summary>Queues a reply for a command. The last queued reply repeats.</summary>
     public FakeZword On(string command, string stdout, int exitCode = 0, string stderr = "", string? failure = null)
     {
@@ -31,6 +34,8 @@ internal sealed class FakeZword : IZwordRunner
     public async Task<ZwordRunResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct = default)
     {
         Calls.Add(arguments);
+        if (arguments[0] == "import")
+            OnImport?.Invoke(arguments[arguments.ToList().IndexOf("--store") + 1]);
         if (arguments[0] == "import" && !_replies.ContainsKey("import"))
         {
             var id = HashFile(arguments[^1]);

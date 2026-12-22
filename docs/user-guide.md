@@ -907,9 +907,9 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 `--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too.
 
-Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` sweeps again. `--zword-timeout` (default 10 minutes) limits each zword command, and a run that was cut off resumes when you repeat it. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing.
+Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. A run that was cut off resumes when you repeat it, but that can be slower than a first run because zword checks every stored result; for a large file, raise the timeout. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing.
 
-Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json`, and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
+Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
 ### `iaet doctor`
 

@@ -66,8 +66,66 @@ public sealed class ZwordAnalysisTests : IDisposable
         zword.Calls.Count(c => c[0] == "sweep-export").Should().Be(1);
         info.Functions[0].Pseudocode.Should().NotBeNull();
 
-        await AnalyzeAsync(Options(zword) with { UseCache = false });
+    }
+
+    [Fact]
+    public async Task No_cache_analyzes_in_an_empty_store_and_deletes_it()
+    {
+        var zword = FakeZword.ForPe();
+        await AnalyzeAsync(Options(zword));
+        zword.OnImport = store =>
+        {
+            var file = Path.Combine(Directory.CreateDirectory(store).FullName, "input.bin");
+            File.WriteAllText(file, "x");
+            File.SetAttributes(file, FileAttributes.ReadOnly);
+        };
+
+        var info = await AnalyzeAsync(Options(zword) with { UseCache = false });
+
+        var stores = zword.Calls.Where(c => c[0] == "sweep-export").Select(c => c[c.ToList().IndexOf("--store") + 1]).ToList();
+        stores.Should().HaveCount(2).And.OnlyHaveUniqueItems();
+        Directory.Exists(stores[1]).Should().BeFalse();
+        info.Functions.Should().HaveCount(2);
+        info.Limitations.Should().NotContain(l => l.Contains("could not be deleted"));
+    }
+
+    [Fact]
+    public async Task Sweep_cache_in_use_by_another_run_does_not_lose_the_result()
+    {
+        var zword = FakeZword.ForPe();
+        await AnalyzeAsync(Options(zword));
+        var cache = Path.Combine(_dir, "work", "cache");
+        var tsv = Directory.GetFiles(cache, "*.tsv").Should().ContainSingle().Subject;
+        File.Delete(Path.ChangeExtension(tsv, ".json"));
+
+        NativeBinaryInfo info;
+        await using (new FileStream(tsv, FileMode.Open, FileAccess.Read, FileShare.Read))
+            info = await AnalyzeAsync(Options(zword));
+
         zword.Calls.Count(c => c[0] == "sweep-export").Should().Be(2);
+        info.Functions.Should().HaveCount(2);
+        info.Unknowns.Should().BeEmpty();
+        Directory.GetFiles(cache, "*.tmp").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ghidra_is_only_suggested_when_it_may_be_used(bool useGhidra)
+    {
+        var failed = await AnalyzeAsync(Options(FailingSweep()) with { UseGhidra = useGhidra });
+
+        foreach (var action in new[] { failed.Unknowns.Single().SuggestedAction, EngineRun.MissingDecompilerAction(useGhidra) })
+            action!.Contains("Ghidra", StringComparison.OrdinalIgnoreCase).Should().Be(useGhidra, action);
+    }
+
+    [Fact]
+    public async Task Function_total_is_kept_when_the_list_is_truncated()
+    {
+        var info = await AnalyzeAsync(Options(FakeZword.ForPe()) with { MaxFunctions = 1 });
+
+        info.Functions.Should().ContainSingle();
+        info.FunctionTotal.Should().Be(2);
     }
 
     [Fact]
@@ -166,6 +224,7 @@ public sealed class ZwordAnalysisTests : IDisposable
 
         zword.Calls.Should().BeEmpty();
         info.Unknowns.Should().BeEmpty();
+        info.Limitations.Should().Contain(l => l.Contains("not looked for (--engine none)"));
     }
 
     [Fact]

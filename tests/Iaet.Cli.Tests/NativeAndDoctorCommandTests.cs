@@ -85,8 +85,8 @@ public class NativeAndDoctorCommandTests
                 new ResidualUnknown { Id = "c", Question = "C?", Source = "test" },
             ], [], [], CancellationToken.None);
 
-            first.Should().Be(2);
-            second.Should().Be(1);
+            first.Added.Should().Be(2);
+            second.Added.Should().Be(1);
             var json = await File.ReadAllTextAsync(path);
             json.Should().Contain("\"open\": 3");
             json.Should().Contain("\"question\": \"B?\"").And.NotContain("B again?");
@@ -127,6 +127,64 @@ public class NativeAndDoctorCommandTests
             byId["ghidra-missing-libother.so"].Should().Be("open");
             byId["human-question-libcore.so"].Should().Be("open", "only analyzer-raised unknowns auto-resolve");
             doc.RootElement.GetProperty("open").GetInt32().Should().Be(2);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MergeUnknowns_reopens_what_it_resolved_itself_but_not_what_a_person_closed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "unknowns.json");
+        const string radio = "native/binaries/radio.dll";
+        ResidualUnknown Missing(string file, string action) => new()
+        {
+            Id = "zword-missing-" + file, Question = "?", Source = "zword", Context = "native/binaries/" + file, SuggestedAction = action,
+        };
+        try
+        {
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(path, """
+                {"unknowns":[
+                  {"id":"zword-missing-old.dll","question":"?","source":"zword","context":"native/binaries/old.dll","status":"resolved"},
+                  {"id":"zword-missing-skip.dll","question":"?","source":"zword","context":"native/binaries/skip.dll","status":"wontFix"}]}
+                """);
+            await NativeCommand.MergeUnknownsAsync(path, [Missing("radio.dll", "first")], [radio], [], CancellationToken.None);
+            await NativeCommand.MergeUnknownsAsync(path, [], [radio], [radio], CancellationToken.None);
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 0").And.Contain("\"resolvedBy\": \"analyzer\"");
+
+            var again = await NativeCommand.MergeUnknownsAsync(path,
+                [Missing("radio.dll", "second"), Missing("old.dll", "x"), Missing("skip.dll", "x")], [radio], [], CancellationToken.None);
+
+            again.Should().Be(new NativeCommand.UnknownsMerge(Added: 0, Reopened: 1, KeptClosed: 2));
+            var json = await File.ReadAllTextAsync(path);
+            json.Should().Contain("\"open\": 1").And.Contain("\"suggestedAction\": \"second\"").And.NotContain("\"analyzer\"");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("native/binaries/x-rtlsdr.dll")]
+    [InlineData("apk/lib/rtlsdr.dll")]
+    [InlineData(null)]
+    public async Task MergeUnknowns_does_not_resolve_another_file_with_a_similar_name(string? context)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "unknowns.json");
+        const string analyzed = "native/binaries/rtlsdr.dll";
+        try
+        {
+            await NativeCommand.MergeUnknownsAsync(path,
+                [new ResidualUnknown { Id = "zword-missing-x-rtlsdr.dll", Question = "?", Source = "zword", Context = context }], [], [], CancellationToken.None);
+            await NativeCommand.MergeUnknownsAsync(path, [], [analyzed], [analyzed], CancellationToken.None);
+
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 1");
         }
         finally
         {

@@ -100,6 +100,9 @@ public sealed record NativeBinaryInfo
     /// <summary>Functions from the decompiler provider; empty when only static header analysis ran.</summary>
     public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
 
+    /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
+    public int? FunctionTotal { get; init; }
+
     /// <summary>Which providers contributed ("elf-reader", "strings", "zword", "ghidra").</summary>
     public IReadOnlyList<string> Providers { get; init; } = [];
 

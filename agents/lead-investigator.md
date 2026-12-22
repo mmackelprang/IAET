@@ -546,7 +546,7 @@ iaet project rerun --name <project>   # Sets status back to Investigating
   ]
 }
 ```
-Entries are merged by `id`. Set `status` to `resolved` (with the answer in the round findings) or `wontFix`; analyzers never re-add a known id.
+Entries are merged by `id`. Set `status` to `resolved` (with the answer in the round findings) or `wontFix`; analyzers never re-add a known id. Do not set `resolvedBy`: the value `analyzer` marks entries a re-analysis closed, and only those reopen when the question comes back.
 
 ## Critical Rules
 

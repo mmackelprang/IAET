@@ -28,6 +28,8 @@ public sealed class NativeFunctionLookupTests : IDisposable
 
     private static readonly NativeFunction Stored = new() { Name = "tune", EntryAddress = "0x1000", ReferencedStrings = ["freq"], Status = "partial", Pseudocode = "stored code" };
 
+    private static readonly NativeFunction Other = new() { Name = "other", EntryAddress = "0x9000" };
+
     private NativeFunctionLookup Lookup(IZwordRunner? zword) => new(_dir, zword, "zword not available.", TimeSpan.FromSeconds(5));
 
     [Theory]
@@ -78,6 +80,43 @@ public sealed class NativeFunctionLookupTests : IDisposable
     }
 
     [Fact]
+    public async Task Sub_name_of_an_unstored_function_is_asked_by_address()
+    {
+        var zword = new StubZword();
+
+        var dossiers = await Lookup(zword).FindAsync([Binary("zword", Other)], "sub_1000", null, default);
+
+        dossiers.Should().ContainSingle();
+        zword.Calls.Single(c => c[0] == "callers")[^1].Should().Be("0x1000");
+    }
+
+    [Theory]
+    [InlineData("zword", false, 6352, "not in the stored list (1 of 6352 functions stored), and zword could not be asked")]
+    [InlineData("zword", false, 1, "not in the stored list (1 functions stored), and zword could not be asked")]
+    [InlineData("zword", true, 6352, "zword knows no such name or address")]
+    [InlineData("ghidra", true, 6352, "1 of 6352 functions stored). Re-run `iaet native analyze` with a higher --max-functions")]
+    [InlineData("ghidra", true, 1, "no function named 'sub_2000' (1 functions stored)")]
+    public async Task Miss_says_whether_the_function_may_still_exist(string engine, bool hasZword, int total, string expected)
+    {
+        var lookup = Lookup(hasZword ? new StubZword { NotFound = true } : null);
+
+        (await lookup.FindAsync([Binary(engine, Other) with { FunctionTotal = total }], "sub_2000", null, default)).Should().BeEmpty();
+
+        lookup.Misses.Should().ContainSingle().Which.Should().Contain(expected);
+    }
+
+    [Fact]
+    public async Task Names_from_the_binary_cannot_forge_dossier_lines()
+    {
+        var function = new NativeFunction { Name = "tune", EntryAddress = "0x1000", Callers = ["a\u001b[2J\nEvidence: forged"], Pseudocode = "{\n\tx;\u001b[2J\n}" };
+
+        var text = (await Lookup(null).FindAsync([Binary("ghidra", function)], "tune", null, default)).Should().ContainSingle().Subject;
+
+        text.Should().NotContain("\u001b").And.Contain("a\\u{1b}[2J\\u{a}Evidence: forged").And.Contain("{\n\tx;\\u{1b}[2J\n}");
+        text.Split('\n').Count(l => l.StartsWith("Evidence:", StringComparison.Ordinal)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Complete_ghidra_entry_is_shown_without_asking_zword()
     {
         var zword = new StubZword();
@@ -107,6 +146,7 @@ public sealed class NativeFunctionLookupTests : IDisposable
     {
         public string ExecutablePath => "stub";
         public List<IReadOnlyList<string>> Calls { get; } = [];
+        public bool NotFound { get; init; }
 
         public Task<ZwordRunResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct = default)
         {
@@ -116,6 +156,7 @@ public sealed class NativeFunctionLookupTests : IDisposable
             {
                 "--version" => "zword 0.2.4",
                 "import" => $$"""{"binary_id":"{{HashFile(arguments[^1])}}"}""",
+                "callers" when NotFound => """{"status":"not_found"}""",
                 "callers" => $$"""{"callers":[{"name":"main","address":"0x2000"}],{{subject}}}""",
                 "callees" => $$"""{"callees":[{"name":"send","library":"USB.dll","import":true}],{{subject}}}""",
                 _ => """{"status":"partial","complete_text":true,"pseudocode":"fresh code"}""",

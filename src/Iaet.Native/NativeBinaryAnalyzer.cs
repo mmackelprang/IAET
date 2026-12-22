@@ -239,6 +239,7 @@ public static class NativeBinaryAnalyzer
             Libraries = libraries,
             StringCount = strings.Count,
             Functions = run.Functions,
+            FunctionTotal = run.FunctionTotal,
             Providers = providers,
             Evidence = evidence,
             Unknowns = unknowns,

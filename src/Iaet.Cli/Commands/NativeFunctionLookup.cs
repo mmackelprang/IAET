@@ -1,5 +1,6 @@
 using System.Text;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Iaet.Native;
 using Iaet.Native.Zword;
 
@@ -12,10 +13,14 @@ namespace Iaet.Cli.Commands;
 internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner? zword, string? zwordMissing, TimeSpan timeout)
 {
     private readonly List<string> _notes = [];
+    private readonly List<string> _misses = [];
     private readonly Dictionary<string, ZwordClient?> _clients = new(StringComparer.Ordinal);
 
     /// <summary>Why something could not be looked up.</summary>
     public IReadOnlyList<string> Notes => _notes;
+
+    /// <summary>One line per searched binary without a match, saying whether that settles the question.</summary>
+    public IReadOnlyList<string> Misses => _misses;
 
     public async Task<IReadOnlyList<string>> FindAsync(IReadOnlyList<NativeBinaryInfo> binaries, string nameOrAddress, string? binaryFilter, CancellationToken ct)
     {
@@ -27,18 +32,22 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             foreach (var function in stored)
             {
                 // Engines can place an image at different base addresses, so a Ghidra function is asked for by name.
-                var answer = fromZword || function.Pseudocode is null
-                    ? await AskAsync(binary, fromZword ? function.EntryAddress : function.Name, reportUnknownFunction: true, ct).ConfigureAwait(false)
-                    : null;
+                ZwordFunctionAnswer? answer = null;
+                if (fromZword || function.Pseudocode is null)
+                    (answer, _) = await AskAsync(binary, fromZword ? function.EntryAddress : function.Name, reportUnknownFunction: true, ct).ConfigureAwait(false);
                 dossiers.Add(Render(binary, function, answer));
             }
+            if (stored.Count > 0)
+                continue;
 
             // The stored list can be truncated, and an address inside a function matches no stored start.
-            if (stored.Count == 0 && fromZword
-                && await AskAsync(binary, nameOrAddress, reportUnknownFunction: false, ct).ConfigureAwait(false) is { } found)
-            {
+            var (found, zwordAnswered) = fromZword
+                ? await AskAsync(binary, ToAddress(nameOrAddress), reportUnknownFunction: false, ct).ConfigureAwait(false)
+                : (null, false);
+            if (found is not null)
                 dossiers.Add(Render(binary, binary.Functions.FirstOrDefault(f => Matches(f, found.Address)), found));
-            }
+            else
+                _misses.Add(DescribeMiss(binary, nameOrAddress, fromZword, zwordAnswered));
         }
         return dossiers;
     }
@@ -46,7 +55,31 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
     private static bool Matches(NativeFunction function, string nameOrAddress) =>
         function.Name.Equals(nameOrAddress, StringComparison.OrdinalIgnoreCase) || function.EntryAddress.Equals(nameOrAddress, StringComparison.OrdinalIgnoreCase);
 
-    private async Task<ZwordFunctionAnswer?> AskAsync(NativeBinaryInfo binary, string nameOrAddress, bool reportUnknownFunction, CancellationToken ct)
+    /// <summary><c>sub_1800030e0</c> is a label made from the address, not a symbol zword can look up.</summary>
+    private static string ToAddress(string name) =>
+        name.StartsWith("sub_", StringComparison.OrdinalIgnoreCase) && ZwordSweepParser.TryParseAddress("0x" + name[4..], out var address)
+            ? ZwordSweepParser.FormatAddress(address) : name;
+
+    private static string DescribeMiss(NativeBinaryInfo binary, string name, bool fromZword, bool zwordAnswered)
+    {
+        var file = Path.GetFileName(binary.Path);
+        var stored = binary.Functions.Count;
+        if (zwordAnswered)
+            return $"{file}: no function named '{name}' (zword knows no such name or address).";
+        if (stored == 0)
+            return $"{file}: '{name}' not found, because no functions are stored for this binary.";
+
+        var truncated = binary.FunctionTotal > stored;
+        var count = truncated ? $"{stored} of {binary.FunctionTotal}" : $"{stored}";
+        if (fromZword)
+            return $"{file}: '{name}' is not in the stored list ({count} functions stored), and zword could not be asked, so it may still exist.";
+        return truncated
+            ? $"{file}: '{name}' is not in the stored list ({count} functions stored). Re-run `iaet native analyze` with a higher --max-functions."
+            : $"{file}: no function named '{name}' ({count} functions stored).";
+    }
+
+    /// <summary><c>Answered</c> is true when zword replied, also when the reply was that it knows no such function.</summary>
+    private async Task<(ZwordFunctionAnswer? Answer, bool Answered)> AskAsync(NativeBinaryInfo binary, string nameOrAddress, bool reportUnknownFunction, CancellationToken ct)
     {
         if (!_clients.TryGetValue(binary.Path, out var client))
         {
@@ -54,13 +87,13 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             _clients[binary.Path] = client;
         }
         if (client is null)
-            return null;
+            return (null, false);
 
         var (answer, error) = await client.DescribeFunctionAsync(binary.Sha256, nameOrAddress, ct).ConfigureAwait(false);
         // "Not in this binary" is the normal case when several binaries are searched.
         if (error is not null && (reportUnknownFunction || error != ZwordClient.FunctionNotFound))
             _notes.Add($"{Path.GetFileName(binary.Path)}: {error}");
-        return answer;
+        return (answer, answer is not null || error == ZwordClient.FunctionNotFound);
     }
 
     private async Task<ZwordClient?> OpenAsync(NativeBinaryInfo binary, CancellationToken ct)
@@ -127,7 +160,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
         // A stored copy is capped, so the text zword just returned is preferred when there is one.
         var pseudocode = answer?.Pseudocode ?? stored?.Pseudocode;
-        Line(pseudocode ?? "(no pseudocode — re-run `iaet native analyze --decompile`)");
+        sb.AppendLine(TerminalText.Escape(pseudocode, keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `iaet native analyze --decompile`)");
         Line(string.Empty);
 
         var status = answer?.Pseudocode is not null ? answer.PseudocodeStatus : stored?.Status;
@@ -144,7 +177,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         Line($"Evidence: static decompilation by {string.Join(" and ", engines)}; resolved calls only, no runtime confirmation.");
         return sb.ToString();
 
-        void Line(string text) => sb.AppendLine(text);
+        void Line(string text) => sb.AppendLine(TerminalText.Escape(text));
 
         void AppendCalls(string label, IReadOnlyList<string>? calls) => Line(calls is null
             ? $"{label}: not known (zword was not able to answer)"

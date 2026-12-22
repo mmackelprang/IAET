@@ -137,7 +137,28 @@ public sealed class ZwordClientTests
         answer.Callers.Should().Equal("set_offset", "sub_180009000");
         answer.Callees.Should().Equal("MSVCR100.dll!malloc", "sub_180001230");
         answer.PseudocodeStatus.Should().Be("complete");
-        answer.Problems.Should().ContainSingle().Which.Should().Contain("analysis behind the pseudocode is partial");
+        answer.Problems.Should().HaveCount(2).And.Contain(p => p.Contains("analysis behind the pseudocode is partial"))
+            .And.Contain(p => p.Contains("partial without a reason"), "zword called the lists partial");
+    }
+
+    [Theory]
+    [InlineData(false, "false", "false", 0, "function_index_partial", "Some code was not decoded, so a caller or callee can be missing.")]
+    [InlineData(true, "true", "false", 0, "function_index_partial", "INCOMPLETE: zword hit its decoding limit")]
+    [InlineData(true, "false", "true", 0, "function_index_partial", "INCOMPLETE: zword hit its reference limit")]
+    [InlineData(true, "false", "false", 3, "unreadable_functions", "INCOMPLETE: zword could not read 3 functions")]
+    [InlineData(true, "false", "false", 0, "symbol_tables_partial", "INCOMPLETE: symbol_tables_partial")]
+    public async Task Describe_says_when_calls_can_be_missing(bool strong, string decodeLimit, string rowLimit, int unreadable, string reason, string expected)
+    {
+        var index = $$$"""
+            "status":"partial","next_offset":null,"subject":{"function":{"address":"0x1000","name":"f"}},"reference_index":{"status":"partial","completeness":{"state":"incomplete","reasons":[{"reason":"{{{reason}}}"}]},"decode_limit_reached":{{{decodeLimit}}},"row_limit_reached":{{{rowLimit}}},"unreadable_functions":{{{unreadable}}}}
+            """;
+        var zword = new FakeZword().On("callers", $$"""{"callers":[],{{index}}}""").On("callees", $$"""{"callees":[],{{index}}}""")
+            .On("decompile", """{"status":"complete","complete_text":true,"pseudocode":"int x;"}""");
+
+        var (answer, _) = await Client(zword).DescribeFunctionAsync(FakeZword.PeId, "f");
+
+        answer!.Problems.Should().OnlyHaveUniqueItems().And.ContainSingle(p => p.Contains(expected));
+        answer.Problems.Any(p => p.Contains("INCOMPLETE", StringComparison.Ordinal)).Should().Be(strong);
     }
 
     [Fact]
