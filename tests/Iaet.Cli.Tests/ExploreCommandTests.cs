@@ -45,7 +45,7 @@ public sealed class ExploreCommandTests : IDisposable
 
         source.Path.Should().BeNull();
         source.Error.Should().BeNull();
-        source.Notice.Should().Contain(path).And.Contain("project data only");
+        source.Notice.Should().Contain(path).And.Contain("project data only").And.NotContain("--db");
         File.ReadAllText(path).Should().Be(content);
         Directory.EnumerateFiles(_folder).Should().ContainSingle();
 

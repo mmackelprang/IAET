@@ -14,9 +14,11 @@ public static class NativePromptSection
     public const int MaxCharacters = 40_000;
 
     /// <summary>Room for the closing list of what was cut.</summary>
-    private const int Reserve = 1_500;
+    private const int Reserve = 2_500;
 
     private const int MaxListingLength = 3_000;
+
+    private const int MaxFunctionNames = 40;
 
     public static string Generate(NativeKnowledge knowledge)
     {
@@ -45,8 +47,13 @@ public static class NativePromptSection
             Limitations(binaries);
             if (knowledge.Inventory is { } app)
             {
+                var withoutCode = app.Files.Count(f => f.Kind is AppFileKind.Other);
+                Count("listed files without recognized code", withoutCode, withoutCode);
+                Count("application files that the inventory only counts", app.FilesNotListed, app.TotalFiles + (app.TotalFiles > app.Files.Count ? 0 : app.FilesNotListed));
                 Add("file list", "Files of the application", Block(app.Files.Where(f => f.Kind is not AppFileKind.Other), 40, f =>
-                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : string.Empty)}", "application files with code"));
+                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? BundleRemark : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : string.Empty)}",
+                    "application files with code",
+                    app.UnpackedElectronApp is null ? null : $"Electron application (inferred): its logic is mostly JavaScript in {app.UnpackedElectronApp}, which was not analyzed"));
             }
             for (var i = 0; i < binaries.Count; i++)
                 Add("file overviews", $"File {i + 1}: overview", Describe(binaries[i]));
@@ -57,14 +64,18 @@ public static class NativePromptSection
                     continue;
                 var exports = NativeFacts.WithoutAliases(binary.Exports);
                 Count("second names of exported functions", binary.Exports.Count - exports.Count, binary.Exports.Count - exports.Count);
-                Add("export lists", $"File {i + 1}: exported functions ({exports.Count})", Block(exports, 200, e => e.Name + (e.ForwardsTo is null ? string.Empty : $" -> {e.ForwardsTo}"), "exported names", binary));
+                Add("export lists", $"File {i + 1}: exported functions ({exports.Count})", Block(exports, 200, e => e.Name + (e.ForwardsTo is null ? string.Empty : $" -> {e.ForwardsTo}"), "exported names", FileLine(binary)));
             }
             for (var i = 0; i < binaries.Count; i++)
             {
                 var texts = NativeFacts.NotableStrings(binaries[i]);
+                var stored = binaries[i].Functions.SelectMany(f => f.ReferencedStrings).Distinct(StringComparer.Ordinal).Count();
+                Count("short or unreadable texts that functions refer to", stored - texts.Count, stored - texts.Count);
                 if (texts.Count > 0)
-                    Add("text lists", $"File {i + 1}: texts that functions refer to", Block(texts, 30, t => t, "texts", binaries[i]));
+                    Add("text lists", $"File {i + 1}: texts that functions refer to", Block(texts, 30, t => t, "readable texts", FileLine(binaries[i])));
             }
+            for (var i = 0; i < binaries.Count; i++)
+                NamesWithoutCode(binaries[i], i + 1);
             Listings(binaries);
             if (knowledge.OpenUnknowns.Count > 0)
                 Add("open questions lists", "Open questions", Block(knowledge.OpenUnknowns, 20, u => u.Question, "open questions"));
@@ -91,6 +102,22 @@ public static class NativePromptSection
             }
             Count("limitations", all.Count - lines.Count, all.Count);
             Add("limitation lists", "Limitations of the analysis", NativeFacts.Fence(string.Join('\n', lines)));
+        }
+
+        private const string BundleRemark = ", a .NET program packed into a single file; its .NET code was not analyzed, and what is listed for it is mostly the .NET runtime";
+
+        /// <summary>The names of functions that have no pseudocode, for example because nothing was decompiled.</summary>
+        private void NamesWithoutCode(NativeBinaryInfo binary, int number)
+        {
+            var found = binary.FunctionTotal ?? 0;
+            Count("functions that the decompiler found but IAET did not store", found - binary.Functions.Count, Math.Max(found, binary.Functions.Count));
+            var total = binary.Functions.Count(f => f.Pseudocode is null);
+            if (total == 0)
+                return;
+            var names = NativeFacts.NotableFunctions(binary).Where(f => f.Pseudocode is null).Take(MaxFunctionNames).ToList();
+            var lines = names.Select(f => $"{f.Name} at {f.EntryAddress}{(f.Status is null ? string.Empty : $" ({f.Status})")}");
+            var shown = names.Count > 0 && Add("function lists", $"File {number}: functions without pseudocode", Lines(lines, FileLine(binary))) ? names.Count : 0;
+            Count("names of functions without pseudocode", total - shown, total);
         }
 
         /// <summary>
@@ -131,7 +158,8 @@ public static class NativePromptSection
 
         private void LeftOut(List<NativeBinaryInfo> binaries)
         {
-            _sb.Append("### Left out of this section\n\n");
+            // No claim that nothing is missing: only what is counted here is known to be left out.
+            _sb.Append("### What this section leaves out\n\nThis section shows selected kinds of data from the analysis, in at most ").Append(MaxCharacters).Append(" characters, and lines that end in `...` are shortened.");
             var missing = _cut.Where(c => c.Value.Left > 0).Select(c => $"- {c.Value.Left} of {c.Value.Total} {c.Key}\n").ToList();
             var bindings = binaries.Sum(b => b.JniBindings.Count);
             if (bindings > 0)
@@ -141,10 +169,13 @@ public static class NativePromptSection
                 missing.Add($"- {NativeFacts.Count(uuids, "Bluetooth identifier")}\n");
             if (_shortened.Length > 0)
                 missing.Add(_shortened);
-            if (missing.Count == 0)
-                _sb.Append("Nothing was cut to keep it short. Single lines can be shortened; those end in `...`.\n");
+            var texts = binaries.Sum(b => (long)b.StringCount);
+            if (texts > 0)
+                missing.Add($"- the full list of {texts} texts in the files; only texts that a decompiled function refers to are stored\n");
+            if (missing.Count > 0)
+                _sb.Append(" Known omissions:\n\n").AppendJoin(string.Empty, missing);
             else
-                _sb.Append("This section is limited to ").Append(MaxCharacters).Append(" characters and to the most useful kinds of data. IAET left out the following. Lines that end in `...` are shortened too.\n\n").AppendJoin(string.Empty, missing);
+                _sb.Append('\n');
             _sb.Append("\nThe full data is in `knowledge/native-binaries.json`. Do not guess what is missing; ask for it.\n\n");
         }
 
@@ -165,13 +196,15 @@ public static class NativePromptSection
             _cut[kind] = (before + Math.Max(0, left), total + of);
         }
 
-        private string Block<T>(IEnumerable<T> items, int max, Func<T, string> format, string countAs, NativeBinaryInfo? file = null)
+        private string Block<T>(IEnumerable<T> items, int max, Func<T, string> format, string countAs, string? firstLine = null)
         {
             var all = items.ToList();
             Count(countAs, all.Count - max, all.Count);
-            var lines = all.Take(max).Select(i => NativeFacts.OneLine(format(i), 300));
-            return NativeFacts.Fence(string.Join('\n', file is null ? lines : lines.Prepend(FileLine(file))));
+            return Lines(all.Take(max).Select(format), firstLine);
         }
+
+        private static string Lines(IEnumerable<string> lines, string? firstLine) =>
+            NativeFacts.Fence(string.Join('\n', (firstLine is null ? lines : lines.Prepend(firstLine)).Select(l => NativeFacts.OneLine(l, 300))));
 
         private string Name(NativeBinaryInfo binary) => knowledge.Label(binary);
 
@@ -185,6 +218,11 @@ public static class NativePromptSection
                 $"format: {NativeFacts.DescribeMachine(binary)}",
                 $"decompiler: {NativeBinaryAnalyzer.FunctionEngine(binary) ?? "none"}, {NativeFacts.FunctionCount(binary)}",
             };
+            if (knowledge.FileOf(binary)?.IsDotNetBundle == true)
+                lines.Add("this is" + BundleRemark[1..]);
+            Count("recognized libraries inside the files", binary.Libraries.Count - 10, binary.Libraries.Count);
+            if (binary.Libraries.Count > 0)
+                lines.Add($"seems to use or contain (inferred): {string.Join(", ", binary.Libraries.Take(10).Select(l => $"{l.Library}{(l.Version is null ? string.Empty : " " + l.Version)} ({l.Confidence} confidence)"))}");
             var copies = knowledge.Binaries.Where(b => b != binary && b.Sha256 == binary.Sha256).ToList();
             if (copies.Count > 0)
                 lines.Add($"same content as: {string.Join(", ", copies.Take(5).Select(Name))}{(copies.Count > 5 ? $" and {copies.Count - 5} more" : string.Empty)}");

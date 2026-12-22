@@ -9,8 +9,11 @@ public sealed record NativeKnowledge
     public const string InventoryFile = "app-inventory.json";
     public const string UnknownsFile = "unknowns.json";
 
-    /// <summary>Where <c>--app</c> puts its copies, relative to the project.</summary>
-    public const string AppBinariesFolder = "native/binaries/app/";
+    /// <summary>
+    /// Where <c>--app</c> puts its copies, relative to the project. Not inside <c>native/binaries</c>, where the copies
+    /// of <c>--binary</c> are and any name can occur.
+    /// </summary>
+    public const string AppBinariesFolder = "native/app-binaries/";
 
     /// <summary>In the order of the inventory, main programs first; binaries passed one by one come last.</summary>
     public IReadOnlyList<NativeBinaryInfo> Binaries { get; init; } = [];

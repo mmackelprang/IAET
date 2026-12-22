@@ -64,7 +64,7 @@ internal static class ExploreCommand
         {
             if (CatalogFile.FindProblem(path) is not { } reason)
                 return new CaptureSource(path, $"Capture database: {path}", null);
-            problem = $"{path} is not a capture database this version can read ({TerminalText.Escape(reason)}). The file was not changed. If an older version of IAET made it, any capture or import command with --db updates it";
+            problem = $"{path} is not a capture database this version can read ({TerminalText.Escape(reason)}). The file was not changed. If an older version of IAET made it, name it catalog.db and run iaet catalog sessions in its folder, which updates the tables";
         }
         if (!Directory.Exists(projectsRoot))
             return new CaptureSource(null, null, $"nothing to show: {problem}, and projects folder not found: {projectsRoot}");

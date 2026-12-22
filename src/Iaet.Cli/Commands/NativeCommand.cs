@@ -39,7 +39,7 @@ internal static class NativeCommand
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then analyze the native ones, main programs first" };
-        var maxFilesOption = new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files)", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles };
+        var maxFilesOption = new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files and keeps earlier results of unchanged ones)", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles };
         var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none", DefaultValueFactory = _ => NativeEngine.Auto };
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
@@ -114,10 +114,14 @@ internal static class NativeCommand
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
             var unknownsPath = Path.Combine(knowledgeDir, UnknownsFile);
+            AppInventory? earlierInventory = null;
             try
             {
                 await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
                 await ReadUnknownsAsync(unknownsPath, ct).ConfigureAwait(false);
+                // Only a run that lists needs the old inventory, to keep earlier results. Any other run replaces it.
+                if (appFolder is not null && maxFiles == 0)
+                    earlierInventory = await KnowledgeReader.ReadObjectAsync<AppInventory>(Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile), ct).ConfigureAwait(false);
             }
             catch (InvalidDataException ex)
             {
@@ -212,7 +216,8 @@ internal static class NativeCommand
             Directory.CreateDirectory(knowledgeDir);
             var existing = await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
             // The inventory describes one application, so results of an earlier --app run do not stay next to it.
-            var kept = app is null ? existing : existing.Where(b => !NativeKnowledge.IsAppCopy(b.Path)).ToList();
+            var unchanged = app is not null && earlierInventory is not null ? app.KeepUnchanged(earlierInventory, existing, ct) : [];
+            var kept = app is null ? existing : existing.Where(b => !NativeKnowledge.IsAppCopy(b.Path) || unchanged.Contains(b)).ToList();
             var dropped = existing.Count(b => !kept.Contains(b) && !results.Any(r => r.Path.Equals(b.Path, StringComparison.OrdinalIgnoreCase)));
             var merged = MergeBinaries(kept, results);
             if (merged.Count > 0 || existing.Count > 0)
@@ -235,7 +240,7 @@ internal static class NativeCommand
                 results.Select(r => r.Path),
                 results.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null).Select(r => r.Path),
                 ct,
-                app is null ? null : path => IsFromEarlierAppRun(path, existing, results)).ConfigureAwait(false);
+                app is null ? null : path => IsFromEarlierAppRun(path, existing, [.. results, .. unchanged])).ConfigureAwait(false);
 
             // Diagram: Java ↔ native bridge, when JNI bindings exist.
             var jniBindings = results.SelectMany(r => r.JniBindings.Select(j => (Library: Path.GetFileName(r.Path), Binding: j))).ToList();
@@ -250,8 +255,10 @@ internal static class NativeCommand
             Console.WriteLine();
             Console.WriteLine("Native analysis complete. Knowledge base updated.");
             Console.WriteLine($"  Binaries:    {results.Count} analyzed, {merged.Count} in knowledge");
+            if (unchanged.Count > 0)
+                Console.WriteLine($"               {unchanged.Count} from an earlier --app run kept, because the files are unchanged");
             if (dropped > 0)
-                Console.WriteLine($"               {dropped} from an earlier --app run removed, because this run did not analyze them");
+                Console.WriteLine($"               {dropped} from an earlier --app run removed, because {(maxFiles == 0 ? "the files are gone or changed" : "this run did not analyze them")}");
             Console.WriteLine($"  JNI exports: {results.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.Sum(r => r.Urls.Count)}");
             Console.WriteLine($"  Functions:   {results.Sum(r => r.Functions.Count)}");

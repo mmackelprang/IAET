@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Iaet.Core.Models;
 using Iaet.Native;
 
@@ -38,8 +39,7 @@ internal sealed class NativeAppRun
         var (files, selected) = AppInventoryScanner.Select(scanned, maxFiles);
         var run = new NativeAppRun(folder, maxFiles, [.. files]);
 
-        // Apart from the --binary copies, which can have the same names.
-        var destination = Path.Combine(projectDir, "native", "binaries", "app");
+        var destination = Path.GetFullPath(Path.Combine(projectDir, NativeKnowledge.AppBinariesFolder));
         Directory.CreateDirectory(destination);
         var copies = new List<string>();
         foreach (var (file, copyName) in selected)
@@ -61,6 +61,39 @@ internal sealed class NativeAppRun
         }
         run.Copies = copies;
         return run;
+    }
+
+    /// <summary>
+    /// For a run that only lists: takes over the stored results of files whose path and content are the same as in the
+    /// run before, and returns them.
+    /// </summary>
+    public List<NativeBinaryInfo> KeepUnchanged(AppInventory before, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
+    {
+        var kept = new List<NativeBinaryInfo>();
+        foreach (var old in before.Files.Where(f => f.AnalyzedAs is not null))
+        {
+            ct.ThrowIfCancellationRequested();
+            var at = _files.FindIndex(f => f.Path == old.Path && f.Kind == AppFileKind.Native);
+            var result = stored.FirstOrDefault(b => b.Path.Equals(old.AnalyzedAs, StringComparison.OrdinalIgnoreCase));
+            if (at < 0 || result is null || !HasContent(Path.Combine(_folder, old.Path), result.Sha256))
+                continue;
+            _files[at] = _files[at] with { AnalyzedAs = result.Path, NotAnalyzedReason = null };
+            kept.Add(result);
+        }
+        return kept;
+    }
+
+    private static bool HasContent(string path, string sha256)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream)).Equals(sha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public string Describe()

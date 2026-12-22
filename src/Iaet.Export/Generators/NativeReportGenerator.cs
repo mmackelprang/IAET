@@ -90,8 +90,11 @@ public static class NativeReportGenerator
                 Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
                 var main = _app.Files.Where(f => f.IsMain).ToList();
                 var unread = _app.KindCounts.GetValueOrDefault(AppFileKind.Unreadable);
+                var programs = AppFileClassifier.UnsupportedProgramReasons.Where(_app.NotAnalyzed.ContainsKey).Select(r => $"{NativeFacts.Count(_app.NotAnalyzed[r], "file")} ({r})").ToList();
                 Line(main.Count == 0
-                    ? $"- **Observed:** No program file was found{(unread > 0 ? $", but {NativeFacts.Count(unread, "file")} could not be opened and may be one" : ", only libraries or other files")}."
+                    ? programs.Count > 0
+                        ? $"- **Observed:** No program file that IAET can read was found, but these may be programs: {string.Join("; ", programs)}{(unread > 0 ? $"; {NativeFacts.Count(unread, "file")} could not be opened" : string.Empty)}."
+                        : $"- **Observed:** No program file was found{(unread > 0 ? $", but {NativeFacts.Count(unread, "file")} could not be opened and may be one" : ", only libraries or other files")}."
                     : $"- **Inferred:** {(main.Count == 1 ? "The main program is" : "The main programs are")} {string.Join(", ", main.Take(8).Select(DescribeProgram))}{(main.Count > 8 ? $" and {main.Count - 8} more" : string.Empty)}. This is a guess from the file layout; see [Files](#files).");
                 foreach (var file in main.Where(f => f.StatedAs is not null).Take(8))
                     Line($"- **Observed:** The version information in {NativeFacts.Code(file.Path)} calls it {NativeFacts.Code(file.StatedAs!)}.");

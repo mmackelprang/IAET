@@ -20,6 +20,10 @@ public static class AppFileClassifier
     public const string DamagedReason = "starts like a program but its header is incomplete or damaged";
     public const string Program16BitReason = "old 16-bit or OS/2 program, which is not supported";
     public const string NoPeHeaderReason = "starts like a DOS or Windows program but has no Windows (PE) header: an old DOS program, or damaged";
+
+    /// <summary>Reasons of files that are or may be programs, although their kind is <see cref="AppFileKind.Other"/>.</summary>
+    public static IReadOnlyList<string> UnsupportedProgramReasons { get; } = [Program16BitReason, NoPeHeaderReason, DamagedReason];
+
     public const string JavaReason = "Java class file";
 
     private const int CliHeaderDirectory = 14;

@@ -135,7 +135,7 @@ public sealed class NativeAppCommandTests : IDisposable
         await RunNativeAsync("analyze", "--app", App);
         await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.UnknownsFile), """
             {"unknowns":[
-              {"id":"1","question":"app?","context":"native/binaries/app/old.so","source":"ghidra"},
+              {"id":"1","question":"app?","context":"native/app-binaries/old.so","source":"ghidra"},
               {"id":"2","question":"single?","context":"native/binaries/old.so","source":"ghidra"}]}
             """);
         (await LoadAsync())!.OpenUnknowns.Should().HaveCount(2);
@@ -148,10 +148,10 @@ public sealed class NativeAppCommandTests : IDisposable
         var knowledge = (await LoadAsync())!;
         knowledge.Binaries.Select(b => (b.Path, b.Urls.Single().Url, !knowledge.IsOutsideApp(b))).Should().BeEquivalentTo(
         [
-            ("native/binaries/app/main", "https://new.vendor.com/a", true),
+            ("native/app-binaries/main", "https://new.vendor.com/a", true),
             ("native/binaries/old.so", "https://oldlib.vendor.com/a", false),
         ]);
-        knowledge.OpenUnknowns.Should().NotContain(u => u.Context == "native/binaries/app/old.so").And.Contain(u => u.Context == "native/binaries/old.so");
+        knowledge.OpenUnknowns.Should().NotContain(u => u.Context == "native/app-binaries/old.so").And.Contain(u => u.Context == "native/binaries/old.so");
         File.Exists(Path.Combine(App, "old.so")).Should().BeTrue("only IAET's own data changes");
 
         await ExportAsync("native-report");
@@ -170,9 +170,58 @@ public sealed class NativeAppCommandTests : IDisposable
         await RunNativeAsync("analyze", "--app", App, "--max-files", "1");
         (await LoadAsync())!.Binaries.Should().ContainSingle().Which.Path.Should().EndWith("main");
 
+        Put("main", Elf("c", type: 2));
         await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
-        (await LoadAsync())!.Binaries.Should().BeEmpty();
+        (await LoadAsync())!.Binaries.Should().BeEmpty("the file changed");
         (await LoadAsync())!.OpenUnknowns.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Listing_only_keeps_results_of_unchanged_files()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("https://a.vendor.com/a", type: 2));
+        Put("same.so", Elf("b"));
+        Put("changed.so", Elf("c"));
+        Put("gone.so", Elf("d"));
+        await RunNativeAsync("analyze", "--app", App);
+        await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.UnknownsFile), $$"""
+            {"unknowns":[
+              {"id":"1","question":"same?","context":"{{NativeKnowledge.AppBinariesFolder}}same.so","source":"ghidra"},
+              {"id":"2","question":"gone?","context":"{{NativeKnowledge.AppBinariesFolder}}gone.so","source":"ghidra"}]}
+            """);
+
+        Put("changed.so", Elf("e"));
+        File.Delete(Path.Combine(App, "gone.so"));
+        Put("new.so", Elf("f"));
+        (await RunNativeAsync("analyze", "--app", App, "--max-files", "0")).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Select(knowledge.Label).Should().BeEquivalentTo("main", "same.so");
+        knowledge.Inventory!.Files.Where(f => f.AnalyzedAs is not null).Select(f => f.Path).Should().BeEquivalentTo("main", "same.so");
+        knowledge.OpenUnknowns.Select(u => u.Question).Should().BeEquivalentTo("same?");
+
+        var inventory = Path.Combine(Project, "knowledge", NativeKnowledge.InventoryFile);
+        await File.WriteAllTextAsync(inventory, "[]");
+        (await RunNativeAsync("analyze", "--app", App, "--max-files", "0")).Should().Be(1, "without the old list, unchanged files cannot be told");
+        (await File.ReadAllTextAsync(inventory)).Should().Be("[]");
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0, "a full run replaces the list");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_binary_named_app_does_not_collide_with_the_copies(bool binaryFirst)
+    {
+        await CreateProjectAsync();
+        Put("app", Elf("a", type: 2));
+        string[] single = ["analyze", "--binary", Path.Combine(App, "app")];
+        string[] folder = ["analyze", "--app", App];
+
+        (await RunNativeAsync(binaryFirst ? single : folder)).Should().Be(0);
+        (await RunNativeAsync(binaryFirst ? folder : single)).Should().Be(0);
+
+        (await LoadAsync())!.Binaries.Should().HaveCount(2);
     }
 
     [Theory]
