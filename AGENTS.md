@@ -19,10 +19,10 @@ The Lead Investigator runs autonomously — it plans rounds, dispatches speciali
 ### Key commands the agents use
 
 ```bash
-# Adaptive client prompt (produces web, BLE, or hybrid prompt from project knowledge)
+# Adaptive client prompt (produces web, BLE, hybrid or native prompt from project knowledge)
 iaet export smart-client-prompt --project my-target --language C#
 
-# Dynamic dashboard (live SPA for reviewing findings)
+# Dynamic dashboard (live SPA for reviewing findings; leave out --db when there are no captures)
 iaet explore --db catalog.db --projects .iaet-projects
 
 # Cross-endpoint correlation (resolves protojson field names via value tracing)
@@ -30,8 +30,10 @@ iaet analyze correlate --project my-target --session-id <guid>
 
 # Native code (APK lib/*.so, desktop binaries): static analysis, plus zword or Ghidra when installed
 iaet native analyze --project my-target [--decompile] [--engine auto|zword|ghidra|none]
+iaet native analyze --project my-target --app <folder> [--max-files <n>] [--decompile]   # a whole desktop application
 iaet native search  --project my-target --query <text>
 iaet native function --project my-target --name <fn>
+iaet export native-report --project my-target   # readable document about the native code
 
 # Check which external tools (jadx, apktool, zword, Ghidra, Java, Node, Playwright) are available
 iaet doctor [--json]
@@ -64,6 +66,7 @@ iaet project rerun    --name my-target
 2. In **autonomous coordinator mode**, the Lead drives the entire discovery process:
    - For web targets: guides capture, imports, runs analysis, dispatches specialists
    - For APK targets: decompiles, runs BLE analysis, traces data flows, dispatches the Native Analyzer for `lib/*.so`, asks for HCI logs
+   - For desktop targets: inventories the application folder, dispatches the Native Analyzer, writes the native report
    - For hybrid targets: coordinates both web and BLE investigation paths
 3. For each round, the Lead dispatches specialist sub-agents via Claude Code's `Agent` tool
 4. Specialists execute their tasks using IAET CLI commands and report findings
@@ -78,6 +81,7 @@ Each investigation lives in `.iaet-projects/{name}/` with:
 - `.env.iaet` — secrets (gitignored, never committed)
 - `rounds/` — per-round plans and findings
 - `knowledge/` — accumulated structured findings (endpoints, cookies, protocols, dependencies, BLE profiles, correlations, native binaries)
+- `knowledge/app-inventory.json`: files of a desktop application, with a reason for each one that was not analyzed
 - `knowledge/unknowns.json` — residual-unknowns ledger: open questions with suggested actions, merged by id, never silently dropped
 - `native/` — copied binaries, zword and Ghidra working data and the content-addressed analysis cache
 - `output/` — final exports and diagrams (canonical filenames when using `--project` flag)

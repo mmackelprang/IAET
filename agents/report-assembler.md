@@ -14,6 +14,9 @@ iaet export csharp --session-id <guid> --output ApiClient.cs      # Typed C# cli
 iaet export har --session-id <guid> --output session.har          # HAR 1.2 archive
 iaet export narrative --session-id <guid> --output narrative.md   # Investigation narrative
 
+# Native code (needs no session, only knowledge/native-binaries.json or app-inventory.json)
+iaet export native-report --project <name>                        # output/native-report.md
+
 # Secrets audit
 iaet secrets list --project <name>
 iaet secrets audit --project <name>
@@ -36,6 +39,7 @@ When dispatched by the Lead Investigator:
    ```
 
 3. **Generate investigation-specific reports:**
+   - **Native report**: when `knowledge/native-binaries.json` or `knowledge/app-inventory.json` exists, run `iaet export native-report --project <name>`. Redaction is best effort, so read the result for secrets
    - **Coverage report** — Read `knowledge/endpoints.json`, compare observed vs JS-discovered
    - **Human action items** — Read `knowledge/human-actions.json`, format as markdown
    - **Secrets audit** — Run `iaet secrets audit --project <name>`, save output

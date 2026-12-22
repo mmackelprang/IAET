@@ -18,7 +18,7 @@ JSON/C#/OpenAPI generators
     Replay["Iaet.Replay
 HttpReplayEngine · JsonDiffer"]
     Export["Iaet.Export
-9 export formats"]
+9 export formats + native report"]
     Crawler["Iaet.Crawler
 BFS + RecipeRunner"]
     Explorer["Iaet.Explorer
@@ -66,6 +66,8 @@ DependencyGraph · ConfidenceAnnotator"]
     Core --> Android
     Core --> Native
     Native --> Cli
+    Native --> Export
+    Native --> Explorer
     Core --> JsAnalysis
     Core --> ProtocolAnalysis
     Core --> Diagrams
@@ -216,6 +218,12 @@ Zword is the first choice when it is found, because it is one executable without
 
 Tables are recorded as observations. Functions are derivations: high confidence for status `complete`, medium for `partial`. Referenced strings are taken from the pseudocode, where zword prints the address of each string it resolved. Its full string index gave almost the same strings for `rtlsdr.dll` but needs minutes for a file the size of `ntdll.dll`. Callers and callees cost one process per function, so `iaet native function` asks for them on demand.
 
+### Application inventory
+`iaet native analyze --app` classifies files by their headers, never by extension: a PE file with a CLI header (data directory 14) is .NET, and an asar header marks Electron. It records every file it did not analyze with a reason, so the report cannot suggest that the application is smaller than it is. Links are not followed.
+
+### Text from binaries is untrusted
+Names, texts and pseudocode come from the analyzed file, and its author can put anything there. The Native tab builds its page with text nodes and event listeners, never with HTML strings. `NativeReportGenerator` escapes Markdown and picks code fences longer than any run of backticks in the content. `NativePromptSection` keeps such text in fenced blocks and tells the reader to treat it as data. The knowledge file can be many megabytes, so the Explorer serves it in parts: overview, one file, one function.
+
 ### Content-addressed provider cache
 Headless Ghidra runs take minutes. Results are cached under `<project>/native/work/cache/` keyed by SHA-256(binary) + operation + script version + options, so identical inputs are never re-analyzed while a rebuilt binary or a new script version always is.
 
@@ -225,4 +233,4 @@ For zword the cache holds the exported sweep file, keyed by binary and zword ver
 External engines implement `IToolProvider` (name, capabilities, `CheckAsync`). `iaet doctor [--json]` probes them together with jadx, apktool, Java, Node, Playwright and Python and reports which IAET capabilities each unlocks, so an investigation knows up front what it can and cannot do. It is read-only and never installs anything.
 
 ### Dynamic dashboard SPA
-The `iaet explore` command serves a thin SPA that reads project data live from the catalog database and `.iaet-projects/` directory, replacing the previous 430KB+ static HTML dashboard with an interactive experience that supports project selection, live refresh, and embedded Swagger UI.
+The `iaet explore` command serves a thin SPA that reads project data live from the catalog database and `.iaet-projects/` directory, replacing the previous 430KB+ static HTML dashboard with an interactive experience that supports project selection, live refresh, and embedded Swagger UI. Without a capture database an empty in-memory catalog takes its place, so no database file is created.

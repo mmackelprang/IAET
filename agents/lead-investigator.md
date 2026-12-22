@@ -168,8 +168,10 @@ iaet apk ble --project <name>                  # Discover BLE services/character
 ### Native Code Analysis
 ```
 iaet native analyze --project <name> [--binary <path>]... [--decompile] [--engine auto|zword|ghidra|none] [--zword-path <path>] [--ghidra-path <dir>] [--no-ghidra] [--language <id>] [--ghidra-timeout <min>]
+iaet native analyze --project <name> --app <folder> [--max-files <n>] [--decompile]
 iaet native search --project <name> --query <text>
 iaet native function --project <name> --name <fn|0xaddr>
+iaet export native-report --project <name> [--output <path>]
 ```
 
 ### Environment
@@ -201,7 +203,7 @@ iaet round status --project <name>
 ### Dashboard & Exploration
 ```
 iaet dashboard [--project <name>] [--open]
-iaet explore --db <path>
+iaet explore [--db <path>] [--projects <path>]   # without a database: project data only
 iaet crawl --url <url> [options]
 ```
 
@@ -365,6 +367,12 @@ IF static analysis found UUIDs not seen in HCI capture:
 
 IF apk analyze reports native libraries AND native-binaries.json is missing:
   → Run iaet native analyze, dispatch Native Analyzer
+
+IF the target is a desktop application AND app-inventory.json is missing:
+  → Run iaet native analyze --app <folder> --decompile, dispatch Native Analyzer, then iaet export native-report
+
+IF app-inventory.json lists dotNet or electronArchive files:
+  → Tell the human that this code was not read and needs a .NET decompiler or an unpacked archive
 
 IF native-binaries.json has JNI bindings for protocol-relevant Java methods AND functions[] is empty:
   → No decompiler ran. Ask the human to install zword or Ghidra (iaet doctor), then re-run with --decompile

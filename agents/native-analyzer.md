@@ -13,6 +13,7 @@ iaet doctor
 # Analyze every native library found in the project's APK (best ABI per library), or explicit binaries
 iaet native analyze --project <project>
 iaet native analyze --project <project> --binary path/to/libfoo.so [--binary ...]
+iaet native analyze --project <project> --app <folder> [--max-files 25]   # list a desktop application and analyze its native files
 iaet native analyze --project <project> --decompile            # include pseudocode (needs zword or Ghidra)
 iaet native analyze --project <project> --engine zword|ghidra|none   # default auto: zword, else Ghidra, else static only
 iaet native analyze --project <project> --zword-path <path>    # when zword is not on PATH
@@ -25,10 +26,14 @@ iaet native search --project <project> --query <text> [--limit 50]
 
 # Function dossier (zword answers on demand what is not stored): callers, callees, referenced strings, JNI mapping, pseudocode
 iaet native function --project <project> --name <function-or-0xaddress> [--binary libfoo.so]
+
+# Readable document about the application (output/native-report.md)
+iaet export native-report --project <project>
 ```
 
 `native analyze` writes:
 - `knowledge/native-binaries.json` — per binary: format, architecture, ABI, needed libraries, imports, exports, JNI bindings (`Java_*` symbols decoded to `class.method`), URL literals, BLE UUIDs, library fingerprints (OpenSSL, protobuf, Flutter, ...), functions from zword or Ghidra (when available), plus `evidence`, `unknowns` and `limitations`
+- `knowledge/app-inventory.json` (with `--app`): every file with its kind (`native`, `dotNet`, `electronArchive`, `other`, `unreadable`), which ones look like main programs, and why a file was not analyzed
 - `knowledge/unknowns.json` — the residual-unknowns ledger (merged; hand-resolved entries are preserved)
 - `output/diagrams/jni-bridge.mmd` — Java ↔ native bridge diagram when JNI bindings exist
 
@@ -50,6 +55,8 @@ When dispatched by the Lead Investigator:
 4. **Search for protocol anchors.** `iaet native search --query` for: BLE UUIDs seen in `bluetooth.json`, hostnames from `endpoints.json`, opcode-looking constants, `RegisterNatives` (dynamic JNI registration), `curl_easy`, `SSL_`, `mbedtls_`.
 5. **Record what the Java layer cannot see.** Anything resolved from native code that changes the protocol understanding — byte layouts, opcodes, checksum algorithms, key derivation, hidden endpoints — goes into the report with its evidence.
 6. **Keep the unknowns honest.** If a function could not be decompiled, no decompiler ran, or a value is only known at runtime, it stays in `knowledge/unknowns.json` with a suggested action. Never guess a byte layout and present it as fact.
+
+For a **desktop application**, start with `--app <folder>` instead of the Java side. Read `knowledge/app-inventory.json` first: main programs are a guess from the file layout, and files marked `dotNet` or `electronArchive` hold code you have not seen. Say so in the report. Then follow the main program's imports into the application's own libraries, and finish with `iaet export native-report`.
 
 ## Evidence Discipline
 
