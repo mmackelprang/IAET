@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Cookies;
 
@@ -32,8 +33,7 @@ public sealed class FileCookieStore(string rootDirectory) : ICookieStore
         if (!File.Exists(path))
             return null;
 
-        var json = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<CookieSnapshotInfo>(json, JsonOptions);
+        return await JsonFile.ReadAsync<CookieSnapshotInfo>(path, JsonOptions, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<CookieSnapshotInfo>> ListSnapshotsAsync(string projectName, CancellationToken ct = default)
@@ -45,8 +45,7 @@ public sealed class FileCookieStore(string rootDirectory) : ICookieStore
         var results = new List<CookieSnapshotInfo>();
         foreach (var file in Directory.GetFiles(dir, "*.json"))
         {
-            var json = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
-            var snapshot = JsonSerializer.Deserialize<CookieSnapshotInfo>(json, JsonOptions);
+            var snapshot = await JsonFile.ReadAsync<CookieSnapshotInfo>(file, JsonOptions, ct).ConfigureAwait(false);
             if (snapshot is not null)
                 results.Add(snapshot);
         }

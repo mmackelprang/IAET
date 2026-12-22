@@ -162,4 +162,54 @@ public sealed class ProjectStoreTests : IDisposable
         TargetType = TargetType.Web,
         EntryPoints = [new EntryPoint { Url = "https://example.com", Label = "Main" }],
     };
+
+    [Theory]
+    [InlineData("same")]
+    [InlineData("SAME")]
+    public async Task Create_refuses_an_existing_project(string name)
+    {
+        await _store.CreateAsync(MakeConfig("same") with { DisplayName = "first" });
+        // Only a case-insensitive file system treats the second spelling as the same project.
+        if (name != "same" && !Directory.Exists(_store.GetProjectDirectory(name)))
+            return;
+
+        var act = () => _store.CreateAsync(MakeConfig(name));
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*already exists*");
+        (await _store.LoadAsync("same"))!.DisplayName.Should().Be("first");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("../out")]
+    [InlineData("a/b")]
+    [InlineData("a\\b")]
+    [InlineData("web.")]
+    [InlineData("web ")]
+    public async Task Names_that_are_not_a_folder_name_are_refused_everywhere(string name)
+    {
+        ProjectNames.IsValid(name).Should().BeFalse();
+        _store.Invoking(s => s.GetProjectDirectory(name)).Should().Throw<ArgumentException>();
+        await new KnowledgeStore(_rootDir).Invoking(s => s.ReadAsync(name, "a.json")).Should().ThrowAsync<ArgumentException>();
+        await new RoundStore(_rootDir).Invoking(s => s.GetPlanAsync(name, 1)).Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("web")]
+    [InlineData("my.app-2")]
+    [InlineData("My App")]
+    public void Plain_folder_names_are_valid(string name) => ProjectNames.IsValid(name).Should().BeTrue();
+
+    [Fact]
+    public async Task List_skips_a_corrupt_project()
+    {
+        await _store.CreateAsync(MakeConfig("good"));
+        Directory.CreateDirectory(Path.Combine(_rootDir, "bad"));
+        await File.WriteAllTextAsync(Path.Combine(_rootDir, "bad", "project.json"), "{ \"name\": ");
+
+        (await _store.ListAsync()).Should().ContainSingle(p => p.Name == "good");
+        await _store.Invoking(s => s.LoadAsync("bad")).Should().ThrowAsync<InvalidDataException>().WithMessage("*project.json*");
+    }
 }

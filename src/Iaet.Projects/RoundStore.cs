@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Projects;
 
@@ -39,11 +40,7 @@ public sealed class RoundStore : IRoundStore
         if (!File.Exists(planPath))
             return null;
 
-        var stream = File.OpenRead(planPath);
-        await using (stream.ConfigureAwait(false))
-        {
-            return await JsonSerializer.DeserializeAsync<RoundPlan>(stream, JsonOptions, ct).ConfigureAwait(false);
-        }
+        return await JsonFile.ReadAsync<RoundPlan>(planPath, JsonOptions, ct).ConfigureAwait(false);
     }
 
     public async Task SaveFindingsAsync(string projectName, int roundNumber, AgentFindings findings, CancellationToken ct = default)
@@ -64,19 +61,15 @@ public sealed class RoundStore : IRoundStore
         var results = new List<AgentFindings>();
         foreach (var file in Directory.EnumerateFiles(roundDir, "findings-*.json"))
         {
-            var stream = File.OpenRead(file);
-            await using (stream.ConfigureAwait(false))
-            {
-                var findings = await JsonSerializer.DeserializeAsync<AgentFindings>(stream, JsonOptions, ct).ConfigureAwait(false);
-                if (findings is not null)
-                    results.Add(findings);
-            }
+            var findings = await JsonFile.ReadAsync<AgentFindings>(file, JsonOptions, ct).ConfigureAwait(false);
+            if (findings is not null)
+                results.Add(findings);
         }
         return results;
     }
 
     private string GetRoundDirectory(string projectName, int roundNumber) =>
-        Path.Combine(_rootDirectory, projectName, "rounds", $"{roundNumber:D3}-round");
+        Path.Combine(ProjectNames.DirectoryOf(_rootDirectory, projectName), "rounds", $"{roundNumber:D3}-round");
 
     private static async Task WriteJsonAsync<T>(string path, T value, CancellationToken ct)
     {
