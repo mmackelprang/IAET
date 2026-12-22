@@ -124,7 +124,7 @@ internal static class NativeCommand
                     return 1;
                 }
                 targets.AddRange(app.Copies.Select(c => (c, (string?)null)));
-                Console.WriteLine(app.Describe());
+                Console.WriteLine(TerminalText.Escape(app.Describe(), keepLines: true));
             }
             else if (binaries.Length > 0)
             {
@@ -236,7 +236,7 @@ internal static class NativeCommand
                 var notAnalyzed = app.ToInventory().NotAnalyzed;
                 Console.WriteLine($"  App files:   {notAnalyzed.Values.Sum()} not analyzed (knowledge/{NativeKnowledge.InventoryFile})");
                 foreach (var (reason, count) in notAnalyzed)
-                    Console.WriteLine($"    {count,6}  {reason}");
+                    Print($"    {count,6}  {reason}");
                 Console.WriteLine($"  Next:        iaet export native-report --project {project}");
             }
 
@@ -472,7 +472,7 @@ internal static class NativeCommand
             }
         }
 
-        var freshList = fresh.ToList();
+        var freshList = GiveEachFileItsOwnId(existing, fresh);
         var freshIds = freshList.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
         var reanalyzed = reanalyzedPaths.ToList();
         var decompiled = decompiledPaths.ToList();
@@ -515,6 +515,28 @@ internal static class NativeCommand
             unknowns = existing,
         }, JsonOptions), ct).ConfigureAwait(false);
         return new UnknownsMerge(added, reopened, keptClosed);
+    }
+
+    /// <summary>
+    /// Analyzers build ids from the file name alone. When another file already uses the id (the same name in a
+    /// different folder), the path is added, so neither question hides the other. Stable across runs.
+    /// </summary>
+    private static List<ResidualUnknown> GiveEachFileItsOwnId(List<ResidualUnknown> existing, IEnumerable<ResidualUnknown> fresh)
+    {
+        var owners = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var u in existing)
+            owners.TryAdd(u.Id, u.Context);
+
+        var result = new List<ResidualUnknown>();
+        foreach (var u in fresh)
+        {
+            var taken = owners.TryGetValue(u.Id, out var owner) && owner is not null && u.Context is not null
+                && !owner.Equals(u.Context, StringComparison.OrdinalIgnoreCase);
+            var own = taken ? u with { Id = $"{u.Id}@{u.Context}" } : u;
+            owners.TryAdd(own.Id, own.Context);
+            result.Add(own);
+        }
+        return result;
     }
 
     /// <summary>Compares the recorded path; an entry without one must have exactly the id an analyzer gives this file.</summary>

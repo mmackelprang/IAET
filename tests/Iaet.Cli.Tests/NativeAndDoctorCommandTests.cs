@@ -135,6 +135,32 @@ public class NativeAndDoctorCommandTests
     }
 
     [Fact]
+    public async Task MergeUnknowns_keeps_a_question_for_each_file_with_the_same_name()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "unknowns.json");
+        const string one = "native/binaries/a/radio.dll", two = "native/binaries/b/radio.dll";
+        ResidualUnknown Failed(string file) => new() { Id = "zword-failed-radio.dll", Question = "?", Source = "zword", Context = file };
+        try
+        {
+            var first = await NativeCommand.MergeUnknownsAsync(path, [Failed(one), Failed(two)], [one, two], [], CancellationToken.None);
+            var again = await NativeCommand.MergeUnknownsAsync(path, [Failed(two), Failed(one)], [one, two], [], CancellationToken.None);
+            await NativeCommand.MergeUnknownsAsync(path, [Failed(two)], [one, two], [one], CancellationToken.None);
+
+            first.Added.Should().Be(2);
+            again.Added.Should().Be(0);
+            using var doc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(path));
+            doc.RootElement.GetProperty("unknowns").EnumerateArray()
+                .Where(u => u.GetProperty("status").GetString() == "open")
+                .Select(u => u.GetProperty("context").GetString()).Should().Equal(two);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MergeUnknowns_reopens_what_it_resolved_itself_but_not_what_a_person_closed()
     {
         var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
