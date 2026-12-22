@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Iaet.Android.Extractors;
+using Iaet.Core.Models;
 
 namespace Iaet.Android.Tests.Extractors;
 
@@ -79,5 +80,43 @@ public sealed class ApkAuthExtractorTests
     public void Extract_handles_empty()
     {
         ApkAuthExtractor.Extract("", "empty.java").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("AES_KEY", "MySecretKey12345", ConfidenceLevel.Medium)]
+    [InlineData("HMAC_KEY", "my-hmac-passphrase", ConfidenceLevel.Medium)]
+    [InlineData("ENCRYPT_KEY", "0123456789abcdef", ConfidenceLevel.Medium)]
+    [InlineData("SECURE_KEY", "ABCDEFGHIJKLMNOPQRSTUVWX", ConfidenceLevel.Medium)]
+    [InlineData("ANON_KEY", "eyJhbGciOiJub25lIn0.eyJmYWtlIjoxfQ.ZmFrZQ", ConfidenceLevel.High)]
+    [InlineData("FCM_SERVER_KEY", "AAAAfake:APA91bFAKEFAKE", ConfidenceLevel.High)]
+    [InlineData("SENDGRID_KEY", "SG.FAKEfake.FAKEfake", ConfidenceLevel.High)]
+    [InlineData("clientsecret", "s3cret", ConfidenceLevel.Medium)]
+    [InlineData("AUTHTOKEN", "tok-12345", ConfidenceLevel.Medium)]
+    [InlineData("API_KEY2", "abc-123", ConfidenceLevel.Medium)]
+    [InlineData("mApiToken", "x9", ConfidenceLevel.Medium)]
+    [InlineData("DATABASE_KEY", "hunterpass", ConfidenceLevel.Low)]
+    [InlineData("KEY_PIN", "12-34-56", ConfidenceLevel.Low)]
+    [InlineData("API_PASS", "hunter22", ConfidenceLevel.Low)]
+    public void Extract_keeps_credentials_and_rates_them(string name, string value, ConfidenceLevel expected)
+    {
+        ApkAuthExtractor.Extract($"static final String {name} = \"{value}\";", "Config.java")
+            .Should().ContainSingle().Which.Confidence.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Analyze_counts_the_lookup_keys_it_leaves_out()
+    {
+        var java = """
+            static final String KEY_MESSAGES = "messages";
+            static final String KEY_THEME = "ui_theme";
+            static final String TOKENIZER_NAME = "porter";
+            static final String API_URL = "https://api.example.com/v2/";
+            static final String API_KEY = "demo-1";
+            """;
+
+        var result = ApkAuthExtractor.Analyze(java, "Compat.java");
+
+        result.Entries.Should().ContainSingle().Which.Key.Should().Be("API_KEY");
+        result.LookupKeys.Should().Be(4);
     }
 }

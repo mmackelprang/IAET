@@ -1,14 +1,21 @@
 using System.Text.RegularExpressions;
+using Iaet.Core.Models;
 
 namespace Iaet.Android.Extractors;
 
 public static partial class ApkAuthExtractor
 {
-    public static IReadOnlyList<AuthEntry> Extract(string javaSource, string sourceFile)
+    /// <summary>Finds credentials and auth headers in one Java source file.</summary>
+    public static IReadOnlyList<AuthEntry> Extract(string javaSource, string sourceFile) =>
+        Analyze(javaSource, sourceFile).Entries;
+
+    /// <summary>Like <see cref="Extract"/>, and counts what was left out.</summary>
+    public static AuthExtractionResult Analyze(string javaSource, string sourceFile)
     {
         if (string.IsNullOrEmpty(javaSource))
-            return [];
+            return new AuthExtractionResult([], 0);
 
+        var lookupKeys = 0;
         var results = new List<AuthEntry>();
         var lines = javaSource.Split('\n');
 
@@ -19,8 +26,11 @@ public static partial class ApkAuthExtractor
             // API key constants: static final String KEY_NAME = "value"
             foreach (Match match in ApiKeyConstantPattern().Matches(line))
             {
-                if (!IsLikelyCredential(match.Groups[1].Value, match.Groups[2].Value))
+                if (Rate(match.Groups[1].Value, match.Groups[2].Value) is not { } confidence)
+                {
+                    lookupKeys++;
                     continue;
+                }
 
                 results.Add(new AuthEntry
                 {
@@ -29,6 +39,7 @@ public static partial class ApkAuthExtractor
                     SourceFile = sourceFile,
                     LineNumber = lineIdx + 1,
                     PatternType = "constant",
+                    Confidence = confidence,
                 });
             }
 
@@ -69,38 +80,77 @@ public static partial class ApkAuthExtractor
             }
         }
 
-        return results;
+        return new AuthExtractionResult(results, lookupKeys);
     }
 
     /// <summary>
-    /// Tells a credential from the many constants that only name something, such as
-    /// <c>KEY_MESSAGES = "messages"</c> or <c>KEY_ACCESS_TOKEN = "access_token"</c>.
+    /// Rates a constant as a credential. Returns <see langword="null"/> only for a clear lookup key, which names
+    /// something, such as <c>KEY_MESSAGES = "messages"</c>. What stays unclear is kept with low confidence.
     /// </summary>
-    private static bool IsLikelyCredential(string name, string value)
+    private static ConfidenceLevel? Rate(string name, string value)
     {
+        if (KnownFormatPattern().IsMatch(value))
+            return ConfidenceLevel.High;
+
+        // The value repeats words of the name, or is a dotted identifier
+        var words = ToWords(name);
+        if (words.Contains(ToWords(value), StringComparison.Ordinal) || DottedIdentifierPattern().IsMatch(value))
+            return null;
+
+        var isNamePrefix = LookupPrefixPattern().IsMatch(words);
+        var isIdentifier = IdentifierPattern().IsMatch(value);
+        if (CredentialNamePattern().IsMatch(words))
+            return isNamePrefix && isIdentifier ? ConfidenceLevel.Low : ConfidenceLevel.Medium;
+
         // A long unbroken mix of letters and digits is key material whatever it is called
-        if (KeyMaterialPattern().IsMatch(value))
-            return true;
+        if (KeyMaterialPattern().IsMatch(value) && !isIdentifier)
+            return ConfidenceLevel.Medium;
 
-        var words = CamelBoundaryPattern().Replace(name, "_");
-        if (!CredentialNamePattern().IsMatch(words))
-            return false;
+        // KEY_THEME = "ui_theme", or a name with KEY or API inside another word, as in TOKENIZER_NAME = "porter"
+        var isAboutKeys = KeyWordPattern().IsMatch(words);
+        if (isIdentifier && (isNamePrefix || !isAboutKeys))
+            return null;
 
-        // The value repeats the name, or is a dotted identifier: it is a lookup key, not a secret
-        return !Letters(name).Contains(Letters(value), StringComparison.OrdinalIgnoreCase)
-            && !DottedIdentifierPattern().IsMatch(value);
+        // API_URL and API_VERSION describe an API, they do not open it
+        return isAboutKeys || (value.Length >= 8 && value.Any(char.IsDigit) && !value.Contains("://", StringComparison.Ordinal))
+            ? ConfidenceLevel.Low
+            : null;
     }
 
-    private static string Letters(string text) => string.Concat(text.Where(char.IsLetterOrDigit));
+    /// <summary>Writes a name as <c>_API_KEY_2_</c>, whatever its style, so that whole words can be compared.</summary>
+    private static string ToWords(string name) =>
+        $"_{WordBoundaryPattern().Replace(name, "_").Trim('_').ToUpperInvariant()}_";
+
+    [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|[^A-Za-z0-9]+")]
+    private static partial Regex WordBoundaryPattern();
+
+    // JWT, Google, AWS, SendGrid, Firebase, Stripe, GitHub, Slack
+    [GeneratedRegex("""
+        ^(?:eyJ[\w-]+\.[\w-]+\.[\w-]* | AIza[\w-]{33,} | A[KS]IA[A-Z0-9]{16} | SG\.[\w-]+\.[\w-]+ | [\w-]+:APA91b[\w-]+
+        | [spr]k_(?:live|test)_\w+ | gh[opsu]_\w{20,} | xox[abprs]-[\w-]+)$
+        """, RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex KnownFormatPattern();
 
     [GeneratedRegex(@"^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9+/=_-]{20,}$")]
     private static partial Regex KeyMaterialPattern();
 
-    [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])")]
-    private static partial Regex CamelBoundaryPattern();
+    // Words joined as in code: messages, ui_theme, auto-play, sortOrder2
+    [GeneratedRegex("^[A-Za-z]+(?:[_.:-][A-Za-z]+)*[0-9]?$")]
+    private static partial Regex IdentifierPattern();
 
-    [GeneratedRegex("(?:^|_)(?:(?:API|APP|ACCESS|AUTH|CLIENT|CONSUMER|ENCRYPTION|MAPS|PRIVATE|SIGNING|SUBSCRIPTION)_?KEY|SECRET|TOKEN|CLIENT_?ID)(?:_|$)", RegexOptions.IgnoreCase)]
+    // Joined words count too: AUTHTOKEN, clientsecret, SECRETKEY
+    [GeneratedRegex("""
+        (?: (?: API|APP|ACCESS|ADMIN|AES|AUTH|CIPHER|CLIENT|CONSUMER|CRYPTO?|DES|ENC|ENCRYPT(?:ION)?|HASH|HMAC|JWT|LICENSE|MAPS?
+              |MASTER|PRIVATE|PUBLISHABLE|RSA|SECRET|SECURE|SECURITY|SERVER|SERVICE|SHARED|SIGN(?:ING|ATURE)?|SUBSCRIPTION)_?KEY
+          | SECRET | TOKEN | CLIENT_?ID | PASSWORD | PASSPHRASE )S?_
+        """, RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex CredentialNamePattern();
+
+    [GeneratedRegex("^_(?:KEY|EXTRA|ARG|PREFS?|PREFERENCE|PARAM|FIELD|COLUMN|TAG|ACTION|EVENT|BUNDLE)_")]
+    private static partial Regex LookupPrefixPattern();
+
+    [GeneratedRegex("(?:KEY|SECRET|TOKEN)S?_")]
+    private static partial Regex KeyWordPattern();
 
     [GeneratedRegex(@"^(?:android|androidx|com|org|net|io|java|kotlin)(?:\.[A-Za-z_]\w*)+$")]
     private static partial Regex DottedIdentifierPattern();
