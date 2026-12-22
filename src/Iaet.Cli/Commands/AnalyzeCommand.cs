@@ -112,7 +112,7 @@ internal static class AnalyzeCommand
             Console.WriteLine($"  Stream correlations: {streamCorrelations.Count}");
         }
 
-        // Merge all correlations (request + stream, repeated links removed)
+        // Merge all correlations (request + stream, one entry for each link)
         var all = CrossEndpointCorrelator.Merge(requestCorrelations, streamCorrelations)
             .OrderBy(c => c.SourceEndpoint, StringComparer.Ordinal)
             .ThenBy(c => c.SourcePosition)
@@ -140,6 +140,7 @@ internal static class AnalyzeCommand
                 consumedContext = c.ConsumedContext,
                 suggestedName = c.SuggestedName,
                 confidence = c.Confidence.ToString().ToLowerInvariant(),
+                matches = c.MatchCount,
             }).ToList(),
         };
 #pragma warning restore CA1308
