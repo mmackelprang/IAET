@@ -27,7 +27,7 @@ dotnet pack src/Iaet.Cli/Iaet.Cli.csproj -c Release -o artifacts/
 dotnet tool install -g Iaet.Cli --add-source artifacts/ --version 0.1.0
 ```
 
-Requires .NET 9 SDK or later. Verify the install:
+Requires the .NET 10 SDK or later. Verify the install:
 
 ```bash
 iaet --version
@@ -235,7 +235,7 @@ iaet export client-prompt  --session-id <guid> --project my-target
 iaet export openapi --session-id <guid> --output api.yaml
 ```
 
-When `--project` is used, exports are written to `.iaet-projects/<name>/output/` with canonical filenames (e.g., `api.yaml`, `narrative.md`, `report.md`, `collection.json`, `ApiClient.cs`).
+When `--project` is used, exports are written to `.iaet-projects/<name>/output/` with canonical filenames (e.g., `api.yaml`, `narrative.md`, `report.md`, `collection.json`, `client.cs`).
 
 **Generate an adaptive client prompt:**
 
@@ -244,7 +244,7 @@ iaet export smart-client-prompt --project my-target
 iaet export smart-client-prompt --project my-target --language Python
 ```
 
-The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#).
+The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist.
 
 ### Step 6: View the Dashboard
 
@@ -283,6 +283,8 @@ iaet cookies snapshot --project my-target
 iaet cookies diff     --project my-target --before <guid> --after <guid>
 iaet cookies analyze  --project my-target
 ```
+
+`cookies snapshot` only lists snapshots. No CLI command creates one yet: these commands read the JSON files that an agent or script stored under `.iaet-projects/my-target/cookies/`.
 
 ---
 
@@ -459,7 +461,7 @@ This imports the HCI log and:
 - Identifies command/response patterns from actual byte sequences
 - Validates the BLE profile against real device communication
 
-Results are written to `knowledge/ble-profile.json`.
+Results are written to `knowledge/bluetooth.json`.
 
 ### Step 7: Generate Client Prompt
 
@@ -774,7 +776,7 @@ iaet replay run    --request-id <guid>  [--dry-run]
 iaet replay batch  --session-id <guid>  [--dry-run]
 ```
 
-Rate limits: 10 requests/minute, 100 requests/day. Uses Polly for retry and circuit breaking.
+Rate limits: 10 requests/minute, 100 requests/day. Retries count. `batch` waits for the next minute when it reaches the per-minute limit, and exits 1 if any request could not be replayed. Uses Polly for retry and circuit breaking. Only safe methods such as GET are retried, never POST, PUT, PATCH or DELETE.
 
 ### `iaet export`
 
@@ -844,9 +846,9 @@ iaet apk ble       --project <name>
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, and `network-security.json` to `.iaet-projects/<name>/knowledge/`.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). It leaves out their values.
 
-**`apk ble`** writes `ble-profile.json` to `.iaet-projects/<name>/knowledge/` containing:
+**`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
@@ -875,7 +877,7 @@ Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python and Ghidra
 ### `iaet cookies`
 
 ```bash
-iaet cookies snapshot --project <name>               # list snapshots
+iaet cookies snapshot --project <name>               # list stored snapshots (does not create one)
 iaet cookies diff     --project <name>
                       --before <guid>
                       --after <guid>
@@ -953,8 +955,9 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       dependencies.json        <- auth chains and call ordering
       correlations.json        <- cross-endpoint value correlations
       permissions.json         <- APK permissions (android projects)
+      auth.json                <- where likely credentials are, without values (android projects)
       network-security.json    <- cert pinning config (android projects)
-      ble-profile.json         <- BLE services/characteristics (android projects)
+      bluetooth.json           <- BLE services/characteristics (android projects)
       native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, Ghidra functions
       unknowns.json            <- residual-unknowns ledger (open questions + suggested actions)
     output/
@@ -962,7 +965,9 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       report.md                <- Markdown report
       api.yaml                 <- OpenAPI 3.1 spec
       collection.json          <- Postman collection
-      ApiClient.cs             <- typed C# client
+      client.cs                <- typed C# client
+      client-prompt.md         <- prompt from one session (export client-prompt)
+      smart-client-prompt.md   <- prompt from project knowledge (export smart-client-prompt)
       diagrams/                <- Mermaid diagrams (PNG + source)
       dashboard.html           <- single-project static dashboard
     apk/                       <- android projects only
