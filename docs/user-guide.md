@@ -204,6 +204,8 @@ iaet schema show --session-id <guid> --endpoint "GET /api/users" --format openap
 
 Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), IAET detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
 
+An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Capture samples of different length to settle it. `export openapi` writes all schema warnings as `x-iaet-warnings`, and `export csharp` as comments. Object keys that are data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them.
+
 **Cross-endpoint correlation:**
 
 ```bash
@@ -795,7 +797,7 @@ iaet replay run    --request-id <guid>  [--dry-run]
 iaet replay batch  --session-id <guid>  [--dry-run]
 ```
 
-Rate limits: 10 requests/minute, 100 requests/day. Retries count. `batch` waits for the next minute when it reaches the per-minute limit, and exits 1 if any request could not be replayed. Uses Polly for retry and circuit breaking. Only safe methods such as GET are retried, never POST, PUT, PATCH or DELETE.
+Rate limits: 10 requests/minute, 100 requests/day. Retries count. `batch` waits for the next minute when it reaches the per-minute limit, and exits 1 if any request could not be replayed. It skips requests whose URL is not http or https, such as `data:` URLs, and prints how many. Uses Polly for retry and circuit breaking. Only safe methods such as GET are retried, never POST, PUT, PATCH or DELETE.
 
 ### `iaet export`
 
@@ -835,6 +837,8 @@ iaet analyze correlate  --project <name>  --session-id <guid>
 
 Traces values across endpoints and streams to resolve protojson field names and discover data dependencies. Writes `knowledge/correlations.json`.
 
+There is one entry for each source position, consumer and context. `matches` counts how often a shared value was found there. `value` is one example for each source position; it is `null` in entries that share the position but not the example.
+
 ### `iaet crawl`
 
 ```bash
@@ -869,14 +873,16 @@ iaet apk ble       --project <name>
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). It leaves out their values. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). It leaves out their values. Check entries with `confidence` `low` in the source: they can be ordinary constants. Constants that only name something, such as `KEY_USER = "user"`, are not listed, but the command prints how many there were. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
 
 **`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
-- Discovered service and characteristic UUIDs
+- Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID. Diagrams and `export smart-client-prompt` do not count these as BLE
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
 - L2CAP dynamic channel protocol frames (from HCI log)
 - Command/response byte patterns
+
+Because results are merged, wrong UUIDs from an earlier IAET version stay in `bluetooth.json`. Delete them by hand, or delete the file and run `apk ble` again.
 
 ### `iaet native`
 
