@@ -60,6 +60,10 @@ public sealed class PlaywrightPageNavigator : IPageNavigator
         {
             // Hidden or covered elements cannot be clicked, and some clicks don't trigger navigation; both are expected.
         }
+        catch (PlaywrightException ex)
+        {
+            throw new NavigationFailedException($"Could not click {selector}: {ex.Message.Split('\n')[0].Trim()}", ex);
+        }
 
         return _page.Url;
     }

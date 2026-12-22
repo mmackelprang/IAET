@@ -113,21 +113,29 @@ internal static class CaptureCommand
                 if (Console.ReadLine() is null)
                     Console.WriteLine("Standard input is closed, so nobody can press Enter. Stopping now that the page has loaded.");
 
-                var count = 0;
-                await foreach (var request in session.GetCapturedRequestsAsync().ConfigureAwait(false))
-                {
-                    await catalog.SaveRequestAsync(request).ConfigureAwait(false);
-                    count++;
-                }
-
-                await session.StopAsync().ConfigureAwait(false);
-                Console.WriteLine($"Captured {count} requests.");
+                await SaveAndStopAsync(session, catalog).ConfigureAwait(false);
             }
         });
 
         captureCmd.Add(startCmd);
         captureCmd.Add(CreateRunCmd(services));
         return captureCmd;
+    }
+
+    /// <summary>Saves what was recorded, then ends the session and says what is missing.</summary>
+    internal static async Task SaveAndStopAsync(ICaptureSession session, IEndpointCatalog catalog)
+    {
+        var count = 0;
+        await foreach (var request in session.GetCapturedRequestsAsync().ConfigureAwait(false))
+        {
+            await catalog.SaveRequestAsync(request).ConfigureAwait(false);
+            count++;
+        }
+
+        await session.StopAsync().ConfigureAwait(false);
+        Console.WriteLine($"Captured {count} requests.");
+        foreach (var warning in session.Warnings)
+            await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
     }
 
     private static Command CreateRunCmd(IServiceProvider services)

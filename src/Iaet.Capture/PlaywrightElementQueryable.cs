@@ -20,6 +20,19 @@ public sealed class PlaywrightElementQueryable : IElementQueryable
     public async Task<IReadOnlyList<ElementInfo>> QuerySelectorAllAsync(
         string selector, CancellationToken ct = default)
     {
+        try
+        {
+            return await ReadElementsAsync(selector).ConfigureAwait(false);
+        }
+        catch (PlaywrightException ex)
+        {
+            throw new NavigationFailedException(
+                $"{_page.Url} changed while it was being read, for example because it redirects: {ex.Message.Split('\n')[0].Trim()}", ex);
+        }
+    }
+
+    private async Task<IReadOnlyList<ElementInfo>> ReadElementsAsync(string selector)
+    {
         var handles = await _page.QuerySelectorAllAsync(selector).ConfigureAwait(false);
         var results = new List<ElementInfo>(handles.Count);
 

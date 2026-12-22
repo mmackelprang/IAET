@@ -202,4 +202,25 @@ public class CrawlEngineTests
 
         await act.Should().ThrowAsync<NavigationFailedException>();
     }
+
+    [Fact]
+    public async Task PageThatChangesWhileItIsRead_IsReportedAndTheOtherPagesAreKept()
+    {
+        var changing = Substitute.For<IElementQueryable>();
+        changing.QuerySelectorAllAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<ElementInfo>>(_ => throw new NavigationFailedException("redirected"));
+        var navigator = Substitute.For<IPageNavigator>();
+        navigator.CurrentUrl.Returns("http://localhost/");
+        navigator.NavigateAsync("http://localhost/", Arg.Any<CancellationToken>())
+            .Returns(new FakeElementQueryable([new ElementInfo("button", "#gone", "Gone", null), LinkTo("/redirects")]));
+        navigator.ClickAndWaitAsync("#gone", Arg.Any<CancellationToken>())
+            .Returns<string>(_ => throw new NavigationFailedException("closed"));
+        navigator.NavigateAsync("http://localhost/redirects", Arg.Any<CancellationToken>()).Returns(changing);
+        navigator.GetApiCallsSinceLastNavigationAsync(Arg.Any<CancellationToken>()).Returns(new List<string>());
+
+        var report = await new CrawlEngine(new CrawlOptions { StartUrl = "http://localhost/" }, navigator).RunAsync();
+
+        report.Pages.Select(p => p.Url).Should().Equal("http://localhost/");
+        report.FailedUrls.Should().Equal("http://localhost/redirects");
+    }
 }

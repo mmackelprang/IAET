@@ -52,10 +52,11 @@ public sealed class CrawlEngine
             if (depth > _options.MaxDepth)
                 continue;
 
-            IElementQueryable queryable;
+            IReadOnlyList<DiscoveredElement> elements;
             try
             {
-                queryable = await _navigator.NavigateAsync(url, linkedCt).ConfigureAwait(false);
+                var queryable = await _navigator.NavigateAsync(url, linkedCt).ConfigureAwait(false);
+                elements = await ElementDiscoverer.DiscoverAsync(queryable, _options, linkedCt).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -67,7 +68,6 @@ public sealed class CrawlEngine
                 continue;
             }
 
-            var elements = await ElementDiscoverer.DiscoverAsync(queryable, _options, linkedCt).ConfigureAwait(false);
             var navigatedTo = new List<string>();
 
             foreach (var element in elements)
@@ -80,6 +80,10 @@ public sealed class CrawlEngine
                 catch (OperationCanceledException)
                 {
                     break;
+                }
+                catch (NavigationFailedException)
+                {
+                    continue; // An element that cannot be used; the page itself was read.
                 }
 
                 if (result.NavigatedTo is not null &&

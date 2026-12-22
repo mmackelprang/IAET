@@ -266,15 +266,7 @@ internal static class InvestigateCommand
             Console.WriteLine($"Recording... (Session ID: {session.SessionId})");
             Console.ReadLine();
 
-            var count = 0;
-            await foreach (var request in session.GetCapturedRequestsAsync().ConfigureAwait(false))
-            {
-                await catalog.SaveRequestAsync(request).ConfigureAwait(false);
-                count++;
-            }
-
-            await session.StopAsync().ConfigureAwait(false);
-            Console.WriteLine($"Captured {count} requests.");
+            await CaptureCommand.SaveAndStopAsync(session, catalog).ConfigureAwait(false);
 
             return session.SessionId;
         }
