@@ -1,0 +1,137 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using Iaet.Core.Models;
+
+namespace Iaet.Native.Zword;
+
+/// <summary>Functions read from one <c>zword sweep-export</c> file, plus the counts that say how complete they are.</summary>
+public sealed record ZwordSweep
+{
+    /// <summary>At most the requested number of functions, in address order, named <c>sub_&lt;address&gt;</c>.</summary>
+    public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
+
+    /// <summary>Every valid row in the file, including those past the limit.</summary>
+    public int TotalFunctions { get; init; }
+
+    /// <summary>Start address of every valid row, including those past the limit.</summary>
+    public IReadOnlySet<ulong> Starts { get; init; } = new HashSet<ulong>();
+    public int Complete { get; init; }
+    public int Partial { get; init; }
+
+    /// <summary>Rows with any other status (failed, unsupported, pending).</summary>
+    public int NotDecompiled { get; init; }
+
+    /// <summary>Rows that are a split-off part of another function (PE chained unwind data), not functions of their own.</summary>
+    public int Fragments { get; init; }
+    public int MalformedRows { get; init; }
+}
+
+/// <summary>
+/// Reads the tab-separated file written by <c>zword sweep-export</c>: address, status, base64 pseudocode, metadata.
+/// The text comes from the analyzed binary and is treated as data only.
+/// </summary>
+public static partial class ZwordSweepParser
+{
+    public const int MaxPseudocodeChars = 20_000;
+    private const string FragmentHeader = "// unwind part:";
+
+    public static ZwordSweep ParseFile(string path, int maxFunctions, bool includePseudocode) =>
+        Parse(File.ReadLines(path), maxFunctions, includePseudocode);
+
+    public static ZwordSweep Parse(IEnumerable<string> lines, int maxFunctions, bool includePseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        var functions = new List<NativeFunction>();
+        var starts = new HashSet<ulong>();
+        int total = 0, complete = 0, partial = 0, other = 0, fragments = 0, malformed = 0;
+
+        foreach (var line in lines)
+        {
+            if (line.Length == 0)
+                continue;
+            var fields = line.Split('\t');
+            if (fields.Length != 4 || !TryParseAddress(fields[0], out var address) || !TryDecode(fields[2], out var pseudocode))
+            {
+                malformed++;
+                continue;
+            }
+
+            total++;
+            starts.Add(address);
+            var status = fields[1];
+            if (status == "complete")
+                complete++;
+            else if (status == "partial")
+                partial++;
+            else
+                other++;
+            if (pseudocode.StartsWith(FragmentHeader, StringComparison.Ordinal))
+                fragments++;
+
+            if (functions.Count < maxFunctions)
+            {
+                functions.Add(new NativeFunction
+                {
+                    Name = DefaultName(address),
+                    EntryAddress = FormatAddress(address),
+                    Status = status,
+                    ReferencedStrings = ExtractStrings(pseudocode),
+                    Pseudocode = includePseudocode && pseudocode.Length > 0 ? Cap(pseudocode) : null,
+                });
+            }
+        }
+
+        return new ZwordSweep
+        {
+            Functions = functions,
+            TotalFunctions = total,
+            Starts = starts,
+            Complete = complete,
+            Partial = partial,
+            NotDecompiled = other,
+            Fragments = fragments,
+            MalformedRows = malformed,
+        };
+    }
+
+    public static string FormatAddress(ulong address) => string.Create(CultureInfo.InvariantCulture, $"0x{address:x}");
+
+    /// <summary>The name zword itself prints for a function without a symbol.</summary>
+    public static string DefaultName(ulong address) => string.Create(CultureInfo.InvariantCulture, $"sub_{address:x}");
+
+    public static bool TryParseAddress(string? text, out ulong address)
+    {
+        address = 0;
+        return text is not null
+            && text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && ulong.TryParse(text.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out address);
+    }
+
+    /// <summary>
+    /// String literals zword resolved in the pseudocode, which it prints as <c>"text" /* 0xaddress */</c>. Escapes are
+    /// kept as printed, and a literal zword shortened ends in "...".
+    /// </summary>
+    public static IReadOnlyList<string> ExtractStrings(string pseudocode) =>
+        ResolvedString().Matches(pseudocode)
+            .Select(m => m.Groups["text"].Value + (m.Groups["cut"].Success ? "..." : string.Empty))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    private static string Cap(string pseudocode) => pseudocode.Length <= MaxPseudocodeChars
+        ? pseudocode
+        : pseudocode[..MaxPseudocodeChars] + "\n/* ... truncated by IAET (maxPseudocodeChars) ... */";
+
+    private static bool TryDecode(string base64, out string text)
+    {
+        var buffer = new byte[(base64.Length / 4 * 3) + 3];
+        var ok = Convert.TryFromBase64String(base64, buffer, out var written);
+        text = ok ? Encoding.UTF8.GetString(buffer, 0, written) : string.Empty;
+        return ok;
+    }
+
+    [GeneratedRegex("""
+        "(?<text>(?:[^"\\\n]|\\.)*)" /\* 0x[0-9a-f]+(?<cut>, truncated)?
+        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
+    private static partial Regex ResolvedString();
+}
