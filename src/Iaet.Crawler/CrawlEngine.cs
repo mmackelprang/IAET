@@ -29,6 +29,7 @@ public sealed class CrawlEngine
 
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pages = new List<DiscoveredPage>();
+        var failed = new List<string>();
         var queue = new Queue<(string Url, int Depth)>();
         queue.Enqueue((_options.StartUrl, 0));
 
@@ -59,6 +60,11 @@ public sealed class CrawlEngine
             catch (OperationCanceledException)
             {
                 break;
+            }
+            catch (NavigationFailedException) when (depth > 0)
+            {
+                failed.Add(url);
+                continue;
             }
 
             var elements = await ElementDiscoverer.DiscoverAsync(queryable, _options, linkedCt).ConfigureAwait(false);
@@ -120,6 +126,7 @@ public sealed class CrawlEngine
             StartedAt = startedAt,
             CompletedAt = DateTimeOffset.UtcNow,
             Pages = pages,
+            FailedUrls = failed,
             TotalRequestsCaptured = pages.Sum(p => p.ApiCallsTriggered.Count),
             TotalStreamsCaptured = 0
         };

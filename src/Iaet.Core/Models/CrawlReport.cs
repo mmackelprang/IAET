@@ -14,6 +14,9 @@ public sealed class CrawlReport
     public required DateTimeOffset StartedAt { get; init; }
     public required DateTimeOffset CompletedAt { get; init; }
     public required IReadOnlyList<DiscoveredPage> Pages { get; init; }
+    /// <summary>Links that were followed but could not be loaded.</summary>
+    public IReadOnlyList<string> FailedUrls { get; init; } = [];
+
     public required int TotalRequestsCaptured { get; init; }
     public required int TotalStreamsCaptured { get; init; }
 }

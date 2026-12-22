@@ -57,7 +57,7 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
 
         IsRecording = true;
 
-        await _page.GotoAsync(url).ConfigureAwait(false);
+        await new PlaywrightPageNavigator(_page).LoadAsync(url, WaitUntilState.Load).ConfigureAwait(false);
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -93,11 +93,11 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         if (_listener is null) yield break;
+        await _listener.WaitForResponsesAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         foreach (var request in _listener.DrainCaptured())
         {
             yield return request;
         }
-        await Task.CompletedTask.ConfigureAwait(false); // satisfy async requirement
     }
 
     public async ValueTask DisposeAsync()

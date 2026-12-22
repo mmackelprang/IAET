@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Iaet.Core.Models;
 using Iaet.Crawler;
+using NSubstitute;
 
 namespace Iaet.Crawler.Tests;
 
@@ -169,5 +170,36 @@ public class CrawlEngineTests
 
         report.Pages.Should().HaveCount(2);
         report.Pages.Select(p => p.Url).Distinct().Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task PageThatCannotBeLoaded_IsReportedAndTheCrawlGoesOn()
+    {
+        var navigator = Substitute.For<IPageNavigator>();
+        navigator.CurrentUrl.Returns("http://localhost/");
+        navigator.NavigateAsync("http://localhost/", Arg.Any<CancellationToken>())
+            .Returns(new FakeElementQueryable([new ElementInfo("a", "#mail", "Mail", "mailto:a@example.com"), LinkTo("/ok")]));
+        navigator.NavigateAsync("http://localhost/broken", Arg.Any<CancellationToken>())
+            .Returns<IElementQueryable>(_ => throw new NavigationFailedException("no"));
+        navigator.NavigateAsync("http://localhost/ok", Arg.Any<CancellationToken>())
+            .Returns(new FakeElementQueryable([LinkTo("/broken")]));
+        navigator.GetApiCallsSinceLastNavigationAsync(Arg.Any<CancellationToken>()).Returns(new List<string>());
+
+        var report = await new CrawlEngine(new CrawlOptions { StartUrl = "http://localhost/" }, navigator).RunAsync();
+
+        report.Pages.Select(p => p.Url).Should().Equal("http://localhost/", "http://localhost/ok");
+        report.FailedUrls.Should().Equal("http://localhost/broken");
+    }
+
+    [Fact]
+    public async Task StartPageThatCannotBeLoaded_FailsTheCrawl()
+    {
+        var navigator = Substitute.For<IPageNavigator>();
+        navigator.NavigateAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<IElementQueryable>(_ => throw new NavigationFailedException("no"));
+
+        var act = () => new CrawlEngine(new CrawlOptions { StartUrl = "http://localhost/" }, navigator).RunAsync();
+
+        await act.Should().ThrowAsync<NavigationFailedException>();
     }
 }

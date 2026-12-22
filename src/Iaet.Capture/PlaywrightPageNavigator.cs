@@ -23,12 +23,20 @@ public sealed class PlaywrightPageNavigator : IPageNavigator
     /// <inheritdoc/>
     public async Task<IElementQueryable> NavigateAsync(string url, CancellationToken ct = default)
     {
-        await _page.GotoAsync(url, new PageGotoOptions
-        {
-            WaitUntil = WaitUntilState.NetworkIdle
-        }).ConfigureAwait(false);
-
+        await LoadAsync(url, WaitUntilState.NetworkIdle).ConfigureAwait(false);
         return new PlaywrightElementQueryable(_page);
+    }
+
+    internal async Task LoadAsync(string url, WaitUntilState until)
+    {
+        try
+        {
+            await _page.GotoAsync(url, new PageGotoOptions { WaitUntil = until }).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            throw new NavigationFailedException($"Could not load {url}: {ex.Message.Split('\n')[0].Trim()}", ex);
+        }
     }
 
     /// <inheritdoc/>
@@ -42,16 +50,15 @@ public sealed class PlaywrightPageNavigator : IPageNavigator
     /// <inheritdoc/>
     public async Task<string> ClickAndWaitAsync(string selector, CancellationToken ct = default)
     {
-        await _page.ClickAsync(selector).ConfigureAwait(false);
-
         try
         {
+            await _page.ClickAsync(selector, new PageClickOptions { Timeout = 5000 }).ConfigureAwait(false);
             await _page.WaitForLoadStateAsync(LoadState.NetworkIdle,
                 new PageWaitForLoadStateOptions { Timeout = 5000 }).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            // Some clicks don't trigger navigation; that's expected.
+            // Hidden or covered elements cannot be clicked, and some clicks don't trigger navigation; both are expected.
         }
 
         return _page.Url;
