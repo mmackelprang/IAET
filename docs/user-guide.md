@@ -621,11 +621,17 @@ Analyzing 4 native files (limit 25, set with --max-files).
 | Native program or library | Analyzed, up to `--max-files` (default 25) |
 | .NET program or library | Listed only. It needs a .NET decompiler, such as ILSpy |
 | Electron archive (`app.asar`) | Listed only. Unpack it to read the JavaScript |
-| Other, damaged or unreadable file | Listed with the reason |
+| .NET program published as a single file | Analyzed as a native program and marked. Its own .NET code is inside and is not analyzed |
+| Unpacked Electron application (`resources/app`) | Recognized on Windows and Linux. The JavaScript is not analyzed |
+| Old 16-bit, damaged or unreadable file | Listed with the reason |
+
+Other ways to pack a program into one file, such as PyInstaller, Java or an installer, are not detected. The report then describes the outer program only.
 
 Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
 
-To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list.
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files it did not analyze again, and closes the open questions about them. This also happens with a lower `--max-files`. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/binaries/app/`.
+
+`--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
 
 ### Step 3: Write the Report
 
@@ -633,7 +639,9 @@ To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A proje
 iaet export native-report --project sdr
 ```
 
-This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred.
+This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
+
+Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name or one whose name is in a separate text. **Read both files before you share them.** The files in `knowledge/` are not redacted.
 
 ### Step 4: Look Closer
 
@@ -890,7 +898,7 @@ Reads the project's knowledge directory and generates an adaptive prompt for LLM
 - **Web projects** — HTTP client with auth, rate limiting, endpoint methods
 - **BLE projects** — device communication with GATT services, byte encoding, command protocols
 - **Hybrid projects** — both HTTP and BLE client generation
-- **Projects with native findings**: exports, imports, texts and pseudocode, marked as untrusted data. This part is at most 40,000 characters and lists what was left out. A project with only native findings works too
+- **Projects with native findings**: exports, imports, texts and pseudocode, marked as untrusted data. This part is at most 40,000 characters, starts with the limitations, and lists what was left out. Hiding credentials is best effort, so read the prompt before you share it. A project with only native findings works too
 
 **Report about native code:**
 
@@ -1032,7 +1040,9 @@ iaet explore --db catalog.db --projects .iaet-projects          # with project d
 iaet explore --projects .iaet-projects                          # project data only
 ```
 
-Without `--db`, IAET opens `catalog.db` in the current folder if it exists. When there is no database, or the given one is not found, it shows project data only and creates no file. It stops with an error when the projects folder is missing as well.
+Without `--db`, IAET opens `catalog.db` in the current folder if it exists. When there is no database, or the given one is not found, it shows project data only and creates no file. The same happens with a file that is empty, is not a capture database or has tables of another version; the file is not changed. It stops with an error when the projects folder is missing as well.
+
+The server answers only requests for `localhost`, `127.0.0.1` or `[::1]`. This keeps other websites from reading your captures through your browser.
 
 Starts the IAET Explorer web UI — a dynamic SPA for browsing sessions, endpoints, schemas, streams, project knowledge, and BLE profiles. Includes embedded Swagger UI for OpenAPI specs.
 
@@ -1125,7 +1135,7 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 - The file is added to `.gitignore` automatically when a project is created
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
-- All exports pass through credential redaction regardless
+- All exports pass through credential redaction regardless. For text from native code this is best effort: read `native-report.md` and `client-prompt.md` before you share them
 
 ### Capture Archival
 

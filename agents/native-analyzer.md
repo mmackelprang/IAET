@@ -56,7 +56,7 @@ When dispatched by the Lead Investigator:
 5. **Record what the Java layer cannot see.** Anything resolved from native code that changes the protocol understanding — byte layouts, opcodes, checksum algorithms, key derivation, hidden endpoints — goes into the report with its evidence.
 6. **Keep the unknowns honest.** If a function could not be decompiled, no decompiler ran, or a value is only known at runtime, it stays in `knowledge/unknowns.json` with a suggested action. Never guess a byte layout and present it as fact.
 
-For a **desktop application**, start with `--app <folder>` instead of the Java side. Read `knowledge/app-inventory.json` first: main programs are a guess from the file layout, and files marked `dotNet` or `electronArchive` hold code you have not seen. Say so in the report. Then follow the main program's imports into the application's own libraries, and finish with `iaet export native-report`.
+For a **desktop application**, start with `--app <folder>` instead of the Java side. Read `knowledge/app-inventory.json` first: main programs are a guess from the file layout, and files marked `dotNet` or `electronArchive` hold code you have not seen. Say so in the report. The same holds for files with `isDotNetBundle` and for `unpackedElectronApp`. Then follow the main program's imports into the application's own libraries, and finish with `iaet export native-report`. Its redaction is best effort, so read the result for secrets. A second `--app` run replaces the first; use another project for another application.
 
 ## Evidence Discipline
 

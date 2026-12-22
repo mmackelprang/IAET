@@ -114,7 +114,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson with ProtoFieldMapper for name recovery from decompiled APK source
 - **HTTP replay** — field-level JSON diff, pluggable auth provider, rate limiting, Polly retry + circuit breaker, dry-run mode
 - **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, hybrid or native), native-report
-- **Dynamic dashboard** — `iaet explore --db catalog.db --projects .iaet-projects` serves a live SPA with project selection, a Native tab, Swagger UI, and next-steps recommendations. Without a capture database it shows project data only
+- **Dynamic dashboard** — `iaet explore --db catalog.db --projects .iaet-projects` serves a live SPA with project selection, Native and Report tabs, Swagger UI, and next-steps recommendations. Without a capture database it shows project data only
 - **Static dashboard** — `iaet dashboard` generates a self-contained HTML overview
 - **Research state management** — `iaet project complete` and `iaet project rerun` for marking investigation lifecycle; auto-detect project status from captures and knowledge
 - **Canonical export filenames** — `--project` flag on export commands writes outputs to the project's `output/` directory with consistent names
