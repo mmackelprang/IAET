@@ -57,7 +57,7 @@ internal static class WizardPrompt
             else
                 w.Write($"? {prompt}: ");
 
-            var input = r.ReadLine();
+            var input = ReadAnswer(r, prompt);
 
             if (string.IsNullOrWhiteSpace(input))
             {
@@ -71,6 +71,10 @@ internal static class WizardPrompt
             return input.Trim();
         }
     }
+
+    /// <summary>Asking again cannot help once the input has ended, so that ends the wizard.</summary>
+    private static string ReadAnswer(TextReader reader, string prompt) =>
+        reader.ReadLine() ?? throw new CliException($"Input ended before '{prompt}' was answered. The wizard needs a terminal, or one answer per line on standard input.");
 
     // ── Numbered menu ──────────────────────────────────────────────────────
 
@@ -106,9 +110,9 @@ internal static class WizardPrompt
             }
             w.Write($"  Enter 1-{options.Count.ToString(CultureInfo.InvariantCulture)}: ");
 
-            var input = r.ReadLine();
+            var input = ReadAnswer(r, prompt);
 
-            if (int.TryParse(input?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var choice)
+            if (int.TryParse(input.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var choice)
                 && choice >= 1 && choice <= options.Count)
             {
                 return choice - 1; // return zero-based index

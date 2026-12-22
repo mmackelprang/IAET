@@ -75,10 +75,7 @@ internal static class CookiesCommand
             var after = await store.GetSnapshotAsync(project, afterId).ConfigureAwait(false);
 
             if (before is null || after is null)
-            {
-                Console.WriteLine("One or both snapshots not found.");
-                return;
-            }
+                throw new CliException("One or both snapshots not found.");
 
             var diff = CookieDiffer.Diff(before, after);
 

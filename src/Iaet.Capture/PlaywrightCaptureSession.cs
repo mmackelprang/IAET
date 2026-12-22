@@ -19,6 +19,7 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
     public Guid SessionId { get; } = Guid.NewGuid();
     public string TargetApplication => _options.TargetApplication;
     public bool IsRecording { get; private set; }
+    public IReadOnlyList<string> Warnings { get; private set; } = [];
 
     public PlaywrightCaptureSession(CaptureOptions options,
         IStreamCatalog? streamCatalog = null,
@@ -57,7 +58,7 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
 
         IsRecording = true;
 
-        await _page.GotoAsync(url).ConfigureAwait(false);
+        await new PlaywrightPageNavigator(_page).LoadAsync(url, WaitUntilState.Load).ConfigureAwait(false);
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -93,11 +94,18 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         if (_listener is null) yield break;
+        await _listener.WaitForResponsesAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        var unfinished = _listener.PendingCount;
         foreach (var request in _listener.DrainCaptured())
         {
             yield return request;
         }
-        await Task.CompletedTask.ConfigureAwait(false); // satisfy async requirement
+
+        Warnings =
+        [
+            .. unfinished > 0 ? [$"{unfinished} request(s) had not finished when the recording stopped and are not in the catalog."] : Array.Empty<string>(),
+            .. _listener.Failures.Select(f => $"Could not record {f}"),
+        ];
     }
 
     public async ValueTask DisposeAsync()

@@ -52,6 +52,8 @@ internal static class CrawlCommand
             var excludeSelectors = parseResult.GetValue(excludeSelectorOption) ?? [];
             var outputPath       = parseResult.GetValue(outputOption);
 
+            CheckUrl(url);
+
             using var scope = services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
             await db.Database.MigrateAsync().ConfigureAwait(false);
@@ -96,6 +98,8 @@ internal static class CrawlCommand
                     var report = await engine.RunAsync().ConfigureAwait(false);
 
                     Console.WriteLine($"Crawl complete — {report.Pages.Count} page(s) discovered.");
+                    if (report.FailedUrls.Count > 0)
+                        Console.WriteLine($"  {report.FailedUrls.Count} link(s) could not be loaded: {string.Join(", ", report.FailedUrls.Take(5))}");
 
                     var json = JsonSerializer.Serialize(report, JsonOptions);
 
@@ -122,5 +126,13 @@ internal static class CrawlCommand
         });
 
         return crawlCmd;
+    }
+
+    /// <summary>Refuses a start URL that no browser can open, before anything is started.</summary>
+    internal static void CheckUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeFile))
+            throw new CliException($"--url is not a web address: '{url}'. Give it with its scheme, such as https://example.com.");
     }
 }
