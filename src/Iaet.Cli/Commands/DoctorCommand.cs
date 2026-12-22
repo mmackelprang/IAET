@@ -2,10 +2,10 @@
 #pragma warning disable CA1303
 
 using System.CommandLine;
-using System.Diagnostics;
 using System.Text.Json;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
@@ -97,29 +97,18 @@ internal static class DoctorCommand
 
     private static async Task<ToolHealth> ProbeAsync(string name, string[] capabilities, string executable, string versionArg, string installHint, CancellationToken ct)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            var psi = new ProcessStartInfo(executable, versionArg)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null)
-                return Missing(name, capabilities, installHint);
-
-            var stdout = proc.StandardOutput.ReadToEndAsync(ct);
-            var stderr = proc.StandardError.ReadToEndAsync(ct);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            var output = (await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false)).Trim();
+            var run = await ToolProcess.RunAsync(executable, versionArg, timeout.Token).ConfigureAwait(false);
             // JVMs echo "Picked up JAVA_TOOL_OPTIONS: ..." before the real version line; skip such noise.
-            var firstLine = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Select(l => l.Trim())
+            var firstLine = run.Log.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .FirstOrDefault(l => !l.StartsWith("Picked up ", StringComparison.Ordinal));
+
+            // Found but unusable, e.g. jadx on a Java that is too old.
+            if (run.ExitCode != 0)
+                return Missing(name, capabilities, $"Found, but `{executable} {versionArg}` failed: {firstLine ?? $"exit code {run.ExitCode}"}. {installHint}");
 
             return new ToolHealth
             {
@@ -127,10 +116,14 @@ internal static class DoctorCommand
                 Capabilities = capabilities,
                 Available = true,
                 Version = firstLine,
-                ResolvedPath = executable,
+                ResolvedPath = ToolLocator.Resolve(executable),
             };
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or OperationCanceledException or IOException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Missing(name, capabilities, $"Found, but `{executable} {versionArg}` did not finish within 20 seconds. {installHint}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
             return Missing(name, capabilities, installHint);
         }

@@ -80,12 +80,23 @@ internal static class ApkCommand
             Console.WriteLine("Decompiling with jadx...");
             var outputDir = Path.Combine(apkDir, "decompiled");
             var runner = new JadxRunner(jadxPath);
-            var result = await runner.RunAsync(destApk, outputDir).ConfigureAwait(false);
+            DecompileResult result;
+            try
+            {
+                result = await runner.RunAsync(destApk, outputDir).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.WriteLine($"Decompilation failed: {ex.Message} Run 'iaet doctor' to check the installed tools.");
+                return;
+            }
 
             if (result.Success)
             {
                 Console.WriteLine($"Decompilation complete: {result.FileCount} Java files in {result.DurationMs}ms");
                 Console.WriteLine($"Output: {result.OutputDirectory}");
+                if (result.Warning is not null)
+                    Console.WriteLine($"Warning: {result.Warning}");
                 await projectStore.RefreshStatusAsync(project).ConfigureAwait(false);
             }
             else
