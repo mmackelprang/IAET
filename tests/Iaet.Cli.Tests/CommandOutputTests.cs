@@ -72,4 +72,14 @@ public class CommandOutputTests
         ResponseHeaders = [],
         DurationMs = 1,
     };
+
+    [Theory]
+    [InlineData("https://example.com/a", true)]
+    [InlineData("http://example.com/a", true)]
+    [InlineData("data:text/plain,hello", false)]
+    [InlineData("blob:https://example.com/1", false)]
+    [InlineData("chrome-extension://abc/x.js", false)]
+    [InlineData("not a url", false)]
+    public void Replay_sends_only_http_requests(string address, bool expected) =>
+        ReplayCommand.IsHttp(MakeRequest(address)).Should().Be(expected);
 }

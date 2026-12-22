@@ -46,6 +46,9 @@ internal static class ReplayCommand
                 return;
             }
 
+            if (!IsHttp(request))
+                throw new CliException($"Request {requestId} cannot be replayed: its URL is not http or https.");
+
             var engine = scope.ServiceProvider.GetRequiredService<IReplayEngine>();
             var result = await engine.ReplayAsync(request).ConfigureAwait(false);
 
@@ -74,11 +77,20 @@ internal static class ReplayCommand
             if (requests.Count == 0)
                 throw new CliException("No requests found for session.");
 
+            // data:, blob: and extension URLs are captured too, but there is no server to send them to
+            var sendable = requests.Where(IsHttp).ToList();
+            var skipped = requests.Count - sendable.Count;
+            if (skipped > 0)
+                Console.WriteLine($"Skipping {skipped} request(s) with a URL that is not http or https.");
+
             // Group by normalized endpoint; take first request per group
-            var representatives = requests
+            var representatives = sendable
                 .GroupBy(r => NormalizeEndpoint(r.HttpMethod, r.Url))
                 .Select(g => g.OrderBy(r => r.Timestamp).First())
                 .ToList();
+
+            if (representatives.Count == 0)
+                throw new CliException("No request in this session can be replayed.");
 
             if (dryRun)
             {
@@ -111,6 +123,10 @@ internal static class ReplayCommand
         replayCmd.Add(batchCmd);
         return replayCmd;
     }
+
+    internal static bool IsHttp(CapturedRequest request) =>
+        Uri.TryCreate(request.Url, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
     /// <summary>Replays each request and prints one row for it. Returns 1 when any could not be replayed.</summary>
     internal static async Task<int> ReplayBatchAsync(IReplayEngine engine, IReadOnlyList<CapturedRequest> requests, TextWriter output)
