@@ -105,12 +105,12 @@ iaet project list
 iaet project status --name my-target
 ```
 
-Project status is auto-detected from the presence of captures, knowledge files, and exports. You can also manually set lifecycle state:
+Project status is auto-detected from the presence of captures, knowledge files, and exports. A project name is used as a folder name, so it cannot contain `/`, `\` or `..`. Creating a project that already exists fails and changes nothing. You can also manually set lifecycle state:
 
 ```bash
 iaet project complete --name my-target   # mark investigation as done
 iaet project rerun    --name my-target   # re-enable for further investigation
-iaet project archive  --name my-target   # archive (hide from dashboard)
+iaet project archive  --name my-target   # archive (hide from the dashboards; still in `iaet project list`)
 ```
 
 ---
@@ -165,6 +165,8 @@ iaet import --file capture.iaet.json --project my-target
 ```
 
 The `--project` flag copies a `.gz`-compressed version of the capture into `.iaet-projects/my-target/captures/` for long-term storage, in addition to importing into the catalog.
+
+Importing the same capture again is safe: requests and streams that are already in the catalog are skipped, and the output says how many were new.
 
 **Automated import via HTTP listener** (useful for one-click export from the extension):
 
@@ -272,7 +274,7 @@ iaet dashboard --project my-target     # single project
 iaet dashboard --project my-target --open   # auto-open in browser
 ```
 
-Generates a self-contained HTML file at `.iaet-projects/dashboard.html` (all projects) or `.iaet-projects/my-target/output/dashboard.html` (single project).
+The command works in any folder that has a `.iaet-projects` directory and needs Python 3. It generates a self-contained HTML file at `.iaet-projects/dashboard.html` (all projects) or `.iaet-projects/my-target/output/dashboard.html` (single project).
 
 ### Step 7: Cookie Analysis (Optional)
 
@@ -337,6 +339,8 @@ Analysis writes to `.iaet-projects/my-app/knowledge/`:
 - `endpoints.json` — API surface extracted from source
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
+
+If these files already exist, new results are merged into them. Entries and fields added by a person or an agent are never removed, and a corrected value is kept. To start over, delete the file first.
 
 ### Step 3b: Analyze Native Libraries (`lib/*.so`)
 
@@ -673,6 +677,8 @@ Opens a local web server at `http://localhost:9200` (default) with:
 - **Next Steps** — prioritized recommendations for improving coverage
 - **BLE profile** — service/characteristic inventory (for android projects)
 
+Archived projects are not offered in the selector.
+
 ### Static Dashboard (iaet dashboard)
 
 Generates a self-contained HTML file:
@@ -682,6 +688,8 @@ iaet dashboard                                    # all projects → .iaet-proje
 iaet dashboard --project my-target                # single project
 iaet dashboard --project my-target --open         # generate and open in browser
 ```
+
+Archived projects are left out, unless you name one with `--project`.
 
 ### Swagger UI for OpenAPI Specs
 
@@ -696,6 +704,8 @@ iaet export openapi --session-id <guid> --project my-target
 ## CLI Reference
 
 Complete listing of all commands with their options.
+
+Every command exits with 0 when it did its work, and with 1 after an error. Errors are one line on standard error. A stack trace after `Unexpected error:` means a defect in IAET.
 
 ### `iaet project`
 
@@ -737,7 +747,9 @@ iaet import --file <path.iaet.json>   [--project <name>]
 iaet import --listen                  [--port <n>]    # default: 7474
 ```
 
-The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog.
+The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog. The project has to exist.
+
+The listener answers a repeated capture with status 200. In the response, `requestCount` is the number of requests in the capture and `newRequestCount` the number that were not in the catalog yet.
 
 ### `iaet catalog`
 
@@ -844,9 +856,9 @@ iaet apk ble       --project <name>
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, and `network-security.json` to `.iaet-projects/<name>/knowledge/`.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, and `network-security.json` to `.iaet-projects/<name>/knowledge/`. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
 
-**`apk ble`** writes `ble-profile.json` to `.iaet-projects/<name>/knowledge/` containing:
+**`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
@@ -1008,7 +1020,7 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 ### Capture Archival
 
-When you run `iaet import --project <name>`, the original `.iaet.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
+When you run `iaet import --project <name>`, the original `.iaet.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory, unless an identical capture is already there. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
 
 ---
 
