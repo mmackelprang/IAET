@@ -18,7 +18,8 @@ public class NativeAndDoctorCommandTests
         cmd.Name.Should().Be("native");
         cmd.Subcommands.Select(c => c.Name).Should().BeEquivalentTo("analyze", "search", "function");
         cmd.Subcommands.Single(c => c.Name == "analyze").Options.Select(o => o.Name)
-            .Should().Contain(["--project", "--binary", "--ghidra-path", "--no-ghidra", "--decompile", "--max-functions", "--no-cache", "--language", "--ghidra-timeout"]);
+            .Should().Contain(["--project", "--binary", "--ghidra-path", "--no-ghidra", "--decompile", "--max-functions", "--no-cache", "--language", "--ghidra-timeout", "--engine", "--zword-path", "--zword-timeout"]);
+        cmd.Subcommands.Single(c => c.Name == "function").Options.Select(o => o.Name).Should().Contain(["--zword-path", "--zword-timeout"]);
     }
 
     [Fact]
@@ -77,12 +78,12 @@ public class NativeAndDoctorCommandTests
             [
                 new ResidualUnknown { Id = "a", Question = "A?", Source = "test" },
                 new ResidualUnknown { Id = "b", Question = "B?", Source = "test" },
-            ], [], CancellationToken.None);
+            ], [], [], CancellationToken.None);
             var second = await NativeCommand.MergeUnknownsAsync(path,
             [
                 new ResidualUnknown { Id = "b", Question = "B again?", Source = "test" },
                 new ResidualUnknown { Id = "c", Question = "C?", Source = "test" },
-            ], [], CancellationToken.None);
+            ], [], [], CancellationToken.None);
 
             first.Should().Be(2);
             second.Should().Be(1);
@@ -108,10 +109,14 @@ public class NativeAndDoctorCommandTests
                 new ResidualUnknown { Id = "ghidra-missing-libcore.so", Question = "?", Source = "ghidra" },
                 new ResidualUnknown { Id = "ghidra-missing-libother.so", Question = "?", Source = "ghidra" },
                 new ResidualUnknown { Id = "human-question-libcore.so", Question = "?", Source = "lead-investigator" },
-            ], ["libcore.so", "libother.so"], CancellationToken.None);
+            ], ["libcore.so", "libother.so"], [], CancellationToken.None);
 
-            // Second run: libcore.so analyzed with Ghidra present (no unknown re-raised); libother.so not re-analyzed.
-            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], CancellationToken.None);
+            // Second run without any engine (--engine none): the question is still open.
+            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], [], CancellationToken.None);
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 3");
+
+            // Third run: zword recovered functions in libcore.so; libother.so not re-analyzed.
+            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], ["libcore.so"], CancellationToken.None);
 
             var json = await File.ReadAllTextAsync(path);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
