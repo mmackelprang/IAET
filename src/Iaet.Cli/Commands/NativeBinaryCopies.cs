@@ -5,45 +5,114 @@ namespace Iaet.Cli.Commands;
 
 /// <summary>
 /// Copies <c>--binary</c> files into <c>native/binaries/</c>. A file keeps its own copy: the same source path replaces
-/// it, the same name with the same bytes reuses it, and any other file of that name gets a new name.
+/// it, the same name with the same bytes shares it, and any other file of that name gets a new name. A copy that is
+/// shared, was used in this run or is not in knowledge is never replaced by other bytes.
 /// </summary>
 internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<NativeBinaryInfo> known)
 {
     private const string Folder = "native/binaries/";
 
-    private readonly List<(string Name, string? Source, string Sha256)> _copies = known
+    private readonly string _directory = Path.Combine(projectDirectory, "native", "binaries");
+    private readonly List<Copy> _copies = known
         .Where(b => b.Path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase))
-        .Select(b => (b.Path[Folder.Length..], b.SourcePath, b.Sha256))
+        .Select(b => new Copy(b.Path[Folder.Length..], b.SourcePath, b.Sha256) { IsShared = b.IsSharedCopy })
         .ToList();
 
-    /// <summary>Returns the full path of the copy, and a note when it has another name than the file.</summary>
+    /// <summary>True for a file that already is in the project's folder.</summary>
+    public bool IsOwn(FileInfo file) => Path.GetRelativePath(_directory, file.FullName) == file.Name;
+
+    /// <summary>
+    /// Returns the full path of the copy, and a note when it has another name than the file. Files for which
+    /// <see cref="IsOwn"/> is true must be added first.
+    /// </summary>
     public async Task<(string Path, string? Note)> AddAsync(FileInfo file, CancellationToken ct)
     {
-        var directory = Path.Combine(projectDirectory, "native", "binaries");
-        var relative = Path.GetRelativePath(directory, file.FullName);
-        if (relative == Path.GetFileName(relative))
-            return (file.FullName, null); // already the project's own copy
-
         var sha = await NativeAnalysisCache.HashFileAsync(file.FullName, ct).ConfigureAwait(false);
-        var index = _copies.FindIndex(c => file.FullName.Equals(c.Source, StringComparison.OrdinalIgnoreCase));
-        if (index < 0)
-            index = _copies.FindIndex(c => c.Sha256 == sha && c.Name.Equals(file.Name, StringComparison.OrdinalIgnoreCase));
+        var sameName = _copies.Find(c => c.Name.Equals(file.Name, StringComparison.OrdinalIgnoreCase));
+        if (IsOwn(file))
+        {
+            if (sameName is null)
+                _copies.Add(sameName = new Copy(file.Name, null, sha));
+            sameName.Sha256 = sha;
+            sameName.IsUsed = true;
+            return (file.FullName, null);
+        }
 
-        var name = index >= 0 ? _copies[index].Name : NativeCommand.UniqueDestinationName(file, _copies.Select(c => c.Name));
-        if (index < 0)
-            _copies.Add((name, file.FullName, sha));
-        else
-            _copies[index] = (name, _copies[index].Source ?? file.FullName, sha);
+        // Left by a run that was stopped, or placed there by hand.
+        if (sameName is null && await HasBytesAsync(Path.Combine(_directory, file.Name), sha, ct).ConfigureAwait(false))
+            _copies.Add(sameName = new Copy(file.Name, null, sha));
 
-        Directory.CreateDirectory(directory);
-        var destination = Path.Combine(directory, name);
-        File.Copy(file.FullName, destination, overwrite: true);
-        return (destination, name.Equals(file.Name, StringComparison.OrdinalIgnoreCase)
+        var fromHere = _copies.Where(c => file.FullName.Equals(c.Source, StringComparison.OrdinalIgnoreCase)).ToList();
+        var copy = fromHere.Find(c => c.Sha256 == sha) ?? fromHere.Find(c => !c.IsShared && !c.IsUsed);
+        if (copy is null && sameName?.Sha256 == sha)
+        {
+            copy = sameName;
+            copy.IsShared = true;
+        }
+
+        Directory.CreateDirectory(_directory);
+        if (copy is null)
+        {
+            // Another file still needs these, so a later run must not replace them either.
+            fromHere.ForEach(c => c.IsShared = true);
+            _copies.Add(copy = new Copy(CopyToNewName(file), file.FullName, sha));
+        }
+        else if (!await HasBytesAsync(Path.Combine(_directory, copy.Name), sha, ct).ConfigureAwait(false))
+        {
+            var existing = new FileInfo(Path.Combine(_directory, copy.Name));
+            if (existing.Exists)
+                existing.IsReadOnly = false;
+            file.CopyTo(existing.FullName, overwrite: true).IsReadOnly = false;
+        }
+
+        copy.Sha256 = sha;
+        copy.IsUsed = true;
+        return (Path.Combine(_directory, copy.Name), copy.Name.Equals(file.Name, StringComparison.OrdinalIgnoreCase)
             ? null
-            : $"{file.FullName} is stored as {name}, because another file named {file.Name} is already in the project.");
+            : $"{file.FullName} is stored as {copy.Name}, because another file named {file.Name} is already in the project.");
     }
 
-    /// <summary>Where the copy at this project-relative path came from.</summary>
-    public string? SourceOf(string projectRelativePath) =>
-        _copies.Find(c => projectRelativePath.Equals(Folder + c.Name, StringComparison.OrdinalIgnoreCase)).Source;
+    /// <summary>Adds where the copy came from, for the runs that follow.</summary>
+    public NativeBinaryInfo Describe(NativeBinaryInfo info) =>
+        _copies.Find(c => info.Path.Equals(Folder + c.Name, StringComparison.OrdinalIgnoreCase)) is { } copy
+            ? info with { SourcePath = copy.Source, IsSharedCopy = copy.IsShared } : info;
+
+    private string CopyToNewName(FileInfo file)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var name = NativeCommand.UniqueDestinationName(file, _copies.Select(c => c.Name).Concat(Directory.EnumerateFiles(_directory).Select(f => Path.GetFileName(f))));
+            var destination = Path.Combine(_directory, name);
+            try
+            {
+                file.CopyTo(destination, overwrite: false).IsReadOnly = false;
+                return name;
+            }
+            catch (IOException) when (attempt < 20 && File.Exists(destination))
+            {
+                // Another run took the name in the meantime.
+            }
+        }
+    }
+
+    private static async Task<bool> HasBytesAsync(string path, string sha, CancellationToken ct)
+    {
+        try
+        {
+            return File.Exists(path) && await NativeAnalysisCache.HashFileAsync(path, ct).ConfigureAwait(false) == sha;
+        }
+        catch (IOException)
+        {
+            return false; // Another run is still writing it.
+        }
+    }
+
+    private sealed class Copy(string name, string? source, string sha256)
+    {
+        public string Name { get; } = name;
+        public string? Source { get; } = source;
+        public string Sha256 { get; set; } = sha256;
+        public bool IsShared { get; set; }
+        public bool IsUsed { get; set; }
+    }
 }

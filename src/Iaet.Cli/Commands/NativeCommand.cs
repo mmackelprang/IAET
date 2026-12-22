@@ -105,7 +105,7 @@ internal static class NativeCommand
             var targets = new List<(string Path, string? Abi)>();
             if (binaries.Length > 0)
             {
-                foreach (var b in binaries)
+                foreach (var b in binaries.OrderByDescending(copies.IsOwn))
                 {
                     if (!b.Exists)
                         throw new CliException($"Binary not found: {b.FullName}. Nothing was analyzed.");
@@ -147,7 +147,7 @@ internal static class NativeCommand
                 var before = earlier.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                 if (before is not null && before.Sha256 != info.Sha256)
                     Print("  the file changed since the last analysis, so its earlier results are replaced");
-                info = EarlierResults.Keep(before, info) with { SourcePath = copies.SourceOf(rel) };
+                info = copies.Describe(EarlierResults.Keep(before, info));
                 results.Add(info);
                 Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                 if (info.Functions.Count > 0)
@@ -159,6 +159,7 @@ internal static class NativeCommand
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
             Directory.CreateDirectory(knowledgeDir);
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
+            using var knowledgeLock = await KnowledgeLock.AcquireAsync(knowledgePath, Path.Combine(nativeDir, "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
             var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
             await AtomicFile.WriteAllTextAsync(
                 knowledgePath,

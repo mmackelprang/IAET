@@ -82,6 +82,9 @@ public sealed record NativeBinaryInfo
 
     /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
     public string? SourcePath { get; init; }
+
+    /// <summary>Files from other paths use this copy too, so it stays when the file at <see cref="SourcePath"/> changes.</summary>
+    public bool IsSharedCopy { get; init; }
     public long SizeBytes { get; init; }
     public required BinaryFormat Format { get; init; }
     public string Architecture { get; init; } = "unknown";

@@ -923,10 +923,12 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 Each file has one copy and one entry in the project:
 
 - The same source path replaces its own entry, for example after a rebuild. IAET says when the bytes changed.
-- The same file name with the same bytes, wherever it is, uses the existing entry.
-- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it. An entry written before IAET recorded source paths counts as another file.
+- The same file name with the same bytes, wherever it is, uses the existing entry. When the first of these files changes later, it gets an entry of its own, so the shared one stays for the others.
+- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it. An entry written before IAET recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
 
-If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay, and a limitation says so.
+If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
+
+Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update.
 
 `--engine` selects the decompiler:
 
