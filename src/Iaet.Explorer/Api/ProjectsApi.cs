@@ -132,7 +132,7 @@ internal static class ProjectsApi
     /// <summary>
     /// Validates that a file name does not contain path traversal characters.
     /// </summary>
-    private static bool IsValidFileName(string fileName) =>
+    internal static bool IsValidFileName(string fileName) =>
         !string.IsNullOrWhiteSpace(fileName)
         && !fileName.Contains("..", StringComparison.Ordinal)
         && !fileName.Contains('/', StringComparison.Ordinal)

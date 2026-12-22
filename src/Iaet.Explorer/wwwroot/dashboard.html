@@ -70,6 +70,27 @@
   .status-complete{background:#14532d;color:#4ade80}
   .status-archived{background:#3f3f46;color:#a1a1aa}
   .status-select{background:var(--card);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;font-size:12px;cursor:pointer}
+  .native-table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
+  .native-table th,.native-table td{padding:6px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top;overflow-wrap:anywhere}
+  .native-table th{color:var(--accent);font-weight:600}
+  .native-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+  .native-facts dt{color:var(--muted);font-size:12px} .native-facts dd{font-size:14px;overflow-wrap:anywhere}
+  .native-list{margin:8px 0 8px 20px;font-size:13px;overflow-wrap:anywhere}
+  .native-names{font-size:12px;color:var(--text);overflow-wrap:anywhere;padding:6px 0 6px 16px}
+  .native-input{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px 12px;border-radius:6px;font-size:14px;width:100%;max-width:420px}
+  .native-btn{background:var(--card);color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer;margin-top:8px}
+  .native-btn:hover{border-color:var(--accent)}
+  .native-input:focus-visible,.native-btn:focus-visible,.native-link:focus-visible,.native-fn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .native-link{background:none;border:none;color:#a5b4fc;cursor:pointer;font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
+  .native-fn{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;width:100%;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);padding:8px 4px;cursor:pointer;text-align:left;font-size:13px}
+  .native-fn:hover{background:#253350}
+  .native-fn code{overflow-wrap:anywhere} .native-fn .addr{color:var(--muted)}
+  .native-tag{padding:1px 8px;border-radius:10px;font-size:11px;background:#334155;color:#cbd5e1;white-space:nowrap}
+  .native-tag.complete{background:#14532d;color:#4ade80} .native-tag.partial{background:#78350f;color:#fcd34d}
+  .native-detail{padding:8px 4px 16px;border-bottom:1px solid var(--border)}
+  .native-detail pre{max-height:480px;overflow:auto}
+  .native-note{color:var(--muted);font-size:13px;margin:4px 0}
+  @media (max-width:600px){.container{padding:12px}.nav-bar{padding:0 12px;gap:8px}.nav-bar .selector{min-width:0;max-width:60%}.diagram-card,.data-card{padding:12px}}
   .loading{color:var(--muted);padding:40px;text-align:center}
   .error-msg{color:#f87171;padding:20px;background:rgba(248,113,113,.1);border-radius:8px;margin:16px 0}
 </style>
@@ -168,6 +189,7 @@ function renderProjectView() {
   const hasNarrative = files.output && files.output.some(f => f && f.endsWith('.md') && f.includes('narrative'));
   const hasKnowledge = files.knowledge && files.knowledge.length > 0;
   const hasOpenapi = files.output && files.output.some(f => f && (f.endsWith('.yaml') || f.endsWith('.yml')));
+  const hasNative = hasNativeKnowledge(files);
   const hasPrompt = files.output && files.output.some(f => f && f.includes('client-prompt'));
 
   // Status bar
@@ -196,12 +218,13 @@ function renderProjectView() {
   html += '<p class="subtitle">' + escapeHtml(p.displayName) + ' &mdash; ' + escapeHtml(url) + '</p>';
 
   // Default tab selection
-  const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : 'knowledge';
+  const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : hasNative ? 'native' : 'knowledge';
 
   // Unified tab-tiles
   html += '<div class="tab-tiles">';
   if (hasDiagrams) html += tabTile('diagrams', 'Diagrams', dCount, defaultTab);
   if (hasNarrative) html += tabTile('narrative', 'Narrative', null, defaultTab);
+  if (hasNative) html += tabTile('native', 'Native', null, defaultTab);
   html += tabTile('knowledge', 'Knowledge', kCount, defaultTab);
   if (hasOpenapi) html += tabTile('openapi', 'OpenAPI', null, defaultTab);
   if (hasPrompt) html += tabTile('prompt', 'Prompt', null, defaultTab);
@@ -211,6 +234,7 @@ function renderProjectView() {
   // Tab content containers
   html += '<div id="tc-diagrams" class="tab-content' + (defaultTab === 'diagrams' ? ' active' : '') + '"><div class="loading">Loading diagrams...</div></div>';
   html += '<div id="tc-narrative" class="tab-content' + (defaultTab === 'narrative' ? ' active' : '') + '"><div class="loading">Loading...</div></div>';
+  html += '<div id="tc-native" class="tab-content' + (defaultTab === 'native' ? ' active' : '') + '"><div class="loading">Loading native findings...</div></div>';
   html += '<div id="tc-knowledge" class="tab-content' + (defaultTab === 'knowledge' ? ' active' : '') + '"><div class="loading">Loading knowledge...</div></div>';
   html += '<div id="tc-openapi" class="tab-content"><div class="loading">Loading...</div></div>';
   html += '<div id="tc-prompt" class="tab-content"><div class="loading">Loading...</div></div>';
@@ -257,6 +281,8 @@ async function loadTab(name) {
       await loadDiagrams(p.name, files.diagrams || [], panel);
     } else if (name === 'narrative') {
       await loadMarkdownOutput(p.name, files.output, 'narrative', panel);
+    } else if (name === 'native') {
+      await loadNative(p.name, panel);
     } else if (name === 'knowledge') {
       await loadKnowledge(p.name, files.knowledge || [], panel);
     } else if (name === 'openapi') {
@@ -267,6 +293,8 @@ async function loadTab(name) {
       await loadNextSteps(p.name, files, panel);
     }
   } catch (e) {
+    // Opening the tab again tries again.
+    delete contentCache[cacheKey];
     panel.innerHTML = '<div class="error-msg">Failed to load ' + escapeHtml(name) + ': ' + escapeHtml(e.message) + '</div>';
   }
 }
@@ -317,6 +345,12 @@ async function loadKnowledge(projectName, knowledgeFiles, panel) {
 
   let html = '';
   for (const file of knowledgeFiles) {
+    // These files can hold many megabytes of pseudocode, which would freeze the page.
+    if (NATIVE_FILES.includes(file)) {
+      html += '<div class="data-card"><h3>' + escapeHtml(file) + '</h3><p class="native-note">Shown in the Native tab. <a href="/api/projects/' +
+        encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file) + '" target="_blank" rel="noopener" style="color:#a5b4fc">Open the raw file</a></p></div>';
+      continue;
+    }
     const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file));
     if (!res.ok) continue;
     const content = await res.text();
@@ -333,6 +367,176 @@ async function loadKnowledge(projectName, knowledgeFiles, panel) {
 
   panel.innerHTML = html || '<p class="subtitle">No knowledge files available.</p>';
   panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+}
+
+// -- Native tab --
+// Names, texts and pseudocode come from the analyzed files and can hold anything. This code never builds HTML from
+// strings: h() sets text as text nodes and handlers with addEventListener.
+const NATIVE_FILES = ['native-binaries.json', 'app-inventory.json'];
+const NATIVE_PAGE = 100;
+
+function hasNativeKnowledge(files) {
+  return !!files.knowledge && files.knowledge.some(f => NATIVE_FILES.includes(f));
+}
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (value !== null && value !== undefined) el.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined) el.append(child instanceof Node ? child : String(child));
+  }
+  return el;
+}
+
+async function getNative(projectName, part, query) {
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/native' + part + (query ? '?' + new URLSearchParams(query) : ''));
+  if (!res.ok) throw new Error(res.status === 404 ? 'not found; the analysis may have changed, so reload the page' : 'the server answered ' + res.status);
+  return res.json();
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + ' bytes';
+  return bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
+}
+
+// Shows matching items a page at a time, so the number of items does not matter for speed.
+function pagedList(items, options) {
+  const list = h(options.tag || 'div', {});
+  const note = h('p', {class: 'native-note', 'aria-live': 'polite'});
+  const more = h('button', {class: 'native-btn', type: 'button', onclick: () => { shown += NATIVE_PAGE; render(); }});
+  const search = options.match ? h('input', {class: 'native-input', type: 'search', placeholder: options.placeholder, 'aria-label': options.placeholder,
+    oninput: () => { shown = NATIVE_PAGE; list.replaceChildren(); render(); }}) : null;
+  let shown = NATIVE_PAGE;
+  function render() {
+    const query = search ? search.value.trim().toLowerCase() : '';
+    const found = query ? items.filter(i => options.match(i).toLowerCase().includes(query)) : items;
+    // Rows already on the page stay, with whatever is open in them.
+    const have = list.childElementCount;
+    list.append(...found.slice(have, shown).map(options.row));
+    const visible = Math.min(shown, found.length);
+    note.textContent = found.length === 0 ? (query ? 'Nothing matches.' : 'None.')
+      : visible < found.length || query ? 'Showing ' + visible + ' of ' + found.length + (query ? ' matches.' : '.') : '';
+    more.textContent = 'Show ' + Math.min(NATIVE_PAGE, found.length - visible) + ' more';
+    more.style.display = visible < found.length ? '' : 'none';
+  }
+  render();
+  return h('div', {}, search, note, options.wrap ? options.wrap(list) : list, more);
+}
+
+async function loadNative(projectName, panel) {
+  const data = await getNative(projectName, '');
+  const parts = [h('p', {class: 'subtitle'}, 'Read from the files without running them. Names, texts and code come from the files and can be wrong or misleading.')];
+  for (const problem of data.problems) parts.push(h('div', {class: 'error-msg'}, problem));
+
+  const detail = h('div', {});
+  const select = h('select', {class: 'native-input', 'aria-label': 'Analyzed file', onchange: () => show(select.value)},
+    data.binaries.map(b => h('option', {value: b.path}, b.name)));
+  let latest = 0;
+  async function show(path, scroll) {
+    const request = ++latest;
+    select.value = path;
+    detail.replaceChildren(h('div', {class: 'loading'}, 'Loading...'));
+    if (scroll) select.scrollIntoView({block: 'start'});
+    let content;
+    try {
+      content = nativeBinary(projectName, await getNative(projectName, '/binary', {path}));
+    } catch (e) {
+      content = h('div', {class: 'error-msg'}, 'Failed to load this file: ' + e.message);
+    }
+    if (request === latest) detail.replaceChildren(content);
+  }
+
+  if (data.inventory) parts.push(nativeInventory(data.inventory, path => show(path, true)));
+  if (data.unknowns.length) {
+    parts.push(h('div', {class: 'data-card'}, h('h3', {}, 'Open questions (' + data.unknowns.length + ')'),
+      pagedList(data.unknowns, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; },
+        row: u => h('li', {}, u.question, u.suggestedAction ? h('div', {class: 'native-note'}, 'Next step: ' + u.suggestedAction) : null)})));
+  }
+  if (data.binaries.length) {
+    parts.push(h('h2', {}, 'Analyzed files (' + data.binaries.length + ')'), select, detail);
+  } else {
+    parts.push(h('p', {class: 'subtitle'}, 'No native file was analyzed, so there are no functions to show.' + (data.inventory ? ' The reasons are listed with the files.' : '')));
+  }
+  panel.replaceChildren(...parts);
+  if (data.binaries.length) await show(data.binaries[0].path);
+}
+
+function nativeInventory(app, open) {
+  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', other: 'other', unreadable: 'not opened'};
+  const row = f => h('tr', {},
+    h('td', {}, f.analyzedAs ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
+    h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
+      [kinds[f.kind] || f.kind, f.role, f.architecture].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
+    h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
+    h('td', {}, f.analyzedAs ? 'yes' : 'no: ' + (f.notAnalyzedReason || 'unknown')));
+  const reasons = Object.entries(app.notAnalyzed);
+  return h('div', {class: 'data-card'},
+    h('h3', {}, 'Application files (' + app.totalFiles + ')'),
+    h('p', {class: 'native-note'}, app.folder),
+    h('p', {class: 'native-note'}, app.mainSelection),
+    reasons.length ? h('details', {}, h('summary', {}, reasons.reduce((n, r) => n + r[1], 0) + ' files not analyzed, by reason'),
+      h('ul', {class: 'native-list'}, reasons.map(([reason, count]) => h('li', {}, count + ': ' + reason)))) : null,
+    pagedList(app.files, {tag: 'tbody', row, match: app.files.length > 10 ? f => f.path : null, placeholder: 'Find a file',
+      wrap: body => h('table', {class: 'native-table'}, h('thead', {}, h('tr', {}, ['File', 'What it is', 'Size', 'Analyzed'].map(t => h('th', {}, t)))), body)}),
+    app.filesNotListed ? h('p', {class: 'native-note'}, app.filesNotListed + ' more files are only counted, not listed.') : null);
+}
+
+function nativeBinary(projectName, b) {
+  const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
+  const importCount = b.imports.reduce((n, g) => n + g.names.length, 0);
+  return h('div', {},
+    h('div', {class: 'data-card', style: 'margin-top:16px'}, h('h3', {}, b.name),
+      h('dl', {class: 'native-facts'},
+        fact('Format', b.format), fact('Architecture', b.architecture + (b.bitness ? ', ' + b.bitness + '-bit' : '')), fact('Size', formatSize(b.sizeBytes)),
+        fact('Decompiler', b.engine || 'none ran'), fact('Functions', b.functions.length), fact('Exports', b.exports.length), fact('Imports', importCount)),
+      h('p', {class: 'native-note', style: 'overflow-wrap:anywhere'}, 'SHA-256 ' + b.sha256),
+      b.libraries.length ? h('p', {class: 'native-note'}, 'Seems to use or contain (inferred): ' + b.libraries.map(l => l.library + (l.version ? ' ' + l.version : '') + ' (' + l.confidence + ' confidence)').join(', ')) : null,
+      b.limitations.length ? h('div', {}, h('h3', {}, 'Limitations'), h('ul', {class: 'native-list'}, b.limitations.map(l => h('li', {}, l)))) : null),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + b.functions.length + ')'),
+      h('p', {class: 'native-note'}, b.functions.length ? 'Recovered by ' + b.engine + '. Exported functions and those with readable texts come first. Select one to read its code.'
+        : 'No functions were recovered. See the limitations and open questions.'),
+      b.functions.length ? pagedList(b.functions, {row: f => nativeFunction(projectName, b.path, f), match: f => f.name + ' ' + f.address, placeholder: 'Find a function by name or address'}) : null),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Exported functions (' + b.exports.length + ')'),
+      b.exports.length ? pagedList(b.exports, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: e => e.name, placeholder: 'Find an export',
+        row: e => h('li', {}, h('code', {}, e.name), e.forwardsTo ? ' (passed on to ' + e.forwardsTo + ')' : null)}) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Imports by library (' + importCount + ')'),
+      b.imports.length ? b.imports.map(g => h('details', {}, h('summary', {}, (g.library || 'library not recorded') + ' (' + g.names.length + ')' + (g.purpose ? ': usually for ' + g.purpose : '')),
+        h('div', {class: 'native-names'}, h('code', {}, g.names.join(', ') || 'No names recorded for this library.')))) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
+    b.urls.length ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + b.urls.length + ')'),
+      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.'),
+      pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))})) : null);
+}
+
+function nativeFunction(projectName, path, f) {
+  const detail = h('div', {class: 'native-detail', style: 'display:none'});
+  let loaded = false;
+  const button = h('button', {class: 'native-fn', type: 'button', 'aria-expanded': 'false', onclick: async () => {
+    const open = detail.style.display === 'none';
+    detail.style.display = open ? '' : 'none';
+    button.setAttribute('aria-expanded', String(open));
+    if (!open || loaded) return;
+    loaded = true;
+    detail.replaceChildren(h('p', {class: 'native-note'}, 'Loading...'));
+    try {
+      const d = await getNative(projectName, '/function', {path, address: f.address});
+      const line = (label, names) => h('p', {class: 'native-note', style: 'overflow-wrap:anywhere'}, label + ': ' + (names === null || names === undefined ? 'not stored, ask with iaet native function' : names.join(', ') || 'none found'));
+      detail.replaceChildren(
+        d.status && d.status !== 'complete' ? h('p', {class: 'native-note'}, 'The decompiler finished this function only in part, so the code does not show everything it does.') : '',
+        d.strings.length ? h('div', {}, h('p', {class: 'native-note'}, 'Texts it refers to:'), h('ul', {class: 'native-list'}, d.strings.map(s => h('li', {}, h('code', {}, s))))) : '',
+        line('Called by', d.callers), line('Calls', d.callees),
+        d.pseudocode ? h('pre', {tabindex: '0'}, h('code', {}, d.pseudocode)) : h('p', {class: 'native-note'}, 'No pseudocode is stored. Run iaet native analyze again with --decompile.'));
+    } catch (e) {
+      loaded = false;
+      detail.replaceChildren(h('div', {class: 'error-msg'}, 'Failed to load this function: ' + e.message));
+    }
+  }}, h('code', {}, f.name), h('span', {class: 'addr'}, f.address),
+    f.status ? h('span', {class: 'native-tag ' + (f.status === 'complete' || f.status === 'partial' ? f.status : '')}, f.status) : null,
+    f.exported ? h('span', {class: 'native-tag'}, 'exported') : null,
+    f.part ? h('span', {class: 'native-tag'}, 'part of another function') : null);
+  return h('div', {}, button, detail);
 }
 
 async function loadOpenApi(projectName, outputFiles, panel) {
@@ -400,6 +604,8 @@ async function loadNextSteps(projectName, files, panel) {
   // Try to load endpoints and other knowledge for analysis
   if (files.knowledge) {
     for (const file of files.knowledge) {
+      // Version numbers in binaries look like IP addresses, and the files can be very large.
+      if (NATIVE_FILES.includes(file)) continue;
       try {
         const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file));
         if (res.ok) allText += await res.text();
@@ -448,6 +654,12 @@ async function loadNextSteps(projectName, files, panel) {
     steps.push({category:'Output Generation', type:'tooling',
       item:'Generate API client prompt',
       detail:'Run: <code>iaet export smart-client-prompt --project ' + escapeHtml(projectName) + '</code>'});
+  }
+
+  if (hasNativeKnowledge(files) && !(files.output && files.output.includes('native-report.md'))) {
+    steps.push({category:'Output Generation', type:'tooling',
+      item:'Write a readable report about the native code',
+      detail:'Run: <code>iaet export native-report --project ' + escapeHtml(projectName) + '</code>'});
   }
 
   // Only suggest correlation if correlations.json doesn't exist

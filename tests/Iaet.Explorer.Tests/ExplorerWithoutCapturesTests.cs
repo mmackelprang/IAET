@@ -1,0 +1,111 @@
+using System.Net;
+using System.Text.Json;
+using FluentAssertions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+
+namespace Iaet.Explorer.Tests;
+
+/// <summary>The real application without a capture database, on a temporary projects folder.</summary>
+public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
+{
+    private const string Hostile = "<img src=x onerror=alert(1)>";
+
+    private readonly string _root = Directory.CreateTempSubdirectory("iaet-explorer").FullName;
+    private WebApplication? _app;
+    private HttpClient? _client;
+
+    private string Knowledge(string project) => Path.Combine(_root, project, "knowledge");
+
+    public async Task InitializeAsync()
+    {
+        foreach (var project in new[] { "app", "web", "broken" })
+        {
+            Directory.CreateDirectory(Knowledge(project));
+            await File.WriteAllTextAsync(Path.Combine(_root, project, "project.json"),
+                $$"""{"name":"{{project}}","displayName":"{{project}}","targetType":"desktop","entryPoints":[],"status":"new"}""");
+        }
+        await File.WriteAllTextAsync(Path.Combine(Knowledge("broken"), "native-binaries.json"), "{ nope");
+        await File.WriteAllTextAsync(Path.Combine(Knowledge("app"), "native-binaries.json"), $$"""
+            {"binaries":[{"path":"native/a.dll","sha256":"x","format":"pe","neededLibraries":["WS2_32.dll"],
+              "imports":[{"name":"send","library":"ws2_32.dll"},{"name":"loose"}],"exports":[{"name":"go"}],"providers":["zword"],
+              "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20"}]}]}
+            """);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        _app = ExplorerApp.Build(builder, null, _root);
+        await _app.StartAsync();
+        _client = _app.GetTestClient();
+    }
+
+    public async Task DisposeAsync()
+    {
+        _client?.Dispose();
+        if (_app is not null)
+            await _app.DisposeAsync();
+        Directory.Delete(_root, recursive: true);
+    }
+
+    private Task<HttpResponseMessage> GetAsync(string url) => _client!.GetAsync(new Uri(url, UriKind.Relative));
+
+    private async Task<JsonElement> JsonAsync(string url)
+    {
+        var response = await GetAsync(url);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+    }
+
+    [Fact]
+    public async Task Capture_views_are_empty_and_no_database_is_created()
+    {
+        (await JsonAsync("/api/sessions")).GetArrayLength().Should().Be(0);
+
+        var page = await GetAsync("/");
+        page.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await page.Content.ReadAsStringAsync()).Should().Contain("No sessions found").And.Contain("--db");
+
+        (await GetAsync("/dashboard")).StatusCode.Should().Be(HttpStatusCode.OK);
+        Directory.EnumerateFiles(_root, "*.db", SearchOption.AllDirectories).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Native_findings_come_in_parts()
+    {
+        (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(1);
+
+        var binary = await JsonAsync("/api/projects/app/native/binary?path=native/a.dll");
+        binary.GetRawText().Should().NotContain("secret_body", "the function list must stay small");
+        binary.GetProperty("functions")[0].GetProperty("name").GetString().Should().Be("go", "exported functions come first");
+        var imports = binary.GetProperty("imports");
+        imports.GetArrayLength().Should().Be(2, "library names differ only in case, and one symbol has no library");
+        imports[0].GetProperty("names")[0].GetString().Should().Be("send");
+
+        var function = await JsonAsync("/api/projects/app/native/function?path=native/a.dll&address=0x10");
+        function.GetProperty("pseudocode").GetString().Should().Be("secret_body");
+        function.GetProperty("name").GetString().Should().Be(Hostile);
+    }
+
+    [Theory]
+    [InlineData("/api/projects/web/native")]
+    [InlineData("/api/projects/missing/native")]
+    [InlineData("/api/projects/..%2Fapp/native")]
+    [InlineData("/api/projects/app/native/binary?path=other")]
+    [InlineData("/api/projects/app/native/function?path=native/a.dll&address=0x99")]
+    public async Task Unknown_things_are_not_found(string path) =>
+        (await GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+    [Fact]
+    public async Task Unreadable_knowledge_is_reported_as_a_problem() =>
+        (await JsonAsync("/api/projects/broken/native")).GetProperty("problems").GetArrayLength().Should().Be(1);
+
+    [Fact]
+    public async Task New_analysis_results_are_picked_up()
+    {
+        await JsonAsync("/api/projects/app/native");
+        await File.WriteAllTextAsync(Path.Combine(Knowledge("app"), "native-binaries.json"), """{"binaries":[]}""");
+
+        (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(0);
+    }
+}

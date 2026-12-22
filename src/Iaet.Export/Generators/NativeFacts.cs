@@ -64,9 +64,6 @@ internal static partial class NativeFacts
     public static bool IsFragment(NativeFunction function) =>
         function.Pseudocode?.StartsWith("// unwind part:", StringComparison.Ordinal) == true;
 
-    public static bool HasGivenName(NativeFunction function) =>
-        !function.Name.StartsWith("sub_", StringComparison.Ordinal) && !function.Name.StartsWith("FUN_", StringComparison.Ordinal);
-
     /// <summary>Functions that say most about the binary: exported, with readable text, or with much code.</summary>
     public static IEnumerable<NativeFunction> NotableFunctions(NativeBinaryInfo binary)
     {

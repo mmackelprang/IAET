@@ -89,7 +89,7 @@ public static class NativeReportGenerator
             }
 
             foreach (var (binary, used) in _binaries.Select(b => (b, Used: OwnLibraries(b))).Where(x => x.Used.Count > 0).Take(MaxDetailedBinaries))
-                Line($"- **Observed:** {Name(binary)} uses {string.Join(", ", used.Select(u => NativeFacts.Code(u)))} from the same application.");
+                Line($"- **Observed:** {Name(binary)} uses {string.Join(", ", used.Select(u => NativeFacts.Code(u)))}{(_app is null ? ", which was analyzed too" : " from the same application")}.");
 
             var purposes = _binaries.SelectMany(b => b.NeededLibraries)
                 .Select(l => (Library: NativeFacts.FileName(l), Purpose: NativeFacts.PurposeOf(l)))
@@ -244,7 +244,7 @@ public static class NativeReportGenerator
                     var examples = functions.Count == 0
                         ? "not recorded per library"
                         : $"{functions.Count}: {string.Join(", ", functions.Take(5).Select(f => NativeFacts.Code(f, 60)))}{(functions.Count > 5 ? ", ..." : string.Empty)}";
-                    Line($"| {NativeFacts.Code(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(Name))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? "part of this application; " : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
+                    Line($"| {NativeFacts.Code(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(Name))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? (_app is null ? "analyzed here; " : "part of this application; ") : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
                 }
                 Line();
                 if (uses.Count > MaxLibraries)
@@ -397,7 +397,7 @@ public static class NativeReportGenerator
             Line("Open questions:");
             Line();
             foreach (var unknown in knowledge.OpenUnknowns.Take(50))
-                Line($"- {NativeFacts.Prose(unknown.Question)}{(unknown.SuggestedAction is null ? string.Empty : $" Next step: {NativeFacts.Prose(unknown.SuggestedAction)}")}");
+                Line($"- {NativeFacts.Prose(unknown.Question.TrimEnd() is var q && q.EndsWith('?') || q.EndsWith('.') ? q : q + ".")}{(unknown.SuggestedAction is null ? string.Empty : $" Next step: {NativeFacts.Prose(unknown.SuggestedAction)}")}");
             if (knowledge.OpenUnknowns.Count > 50)
                 Line($"-{More(knowledge.OpenUnknowns.Count, 50, "questions")}");
             Line();
