@@ -1,19 +1,40 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Core.Models;
 using Iaet.Native.Elf;
 using Iaet.Native.Extractors;
 using Iaet.Native.Ghidra;
+using Iaet.Native.Zword;
 
 namespace Iaet.Native;
 
+/// <summary>Which decompiler engine recovers functions. Static header and strings analysis always runs.</summary>
+public enum NativeEngine
+{
+    /// <summary>Zword when found, else Ghidra, else static analysis only.</summary>
+    Auto,
+    Zword,
+    Ghidra,
+    None,
+}
+
 public sealed record NativeAnalysisOptions
 {
+    public NativeEngine Engine { get; init; } = NativeEngine.Auto;
+
+    /// <summary>Explicit zword executable or folder; null means auto-locate via <see cref="ZwordLocator"/>.</summary>
+    public string? ZwordPath { get; init; }
+
+    /// <summary>Replaces the located zword executable (used by tests).</summary>
+    public IZwordRunner? ZwordRunner { get; init; }
+
+    /// <summary>Wall-clock budget for one zword command.</summary>
+    public TimeSpan ZwordTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
     /// <summary>Explicit analyzeHeadless path; null means auto-locate via <see cref="GhidraLocator"/>.</summary>
     public string? GhidraPath { get; init; }
 
-    /// <summary>Run Ghidra when available. Static header/strings analysis always runs.</summary>
+    /// <summary>False means never use Ghidra, whatever <see cref="Engine"/> says.</summary>
     public bool UseGhidra { get; init; } = true;
 
     public bool Decompile { get; init; }
@@ -33,8 +54,8 @@ public sealed record NativeAnalysisOptions
 
 /// <summary>
 /// Orchestrates native binary analysis: cheap, always-on static providers (format detection,
-/// ELF symbol tables, strings, artifact extraction, library fingerprints) plus the optional
-/// Ghidra headless provider. Each provider's contribution is recorded as <see cref="Evidence"/>;
+/// ELF symbol tables, strings, artifact extraction, library fingerprints) plus one optional
+/// decompiler engine: zword or Ghidra headless. Each provider's contribution is recorded as <see cref="Evidence"/>;
 /// what could not be established becomes a <see cref="ResidualUnknown"/>.
 /// </summary>
 public static class NativeBinaryAnalyzer
@@ -46,6 +67,8 @@ public static class NativeBinaryAnalyzer
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+
+    internal const string TablesNotRead = "import and export tables were not read";
 
     private static readonly string[] PreferredAbiOrder = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "armeabi"];
 
@@ -137,13 +160,9 @@ public static class NativeBinaryAnalyzer
                     Question = $"Why does {fileName} fail ELF parsing? (packed, truncated, or non-standard layout)",
                     Source = "elf-reader",
                     Context = projectRelativePath,
-                    SuggestedAction = "Run `iaet native analyze --ghidra-path <dir>` so Ghidra's loaders can attempt the import, or inspect with `readelf -h`.",
+                    SuggestedAction = "Run `iaet native analyze --engine ghidra` so Ghidra's loaders can attempt the import, or inspect with `readelf -h`.",
                 });
             }
-        }
-        else if (detection.Format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
-        {
-            limitations.Add($"{detection.Format} symbol tables are not parsed statically; strings and (with Ghidra) functions are still available.");
         }
 
         var strings = BinaryStringExtractor.Extract(bytes, options.MinStringLength);
@@ -152,7 +171,6 @@ public static class NativeBinaryAnalyzer
         var uuids = NativeArtifactExtractor.ExtractBleUuids(strings);
         var symbols = (elf?.Imports ?? []).Concat(elf?.Exports ?? []).ToList();
         var libraries = LibraryFingerprinter.Fingerprint(strings, symbols);
-        var jni = NativeArtifactExtractor.ExtractJniBindings(elf?.Exports ?? []);
 
         if (urls.Count > 0)
         {
@@ -181,6 +199,16 @@ public static class NativeBinaryAnalyzer
             });
         }
 
+        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, options, providers, evidence, unknowns, limitations);
+        await run.ExecuteAsync(ct).ConfigureAwait(false);
+
+        // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
+        var tables = run.Tables;
+        if (tables is null && detection.Format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
+            limitations.Add($"{detection.Format} {TablesNotRead} (this needs zword), so empty lists do not mean there are none.");
+        var exports = elf?.Exports ?? tables?.Exports ?? [];
+        var jni = NativeArtifactExtractor.ExtractJniBindings(exports);
+
         if (jni.Count == 0 && elf is not null && elf.Exports.Count > 0 && abi is not null)
         {
             // Java can still reach the library via RegisterNatives; the symbol table alone cannot tell.
@@ -194,59 +222,6 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var functions = new List<NativeFunction>();
-        if (options.UseGhidra)
-        {
-            var launcher = GhidraLocator.FindAnalyzeHeadless(options.GhidraPath);
-            if (launcher is null)
-            {
-                limitations.Add("Ghidra not available — functions, call graph and pseudocode not recovered.");
-                unknowns.Add(new ResidualUnknown
-                {
-                    Id = $"ghidra-missing-{fileName}",
-                    Question = $"What does the native code in {fileName} actually do? (no decompiler ran)",
-                    Source = "ghidra",
-                    Context = projectRelativePath,
-                    SuggestedAction = "Install Ghidra, set GHIDRA_INSTALL_DIR, and re-run `iaet native analyze --project <name> --decompile`.",
-                });
-            }
-            else
-            {
-                var ghidra = await RunGhidraAsync(launcher, binaryPath, sha, options, ct).ConfigureAwait(false);
-                if (ghidra.Export is not null)
-                {
-                    providers.Add("ghidra");
-                    functions.AddRange(ghidra.Export.Functions);
-                    evidence.Add(new Evidence
-                    {
-                        Kind = EvidenceKind.Derivation,
-                        Provider = "ghidra",
-                        Artifact = projectRelativePath,
-                        ArtifactSha256 = sha,
-                        Location = $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
-                        Confidence = ConfidenceLevel.High,
-                        Limitations = BuildGhidraLimitations(ghidra.Export, options, ghidra.FromCache),
-                    });
-                    if (ghidra.Export.Truncated)
-                        limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
-                    if (!options.Decompile)
-                        limitations.Add("Pseudocode not exported — re-run with --decompile to include it.");
-                }
-                else
-                {
-                    limitations.Add($"Ghidra run failed: {ghidra.Error}");
-                    unknowns.Add(new ResidualUnknown
-                    {
-                        Id = $"ghidra-failed-{fileName}",
-                        Question = $"Ghidra could not analyze {fileName}: {ghidra.Error}",
-                        Source = "ghidra",
-                        Context = projectRelativePath,
-                        SuggestedAction = "Check the log excerpt in native/work, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.",
-                    });
-                }
-            }
-        }
-
         return new NativeBinaryInfo
         {
             Path = projectRelativePath,
@@ -257,15 +232,16 @@ public static class NativeBinaryAnalyzer
             Bitness = elf?.Bitness ?? detection.Bitness,
             LittleEndian = elf?.LittleEndian ?? detection.LittleEndian,
             Abi = abi,
-            NeededLibraries = elf?.NeededLibraries ?? [],
-            Imports = elf?.Imports ?? [],
-            Exports = elf?.Exports ?? [],
+            NeededLibraries = elf?.NeededLibraries ?? tables?.Libraries ?? [],
+            Imports = elf?.Imports ?? tables?.Imports ?? [],
+            Exports = exports,
             JniBindings = jni,
             Urls = urls,
             BleUuids = uuids,
             Libraries = libraries,
             StringCount = strings.Count,
-            Functions = functions,
+            Functions = run.Functions,
+            FunctionTotal = run.FunctionTotal,
             Providers = providers,
             Evidence = evidence,
             Unknowns = unknowns,
@@ -273,14 +249,20 @@ public static class NativeBinaryAnalyzer
         };
     }
 
-    private static List<string> BuildGhidraLimitations(GhidraExport export, NativeAnalysisOptions options, bool fromCache)
+    /// <summary>One store per zword version, because a new version cannot always reuse old sweeps.</summary>
+    public static string ZwordStorePath(string workDirectory, string zwordVersion) => Path.Combine(workDirectory, "zword-store", zwordVersion);
+
+    /// <summary>
+    /// The engine the functions of <paramref name="binary"/> came from ("zword" or "ghidra"), or null when no engine
+    /// recovered any. Zword can contribute import tables without functions.
+    /// </summary>
+    public static string? FunctionEngine(NativeBinaryInfo binary)
     {
-        var list = new List<string> { "Static analysis — call graph edges are resolved calls only; indirect/virtual calls are not followed" };
-        if (export.Truncated)
-            list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}"));
-        if (fromCache)
-            list.Add("Served from snapshot cache (same bytes, options and script version)");
-        return list;
+        ArgumentNullException.ThrowIfNull(binary);
+        if (binary.Functions.Count == 0)
+            return null;
+        return binary.Providers.Contains("ghidra", StringComparer.Ordinal) ? "ghidra"
+            : binary.Providers.Contains("zword", StringComparer.Ordinal) ? "zword" : null;
     }
 
     /// <summary>Maps <c>libfoo.so</c> to the name Java passes to <c>System.loadLibrary</c> (<c>foo</c>).</summary>
@@ -289,53 +271,5 @@ public static class NativeBinaryAnalyzer
         ArgumentNullException.ThrowIfNull(fileName);
         var name = Path.GetFileNameWithoutExtension(fileName);
         return name.StartsWith("lib", StringComparison.Ordinal) && name.Length > 3 ? name[3..] : name;
-    }
-
-    private sealed record GhidraOutcome(GhidraExport? Export, bool FromCache, string? Error);
-
-    private static async Task<GhidraOutcome> RunGhidraAsync(string launcher, string binaryPath, string sha, NativeAnalysisOptions options, CancellationToken ct)
-    {
-        var workDir = options.WorkDirectory ?? Path.Combine(Path.GetTempPath(), "iaet-native");
-        var cache = new NativeAnalysisCache(Path.Combine(workDir, "cache"));
-        var runOptions = new GhidraRunOptions
-        {
-            Decompile = options.Decompile,
-            MaxFunctions = options.MaxFunctions,
-            LanguageId = options.GhidraLanguageId,
-            ProcessTimeout = options.GhidraTimeout,
-        };
-        var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, runOptions.ParameterKey());
-
-        if (options.UseCache && cache.TryGet(key, out var cached))
-        {
-            try
-            {
-                return new GhidraOutcome(GhidraExportParser.Parse(cached), FromCache: true, null);
-            }
-            catch (JsonException)
-            {
-                // Corrupt cache entry — fall through and regenerate.
-            }
-        }
-
-        var runner = new GhidraHeadlessRunner(launcher);
-        var result = await runner.RunAsync(binaryPath, Path.Combine(workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
-        if (!result.Success)
-            return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error");
-
-        var json = await File.ReadAllTextAsync(result.OutputJsonPath, ct).ConfigureAwait(false);
-        GhidraExport export;
-        try
-        {
-            export = GhidraExportParser.Parse(json);
-        }
-        catch (JsonException ex)
-        {
-            return new GhidraOutcome(null, false, $"export JSON unreadable: {ex.Message}");
-        }
-
-        if (options.UseCache)
-            await cache.PutAsync(key, json, ct).ConfigureAwait(false);
-        return new GhidraOutcome(export, false, null);
     }
 }

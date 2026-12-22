@@ -8,14 +8,14 @@ using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Core.Utilities;
 using Iaet.Native;
-using Iaet.Native.Ghidra;
+using Iaet.Native.Zword;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
 
 /// <summary>
 /// <c>iaet native</c> — native binary analysis (APK <c>lib/*.so</c>, desktop executables, firmware blobs).
-/// Static providers always run; Ghidra adds functions, call graphs and pseudocode when installed.
+/// Static providers always run; zword or Ghidra adds functions and pseudocode when installed.
 /// </summary>
 internal static class NativeCommand
 {
@@ -26,7 +26,7 @@ internal static class NativeCommand
 
     internal static Command Create(IServiceProvider services)
     {
-        var cmd = new Command("native", "Native binary analysis (ELF/PE/Mach-O, APK native libraries, Ghidra headless)");
+        var cmd = new Command("native", "Native binary analysis (ELF/PE/Mach-O, APK native libraries, zword or Ghidra)");
         cmd.Add(CreateAnalyzeCmd(services));
         cmd.Add(CreateSearchCmd(services));
         cmd.Add(CreateFunctionCmd(services));
@@ -38,16 +38,23 @@ internal static class NativeCommand
         var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so or takes explicit --binary paths");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
+        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none", DefaultValueFactory = _ => NativeEngine.Auto };
+        engineOption.Validators.Add(RejectNumericEngine);
+        var zwordPathOption = CreateZwordPathOption();
+        var zwordTimeoutOption = CreateZwordTimeoutOption();
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: IAET_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
-        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Skip the Ghidra provider even if installed (static ELF/strings analysis only)" };
-        var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (slower; requires Ghidra)" };
-        var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to export from Ghidra", DefaultValueFactory = _ => 2000 };
-        var noCacheOption = new Option<bool>("--no-cache") { Description = "Ignore cached Ghidra exports for identical bytes/options" };
+        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
+        var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
+        var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
+        var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
         var languageOption = new Option<string?>("--language") { Description = "Ghidra language id override when auto-detection picks the wrong processor (e.g. ARM:LE:32:v8)" };
-        var timeoutOption = new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 };
+        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
 
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
+        analyzeCmd.Add(engineOption);
+        analyzeCmd.Add(zwordPathOption);
+        analyzeCmd.Add(zwordTimeoutOption);
         analyzeCmd.Add(ghidraPathOption);
         analyzeCmd.Add(noGhidraOption);
         analyzeCmd.Add(decompileOption);
@@ -62,14 +69,22 @@ internal static class NativeCommand
             var binaries = parseResult.GetValue(binaryOption) ?? [];
             var options = new NativeAnalysisOptions
             {
+                Engine = parseResult.GetValue(engineOption),
+                ZwordPath = parseResult.GetValue(zwordPathOption),
+                ZwordTimeout = TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)),
                 GhidraPath = parseResult.GetValue(ghidraPathOption),
                 UseGhidra = !parseResult.GetValue(noGhidraOption),
                 Decompile = parseResult.GetValue(decompileOption),
                 MaxFunctions = parseResult.GetValue(maxFunctionsOption),
                 UseCache = !parseResult.GetValue(noCacheOption),
                 GhidraLanguageId = parseResult.GetValue(languageOption),
-                GhidraTimeout = TimeSpan.FromMinutes(Math.Max(1, parseResult.GetValue(timeoutOption))),
+                GhidraTimeout = TimeSpan.FromMinutes(parseResult.GetValue(timeoutOption)),
             };
+            if (options is { Engine: NativeEngine.Ghidra, UseGhidra: false })
+            {
+                await Console.Error.WriteLineAsync("Error: --engine ghidra and --no-ghidra contradict each other.").ConfigureAwait(false);
+                return 1;
+            }
 
             using var scope = services.CreateScope();
             var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
@@ -77,7 +92,7 @@ internal static class NativeCommand
             if (config is null)
             {
                 Console.WriteLine($"Project '{project}' not found.");
-                return;
+                return 0;
             }
 
             var projectDir = projectStore.GetProjectDirectory(project);
@@ -85,18 +100,21 @@ internal static class NativeCommand
             Directory.CreateDirectory(nativeDir);
             options = options with { WorkDirectory = Path.Combine(nativeDir, "work") };
 
+            var earlier = await ReadBinariesAsync(Path.Combine(projectDir, "knowledge", KnowledgeFile), ct).ConfigureAwait(false);
+            var copies = new NativeBinaryCopies(projectDir, earlier);
             var targets = new List<(string Path, string? Abi)>();
             if (binaries.Length > 0)
             {
-                foreach (var b in binaries)
+                foreach (var b in binaries.OrderByDescending(copies.IsOwn))
                 {
                     if (!b.Exists)
                         throw new CliException($"Binary not found: {b.FullName}. Nothing was analyzed.");
                     // Copy into the project so the analysis stays reproducible after the source moves.
-                    var dest = Path.Combine(nativeDir, "binaries", UniqueDestinationName(b, targets.Select(t => Path.GetFileName(t.Path))));
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    File.Copy(b.FullName, dest, overwrite: true);
-                    targets.Add((dest, null));
+                    var (dest, note) = await copies.AddAsync(b, ct).ConfigureAwait(false);
+                    if (note is not null)
+                        Print($"Note: {note}");
+                    if (!targets.Contains((dest, null)))
+                        targets.Add((dest, null));
                 }
             }
             else
@@ -108,41 +126,51 @@ internal static class NativeCommand
                 targets.AddRange(libs.Select(l => (l.Path, (string?)l.Abi)));
             }
 
-            if (options.UseGhidra)
-            {
-                var launcher = GhidraLocator.FindAnalyzeHeadless(options.GhidraPath);
-                Console.WriteLine(launcher is null
-                    ? "Ghidra: not found — running static providers only (set GHIDRA_INSTALL_DIR or pass --ghidra-path for functions and pseudocode)."
-                    : $"Ghidra: {launcher}");
-            }
+            // A missing engine that was asked for by name is an error, but the static analysis and its unknowns are still recorded.
+            var selection = NativeEngineSelection.Select(options);
+            if (selection.Error is not null)
+                await Console.Error.WriteLineAsync($"Error: {selection.Error} Running static providers only.").ConfigureAwait(false);
+            else
+                Console.WriteLine(DescribeSelection(options, selection));
+
+            if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
+                await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
 
             var results = new List<NativeBinaryInfo>();
+            var engineFailed = false;
             foreach (var (path, abi) in targets)
             {
                 var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
-                Console.WriteLine($"Analyzing {rel}{(abi is null ? string.Empty : $" [{abi}]")}...");
+                Print($"Analyzing {rel}{(abi is null ? string.Empty : $" [{abi}]")}...");
                 var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false);
+                engineFailed |= EngineFailed(options.Engine, info);
+                var before = earlier.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
+                if (before is not null && before.Sha256 != info.Sha256)
+                    Print("  the file changed since the last analysis, so its earlier results are replaced");
+                info = copies.Describe(EarlierResults.Keep(before, info));
                 results.Add(info);
-                Console.WriteLine($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
+                Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                 if (info.Functions.Count > 0)
-                    Console.WriteLine($"  Ghidra: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
+                    Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
                 foreach (var lim in info.Limitations)
-                    Console.WriteLine($"  limitation: {lim}");
+                    Print($"  limitation: {lim}");
             }
 
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
             Directory.CreateDirectory(knowledgeDir);
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
+            using var knowledgeLock = await KnowledgeLock.AcquireAsync(knowledgePath, Path.Combine(nativeDir, "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
             var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
             await AtomicFile.WriteAllTextAsync(
                 knowledgePath,
                 JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
                 ct).ConfigureAwait(false);
 
-            var unknownsAdded = await MergeUnknownsAsync(
+            var unknowns = await MergeUnknownsAsync(
                 Path.Combine(knowledgeDir, UnknownsFile),
                 results.SelectMany(r => r.Unknowns),
-                results.Select(r => Path.GetFileName(r.Path)),
+                results.Select(r => r.Path),
+                results.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null).Select(r => r.Path),
                 ct).ConfigureAwait(false);
 
             // Diagram: Java ↔ native bridge, when JNI bindings exist.
@@ -161,9 +189,14 @@ internal static class NativeCommand
             Console.WriteLine($"  JNI exports: {results.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.Sum(r => r.Urls.Count)}");
             Console.WriteLine($"  Functions:   {results.Sum(r => r.Functions.Count)}");
-            Console.WriteLine($"  Unknowns:    {unknownsAdded} new (knowledge/{UnknownsFile})");
+            Console.WriteLine($"  Unknowns:    {unknowns.Added} new{(unknowns.Reopened > 0 ? $", {unknowns.Reopened} reopened" : string.Empty)} (knowledge/{UnknownsFile})");
+            if (unknowns.KeptClosed > 0)
+                Console.WriteLine($"               {unknowns.KeptClosed} raised again but left closed, because they were not closed by a re-analysis");
 
             await projectStore.RefreshStatusAsync(project, ct).ConfigureAwait(false);
+            if (engineFailed && selection.Error is null)
+                await Console.Error.WriteLineAsync($"Error: {EngineLabel(options.Engine == NativeEngine.Ghidra ? "ghidra" : "zword")} did not recover functions from every file; see the limitations above.").ConfigureAwait(false);
+            return selection.Error is null && !engineFailed ? 0 : 1;
         });
 
         return analyzeCmd;
@@ -174,7 +207,7 @@ internal static class NativeCommand
         var searchCmd = new Command("search", "Bounded search across native strings, symbols, JNI bindings and function names in knowledge/native-binaries.json");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var queryOption = new Option<string>("--query") { Description = "Case-insensitive substring to look for", Required = true };
-        var limitOption = new Option<int>("--limit") { Description = "Maximum hits to print", DefaultValueFactory = _ => 50 };
+        var limitOption = InRange(new Option<int>("--limit") { Description = "Maximum hits to print", DefaultValueFactory = _ => 50 }, 1, int.MaxValue);
         searchCmd.Add(projectOption);
         searchCmd.Add(queryOption);
         searchCmd.Add(limitOption);
@@ -189,16 +222,16 @@ internal static class NativeCommand
             if (binaries is null)
                 return;
 
-            var hits = Search(binaries, query).Take(limit).ToList();
-            if (hits.Count == 0)
-            {
-                Console.WriteLine($"No matches for '{query}'.");
-                return;
-            }
-            foreach (var hit in hits)
-                Console.WriteLine($"{hit.Binary}  {hit.Kind,-9} {hit.Value}");
-            Console.WriteLine();
-            Console.WriteLine($"{hits.Count} hit(s) shown (limit {limit}). Strings inside binaries are not stored in knowledge; re-run `iaet native analyze` with Ghidra for function-referenced strings.");
+            var hits = Search(binaries, query).ToList();
+            foreach (var hit in hits.Take(limit))
+                Print($"{hit.Binary}  {hit.Kind,-9} {hit.Value}");
+            if (hits.Count > 0)
+                Console.WriteLine();
+            Console.WriteLine(hits.Count == 0 ? $"No matches for '{query}' in what is stored."
+                : hits.Count > limit ? $"{limit} of {hits.Count} hits shown; raise --limit to see the rest." : $"{hits.Count} hit(s).");
+            foreach (var gap in binaries.SelectMany(SearchGaps))
+                Print($"Incomplete: {gap}");
+            Console.WriteLine("Strings inside binaries are not stored in knowledge; strings referenced by functions need `iaet native analyze` with zword or Ghidra.");
         });
 
         return searchCmd;
@@ -206,60 +239,106 @@ internal static class NativeCommand
 
     private static Command CreateFunctionCmd(IServiceProvider services)
     {
-        var fnCmd = new Command("function", "Print a function dossier (callers, callees, referenced strings, pseudocode) from the Ghidra export");
+        var fnCmd = new Command("function", "Print a function dossier (callers, callees, referenced strings, pseudocode) from knowledge, asking zword for what is not stored");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
-        var nameOption = new Option<string>("--name") { Description = "Function name or 0x entry address", Required = true };
+        var nameOption = new Option<string>("--name") { Description = "Function name, sub_<address> or 0x address", Required = true };
         var binaryOption = new Option<string?>("--binary") { Description = "Restrict to one binary file name (e.g. libnative.so)" };
         fnCmd.Add(projectOption);
         fnCmd.Add(nameOption);
         fnCmd.Add(binaryOption);
+        var zwordPathOption = CreateZwordPathOption();
+        var zwordTimeoutOption = CreateZwordTimeoutOption();
+        fnCmd.Add(zwordPathOption);
+        fnCmd.Add(zwordTimeoutOption);
 
         fnCmd.SetAction(async (parseResult, ct) =>
         {
             var project = parseResult.GetRequiredValue(projectOption);
             var name = parseResult.GetRequiredValue(nameOption);
-            var binaryFilter = parseResult.GetValue(binaryOption);
 
             var binaries = await LoadKnowledgeAsync(services, project, ct).ConfigureAwait(false);
             if (binaries is null)
                 return;
 
-            var matches = binaries
-                .Where(b => binaryFilter is null || Path.GetFileName(b.Path).Equals(binaryFilter, StringComparison.OrdinalIgnoreCase))
-                .SelectMany(b => b.Functions.Where(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || f.EntryAddress.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(f => (Binary: b, Function: f)))
-                .ToList();
-
-            if (matches.Count == 0)
+            var binaryName = parseResult.GetValue(binaryOption);
+            if (binaryName is not null && !binaries.Any(b => Path.GetFileName(b.Path).Equals(binaryName, StringComparison.OrdinalIgnoreCase)))
             {
-                var anyFunctions = binaries.Any(b => b.Functions.Count > 0);
-                Console.WriteLine(anyFunctions
-                    ? $"No function named '{name}'. Try `iaet native search --project {project} --query {name}`."
-                    : "No functions in knowledge. Run `iaet native analyze` with Ghidra available (optionally --decompile).");
+                Print($"There is no binary named '{binaryName}' in this project. It has: {string.Join(", ", binaries.Select(b => Path.GetFileName(b.Path)))}.");
                 return;
             }
 
-            foreach (var (binary, fn) in matches)
+            using var scope = services.CreateScope();
+            var projectDir = scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project);
+            var zword = NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.Zword, ZwordPath = parseResult.GetValue(zwordPathOption) });
+            var lookup = new NativeFunctionLookup(projectDir, zword.Zword, zword.Error, TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)));
+            var dossiers = await lookup.FindAsync(binaries, name, binaryName, ct).ConfigureAwait(false);
+
+            foreach (var dossier in dossiers)
+                Console.WriteLine(dossier);
+            if (dossiers.Count == 0)
             {
-                Console.WriteLine($"## {fn.Name} @ {fn.EntryAddress}  ({Path.GetFileName(binary.Path)}, {fn.Size} bytes{(fn.IsThunk ? ", thunk" : string.Empty)}{(fn.IsExternal ? ", external" : string.Empty)})");
-                Console.WriteLine($"Callers ({fn.Callers.Count}): {(fn.Callers.Count == 0 ? "—" : string.Join(", ", fn.Callers))}");
-                Console.WriteLine($"Callees ({fn.Callees.Count}): {(fn.Callees.Count == 0 ? "—" : string.Join(", ", fn.Callees))}");
-                if (fn.ReferencedStrings.Count > 0)
-                {
-                    Console.WriteLine("Strings:");
-                    foreach (var s in fn.ReferencedStrings)
-                        Console.WriteLine($"  \"{s}\"");
-                }
-                var jni = binary.JniBindings.FirstOrDefault(j => j.Symbol.Equals(fn.Name, StringComparison.Ordinal));
-                if (jni is not null)
-                    Console.WriteLine($"JNI: {jni.JavaClass}.{jni.JavaMethod}{(jni.Signature is null ? string.Empty : $" ({jni.Signature})")}");
-                Console.WriteLine();
-                Console.WriteLine(fn.Pseudocode ?? "(no pseudocode — re-run `iaet native analyze --decompile`)");
-                Console.WriteLine();
-                Console.WriteLine("Evidence: static decompilation by Ghidra; resolved calls only, no runtime confirmation.");
+                foreach (var miss in lookup.Misses)
+                    Print(miss);
+                Console.WriteLine(binaries.Any(b => b.Functions.Count > 0)
+                    ? $"Try `iaet native search --project {project} --query {name}`."
+                    : "No functions in knowledge. Run `iaet native analyze` with zword or Ghidra available (optionally --decompile).");
             }
+            if (parseResult.GetValue(zwordPathOption) is null && ZwordLocator.EnvironmentWarning() is { } warning)
+                Print($"Warning: {warning}");
+            foreach (var note in lookup.Notes)
+                Print($"Note: {note}");
         });
 
         return fnCmd;
+    }
+
+    private static Option<string?> CreateZwordPathOption() =>
+        new("--zword-path") { Description = "zword executable or its folder (default: IAET_ZWORD_PATH / PATH)" };
+
+    private static Option<int> CreateZwordTimeoutOption() =>
+        InRange(new("--zword-timeout") { Description = "Wall-clock budget for one zword command, in minutes", DefaultValueFactory = _ => 10 }, 1, MaxTimeoutMinutes);
+
+    /// <summary>Prints one line that can hold text from an analyzed binary.</summary>
+    private static void Print(string line) => Console.WriteLine(TerminalText.Escape(line));
+
+    /// <summary>True when the user named an engine and it recovered no functions. Call it before earlier results are added.</summary>
+    internal static bool EngineFailed(NativeEngine engine, NativeBinaryInfo info) =>
+        engine is NativeEngine.Zword or NativeEngine.Ghidra && NativeBinaryAnalyzer.FunctionEngine(info) is null;
+
+    private const int MaxTimeoutMinutes = 7 * 24 * 60;
+
+    private static Option<int> InRange(Option<int> option, int min, int max)
+    {
+        option.Validators.Add(result =>
+        {
+            // Text that is not a number is reported by the parser itself.
+            if (result.Tokens.Count > 0 && long.TryParse(result.Tokens[0].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) && (value < min || value > max))
+                result.AddError(max == int.MaxValue ? $"{option.Name} must be {min} or more." : $"{option.Name} must be from {min} to {max}.");
+        });
+        return option;
+    }
+
+    private static void RejectNumericEngine(System.CommandLine.Parsing.OptionResult result)
+    {
+        if (result.Tokens.Any(t => !Enum.GetNames<NativeEngine>().Contains(t.Value, StringComparer.OrdinalIgnoreCase)))
+            result.AddError("--engine must be auto, zword, ghidra or none.");
+    }
+
+    internal static string EngineLabel(string? engine) => engine == "ghidra" ? "Ghidra" : engine ?? "none";
+
+    internal static string DescribeSelection(NativeAnalysisOptions options, NativeEngineSelection selection)
+    {
+        if (options.Engine == NativeEngine.None)
+            return "Engine: none (static providers only)";
+        if (selection.Zword is null)
+        {
+            return selection.GhidraLauncher is null
+                ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode)."
+                : $"Engine: Ghidra ({selection.GhidraLauncher})";
+        }
+        var ghidraOptionsUnused = options.GhidraPath is not null || options.GhidraLanguageId is not null;
+        return $"Engine: zword ({selection.Zword.ExecutablePath})"
+            + (ghidraOptionsUnused ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty);
     }
 
     internal static IEnumerable<(string Binary, string Kind, string Value)> Search(IReadOnlyList<NativeBinaryInfo> binaries, string query)
@@ -271,6 +350,8 @@ internal static class NativeCommand
                 yield return (name, "export", s.Name);
             foreach (var s in b.Imports.Where(s => s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "import", s.Name);
+            foreach (var l in b.NeededLibraries.Concat(b.Libraries.Select(l => l.Library)).Distinct(StringComparer.OrdinalIgnoreCase).Where(l => l.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                yield return (name, "library", l);
             foreach (var j in b.JniBindings.Where(j => j.JavaClass.Contains(query, StringComparison.OrdinalIgnoreCase) || j.JavaMethod.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "jni", $"{j.JavaClass}.{j.JavaMethod} -> {j.Symbol}");
             foreach (var u in b.Urls.Where(u => u.Url.Contains(query, StringComparison.OrdinalIgnoreCase)))
@@ -285,6 +366,18 @@ internal static class NativeCommand
                     yield return (name, "string", $"\"{s}\" in {f.Name}");
             }
         }
+    }
+
+    /// <summary>What a search of the stored data cannot find in this binary.</summary>
+    internal static IEnumerable<string> SearchGaps(NativeBinaryInfo binary)
+    {
+        var name = Path.GetFileName(binary.Path);
+        if (binary.Functions.Count == 0)
+            yield return $"{name}: no functions are stored, so function names and the strings they use were not searched.";
+        else if (binary.FunctionTotal > binary.Functions.Count)
+            yield return $"{name}: only {binary.Functions.Count} of {binary.FunctionTotal} functions are stored (raise --max-functions in `iaet native analyze`).";
+        foreach (var limitation in binary.Limitations.Where(l => l.Contains("tables were not read", StringComparison.Ordinal) || l.Contains(" incomplete: ", StringComparison.Ordinal) || l.StartsWith("ELF parse failed", StringComparison.Ordinal)))
+            yield return $"{name}: {limitation}";
     }
 
     private static async Task<IReadOnlyList<NativeBinaryInfo>?> LoadKnowledgeAsync(IServiceProvider services, string project, CancellationToken ct)
@@ -353,14 +446,22 @@ internal static class NativeCommand
         return candidate;
     }
 
-    private static readonly string[] AnalyzerSources = ["ghidra", "elf-reader", "format-detector", "strings"];
+    private static readonly string[] AnalyzerSources = ["elf-reader", "format-detector", "strings"];
+
+    // "ghidra" also covers the ghidra-missing entries written before zword was supported.
+    private static readonly string[] EngineSources = ["decompiler", "zword", "ghidra"];
+
+    private static readonly string[] AnalyzerIdPrefixes = ["decompiler-missing-", "zword-missing-", "zword-failed-", "ghidra-missing-", "ghidra-failed-", "elf-parse-", "jni-registration-"];
+
+    internal sealed record UnknownsMerge(int Added, int Reopened, int KeptClosed);
 
     /// <summary>
     /// Appends new unknowns to knowledge/unknowns.json without disturbing entries resolved by hand. Analyzer-raised
-    /// unknowns for a binary that was just re-analyzed and did not raise them again (e.g. Ghidra is now installed)
-    /// are marked resolved automatically.
+    /// unknowns for a binary that was just re-analyzed and did not raise them again are marked resolved automatically.
+    /// Those about a missing or failed decompiler are resolved only when some engine recovered functions this time.
+    /// An entry that was resolved automatically reopens when it is raised again. Paths are relative to the project.
     /// </summary>
-    internal static async Task<int> MergeUnknownsAsync(string path, IEnumerable<ResidualUnknown> fresh, IEnumerable<string> reanalyzedFileNames, CancellationToken ct)
+    internal static async Task<UnknownsMerge> MergeUnknownsAsync(string path, IEnumerable<ResidualUnknown> fresh, IEnumerable<string> reanalyzedPaths, IEnumerable<string> decompiledPaths, CancellationToken ct)
     {
         var existing = new List<ResidualUnknown>();
         if (File.Exists(path))
@@ -383,24 +484,36 @@ internal static class NativeCommand
 
         var freshList = fresh.ToList();
         var freshIds = freshList.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
-        var reanalyzed = reanalyzedFileNames.ToList();
+        var reanalyzed = reanalyzedPaths.ToList();
+        var decompiled = decompiledPaths.ToList();
         for (var i = 0; i < existing.Count; i++)
         {
             var u = existing[i];
-            if (u.Status != UnknownStatus.Open || freshIds.Contains(u.Id) || !AnalyzerSources.Contains(u.Source, StringComparer.Ordinal))
+            if (u.Status != UnknownStatus.Open || freshIds.Contains(u.Id))
                 continue;
-            if (reanalyzed.Any(f => u.Id.EndsWith("-" + f, StringComparison.Ordinal)))
-                existing[i] = u with { Status = UnknownStatus.Resolved };
+            var settledBy = EngineSources.Contains(u.Source, StringComparer.Ordinal) ? decompiled
+                : AnalyzerSources.Contains(u.Source, StringComparer.Ordinal) ? reanalyzed : [];
+            if (settledBy.Any(path => IsAbout(u, path)))
+                existing[i] = u with { Status = UnknownStatus.Resolved, ResolvedBy = ResidualUnknown.ResolvedByAnalyzer };
         }
 
-        var known = existing.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
-        var added = 0;
+        int added = 0, reopened = 0, keptClosed = 0;
         foreach (var u in freshList)
         {
-            if (known.Add(u.Id))
+            var index = existing.FindIndex(e => e.Id == u.Id);
+            if (index < 0)
             {
                 existing.Add(u);
                 added++;
+            }
+            else if (existing[index] is { Status: UnknownStatus.Resolved, ResolvedBy: ResidualUnknown.ResolvedByAnalyzer })
+            {
+                existing[index] = u with { RaisedAt = existing[index].RaisedAt };
+                reopened++;
+            }
+            else if (existing[index].Status != UnknownStatus.Open)
+            {
+                keptClosed++;
             }
         }
 
@@ -411,8 +524,13 @@ internal static class NativeCommand
             open = existing.Count(u => u.Status == UnknownStatus.Open),
             unknowns = existing,
         }, JsonOptions), ct).ConfigureAwait(false);
-        return added;
+        return new UnknownsMerge(added, reopened, keptClosed);
     }
+
+    /// <summary>Compares the recorded path; an entry without one must have exactly the id an analyzer gives this file.</summary>
+    private static bool IsAbout(ResidualUnknown unknown, string projectRelativePath) => unknown.Context is { } context
+        ? context.Equals(projectRelativePath, StringComparison.OrdinalIgnoreCase)
+        : AnalyzerIdPrefixes.Any(prefix => unknown.Id == prefix + Path.GetFileName(projectRelativePath));
 
     internal static string BuildJniDiagram(string project, IReadOnlyList<(string Library, JniBinding Binding)> bindings)
     {

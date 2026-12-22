@@ -19,12 +19,18 @@ public sealed record NativeSymbol
 
     /// <summary>Address (ELF st_value) when defined; null for imports.</summary>
     public ulong? Address { get; init; }
+
+    /// <summary>Library an import comes from, when the format records it per symbol (PE, Mach-O).</summary>
+    public string? Library { get; init; }
+
+    /// <summary>Target of a PE export that forwards to another library (<c>NTDLL.RtlAllocateHeap</c>).</summary>
+    public string? ForwardsTo { get; init; }
 }
 
 /// <summary>
 /// A JNI export decoded from its mangled symbol name: <c>Java_com_example_Foo_bar</c> →
 /// class <c>com.example.Foo</c>, method <c>bar</c>. This is the bridge between decompiled Java
-/// (jadx) and native code (Ghidra).
+/// (jadx) and native code (zword or Ghidra).
 /// </summary>
 public sealed record JniBinding
 {
@@ -45,7 +51,7 @@ public sealed record LibraryFingerprint
     public IReadOnlyList<string> MatchedIndicators { get; init; } = [];
 }
 
-/// <summary>A function recovered by a decompiler engine (Ghidra headless export).</summary>
+/// <summary>A function recovered by a decompiler engine (zword or Ghidra).</summary>
 public sealed record NativeFunction
 {
     public required string Name { get; init; }
@@ -61,6 +67,9 @@ public sealed record NativeFunction
 
     /// <summary>Decompiled pseudocode when decompilation was requested and succeeded.</summary>
     public string? Pseudocode { get; init; }
+
+    /// <summary>How far the engine got ("complete", "partial", "failed", ...); null when the engine does not say.</summary>
+    public string? Status { get; init; }
 }
 
 /// <summary>
@@ -70,6 +79,12 @@ public sealed record NativeBinaryInfo
 {
     public required string Path { get; init; }
     public required string Sha256 { get; init; }
+
+    /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
+    public string? SourcePath { get; init; }
+
+    /// <summary>Files from other paths use this copy too, so it stays when the file at <see cref="SourcePath"/> changes.</summary>
+    public bool IsSharedCopy { get; init; }
     public long SizeBytes { get; init; }
     public required BinaryFormat Format { get; init; }
     public string Architecture { get; init; } = "unknown";
@@ -91,7 +106,10 @@ public sealed record NativeBinaryInfo
     /// <summary>Functions from the decompiler provider; empty when only static header analysis ran.</summary>
     public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
 
-    /// <summary>Which providers contributed ("elf-reader", "strings", "ghidra").</summary>
+    /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
+    public int? FunctionTotal { get; init; }
+
+    /// <summary>Which providers contributed ("elf-reader", "strings", "zword", "ghidra").</summary>
     public IReadOnlyList<string> Providers { get; init; } = [];
 
     public IReadOnlyList<Evidence> Evidence { get; init; } = [];

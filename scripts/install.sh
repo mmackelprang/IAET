@@ -9,8 +9,11 @@ echo "Building IAET CLI..."
 dotnet pack "$ROOT/src/Iaet.Cli/Iaet.Cli.csproj" -c Release -o "$ROOT/artifacts/" -v quiet
 
 echo "Installing iaet tool..."
-dotnet tool update -g Iaet.Cli --add-source "$ROOT/artifacts/" --version 0.1.0 2>/dev/null \
-  || dotnet tool install -g Iaet.Cli --add-source "$ROOT/artifacts/" --version 0.1.0
+# The version never changes, so an update would keep the old build. Remove the tool, then install the new package.
+if dotnet tool list -g | grep -qi '^iaet\.cli[[:space:]]'; then
+  dotnet tool uninstall -g Iaet.Cli
+fi
+dotnet tool install -g Iaet.Cli --source "$ROOT/artifacts/" --version 0.1.0
 
 echo ""
 echo "Done! Run 'iaet --help' to verify."

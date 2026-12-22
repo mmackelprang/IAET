@@ -28,7 +28,7 @@ public sealed class NativeBinaryAnalyzerTests : IDisposable
         await File.WriteAllBytesAsync(path, img);
 
         var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "apk/lib/arm64-v8a/libbridge.so", "arm64-v8a",
-            new NativeAnalysisOptions { UseGhidra = false });
+            new NativeAnalysisOptions { Engine = NativeEngine.None });
 
         info.Format.Should().Be(BinaryFormat.Elf);
         info.Architecture.Should().Be("aarch64");
@@ -55,7 +55,7 @@ public sealed class NativeBinaryAnalyzerTests : IDisposable
         await File.WriteAllBytesAsync(path, img);
 
         var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "native/libx.so", "armeabi-v7a",
-            new NativeAnalysisOptions { UseGhidra = true, GhidraPath = Path.Combine(_dir, "no-ghidra-here") });
+            new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Path.Combine(_dir, "no-ghidra-here") });
 
         info.Limitations.Should().Contain(l => l.Contains("Ghidra not available", StringComparison.Ordinal));
         info.Unknowns.Should().Contain(u => u.Id == "ghidra-missing-libx.so" && u.Status == UnknownStatus.Open);
@@ -69,7 +69,7 @@ public sealed class NativeBinaryAnalyzerTests : IDisposable
         var path = Path.Combine(_dir, "blob.bin");
         await File.WriteAllBytesAsync(path, Encoding.ASCII.GetBytes("just some text with https://example.com/path inside"));
 
-        var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "native/blob.bin", null, new NativeAnalysisOptions { UseGhidra = false });
+        var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "native/blob.bin", null, new NativeAnalysisOptions { Engine = NativeEngine.None });
 
         info.Format.Should().Be(BinaryFormat.Unknown);
         info.Urls.Should().ContainSingle().Which.Confidence.Should().Be(ConfidenceLevel.Low);
@@ -95,7 +95,7 @@ public sealed class NativeBinaryAnalyzerTests : IDisposable
         var path = Path.Combine(_dir, "libbroken.so");
         await File.WriteAllBytesAsync(path, img);
 
-        var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "native/libbroken.so", null, new NativeAnalysisOptions { UseGhidra = false });
+        var info = await NativeBinaryAnalyzer.AnalyzeAsync(path, "native/libbroken.so", null, new NativeAnalysisOptions { Engine = NativeEngine.None });
 
         info.Format.Should().Be(BinaryFormat.Elf);
         info.Limitations.Should().Contain(l => l.StartsWith("ELF parse failed", StringComparison.Ordinal));

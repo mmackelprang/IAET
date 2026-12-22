@@ -24,6 +24,14 @@ public sealed record ResidualUnknown
 
     public UnknownStatus Status { get; init; } = UnknownStatus.Open;
 
+    /// <summary>
+    /// <see cref="ResolvedByAnalyzer"/> when a re-analysis closed the entry, so it reopens if the question comes back.
+    /// Null means a person or agent closed it by editing the file, and it stays closed.
+    /// </summary>
+    public string? ResolvedBy { get; init; }
+
+    public const string ResolvedByAnalyzer = "analyzer";
+
     public DateTimeOffset RaisedAt { get; init; } = DateTimeOffset.UtcNow;
 }
 

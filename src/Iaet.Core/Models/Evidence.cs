@@ -8,7 +8,7 @@ public sealed record Evidence
 {
     public required EvidenceKind Kind { get; init; }
 
-    /// <summary>Tool or analyzer that produced the finding (e.g. "elf-reader", "ghidra", "jadx", "network-capture").</summary>
+    /// <summary>Tool or analyzer that produced the finding (e.g. "elf-reader", "zword", "ghidra", "jadx", "network-capture").</summary>
     public required string Provider { get; init; }
 
     /// <summary>Artifact the finding came from (file path relative to the project, URL, or session id).</summary>

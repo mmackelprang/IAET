@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Iaet.Cli.Commands;
 using Iaet.Core.Models;
+using Iaet.Native;
 using Microsoft.Extensions.DependencyInjection;
 using System.CommandLine;
 
@@ -18,7 +19,8 @@ public class NativeAndDoctorCommandTests
         cmd.Name.Should().Be("native");
         cmd.Subcommands.Select(c => c.Name).Should().BeEquivalentTo("analyze", "search", "function");
         cmd.Subcommands.Single(c => c.Name == "analyze").Options.Select(o => o.Name)
-            .Should().Contain(["--project", "--binary", "--ghidra-path", "--no-ghidra", "--decompile", "--max-functions", "--no-cache", "--language", "--ghidra-timeout"]);
+            .Should().Contain(["--project", "--binary", "--ghidra-path", "--no-ghidra", "--decompile", "--max-functions", "--no-cache", "--language", "--ghidra-timeout", "--engine", "--zword-path", "--zword-timeout"]);
+        cmd.Subcommands.Single(c => c.Name == "function").Options.Select(o => o.Name).Should().Contain(["--zword-path", "--zword-timeout"]);
     }
 
     [Fact]
@@ -77,15 +79,15 @@ public class NativeAndDoctorCommandTests
             [
                 new ResidualUnknown { Id = "a", Question = "A?", Source = "test" },
                 new ResidualUnknown { Id = "b", Question = "B?", Source = "test" },
-            ], [], CancellationToken.None);
+            ], [], [], CancellationToken.None);
             var second = await NativeCommand.MergeUnknownsAsync(path,
             [
                 new ResidualUnknown { Id = "b", Question = "B again?", Source = "test" },
                 new ResidualUnknown { Id = "c", Question = "C?", Source = "test" },
-            ], [], CancellationToken.None);
+            ], [], [], CancellationToken.None);
 
-            first.Should().Be(2);
-            second.Should().Be(1);
+            first.Added.Should().Be(2);
+            second.Added.Should().Be(1);
             var json = await File.ReadAllTextAsync(path);
             json.Should().Contain("\"open\": 3");
             json.Should().Contain("\"question\": \"B?\"").And.NotContain("B again?");
@@ -108,10 +110,14 @@ public class NativeAndDoctorCommandTests
                 new ResidualUnknown { Id = "ghidra-missing-libcore.so", Question = "?", Source = "ghidra" },
                 new ResidualUnknown { Id = "ghidra-missing-libother.so", Question = "?", Source = "ghidra" },
                 new ResidualUnknown { Id = "human-question-libcore.so", Question = "?", Source = "lead-investigator" },
-            ], ["libcore.so", "libother.so"], CancellationToken.None);
+            ], ["libcore.so", "libother.so"], [], CancellationToken.None);
 
-            // Second run: libcore.so analyzed with Ghidra present (no unknown re-raised); libother.so not re-analyzed.
-            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], CancellationToken.None);
+            // Second run without any engine (--engine none): the question is still open.
+            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], [], CancellationToken.None);
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 3");
+
+            // Third run: zword recovered functions in libcore.so; libother.so not re-analyzed.
+            await NativeCommand.MergeUnknownsAsync(path, [], ["libcore.so"], ["libcore.so"], CancellationToken.None);
 
             var json = await File.ReadAllTextAsync(path);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
@@ -127,6 +133,114 @@ public class NativeAndDoctorCommandTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task MergeUnknowns_reopens_what_it_resolved_itself_but_not_what_a_person_closed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "unknowns.json");
+        const string radio = "native/binaries/radio.dll";
+        ResidualUnknown Missing(string file, string action) => new()
+        {
+            Id = "zword-missing-" + file, Question = "?", Source = "zword", Context = "native/binaries/" + file, SuggestedAction = action,
+        };
+        try
+        {
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(path, """
+                {"unknowns":[
+                  {"id":"zword-missing-old.dll","question":"?","source":"zword","context":"native/binaries/old.dll","status":"resolved"},
+                  {"id":"zword-missing-skip.dll","question":"?","source":"zword","context":"native/binaries/skip.dll","status":"wontFix"}]}
+                """);
+            await NativeCommand.MergeUnknownsAsync(path, [Missing("radio.dll", "first")], [radio], [], CancellationToken.None);
+            await NativeCommand.MergeUnknownsAsync(path, [], [radio], [radio], CancellationToken.None);
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 0").And.Contain("\"resolvedBy\": \"analyzer\"");
+
+            var again = await NativeCommand.MergeUnknownsAsync(path,
+                [Missing("radio.dll", "second"), Missing("old.dll", "x"), Missing("skip.dll", "x")], [radio], [], CancellationToken.None);
+
+            again.Should().Be(new NativeCommand.UnknownsMerge(Added: 0, Reopened: 1, KeptClosed: 2));
+            var json = await File.ReadAllTextAsync(path);
+            json.Should().Contain("\"open\": 1").And.Contain("\"suggestedAction\": \"second\"").And.NotContain("\"analyzer\"");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("native/binaries/x-rtlsdr.dll")]
+    [InlineData("apk/lib/rtlsdr.dll")]
+    [InlineData(null)]
+    public async Task MergeUnknowns_does_not_resolve_another_file_with_a_similar_name(string? context)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "iaet-unknowns-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "unknowns.json");
+        const string analyzed = "native/binaries/rtlsdr.dll";
+        try
+        {
+            await NativeCommand.MergeUnknownsAsync(path,
+                [new ResidualUnknown { Id = "zword-missing-x-rtlsdr.dll", Question = "?", Source = "zword", Context = context }], [], [], CancellationToken.None);
+            await NativeCommand.MergeUnknownsAsync(path, [], [analyzed], [analyzed], CancellationToken.None);
+
+            (await File.ReadAllTextAsync(path)).Should().Contain("\"open\": 1");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("analyze --project p --zword-timeout 99999999", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("analyze --project p --zword-timeout 0", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("analyze --project p --ghidra-timeout -5", "--ghidra-timeout must be from 1 to 10080")]
+    [InlineData("function --project p --name f --zword-timeout 0", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("search --project p --query q --limit 0", "--limit must be 1 or more")]
+    [InlineData("analyze --project p --engine 0", "--engine must be auto, zword, ghidra or none")]
+    [InlineData("analyze --project p --engine ZWORD --zword-timeout 60", null)]
+    [InlineData("analyze --project p", null)]
+    public void Option_values_are_checked(string arguments, string? expected)
+    {
+        using var services = Services();
+
+        var errors = NativeCommand.Create(services).Parse(arguments).Errors.Select(e => e.Message).ToList();
+
+        if (expected is null)
+            errors.Should().BeEmpty();
+        else
+            errors.Should().ContainSingle().Which.Should().Contain(expected);
+    }
+
+    [Fact]
+    public void Search_finds_libraries_and_names_what_was_not_searched()
+    {
+        var truncated = new NativeBinaryInfo
+        {
+            Path = "a.dll", Sha256 = "x", Format = BinaryFormat.Pe, NeededLibraries = ["libusb-1.0.dll"], FunctionTotal = 6352,
+            Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }], Limitations = ["Import table incomplete: page 2"],
+        };
+        var noEngine = truncated with { Path = "b.dll", Functions = [], FunctionTotal = null, Limitations = ["Pe import and export tables were not read (this needs zword), so empty lists do not mean there are none."] };
+        var full = truncated with { FunctionTotal = 1, Limitations = [] };
+
+        NativeCommand.Search([truncated], "LIBUSB").Should().Equal(("a.dll", "library", "libusb-1.0.dll"));
+        NativeCommand.SearchGaps(truncated).Should().HaveCount(2).And.Contain(g => g.Contains("only 1 of 6352")).And.Contain(g => g.Contains("page 2"));
+        NativeCommand.SearchGaps(noEngine).Should().HaveCount(2).And.Contain(g => g.Contains("no functions are stored")).And.Contain(g => g.Contains("not read"));
+        NativeCommand.SearchGaps(full).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Only_an_engine_asked_for_by_name_can_fail_the_command()
+    {
+        var info = new NativeBinaryInfo { Path = "a.dll", Sha256 = "x", Format = BinaryFormat.Pe, Providers = ["zword"] };
+
+        NativeCommand.EngineFailed(NativeEngine.Zword, info).Should().BeTrue();
+        NativeCommand.EngineFailed(NativeEngine.Ghidra, info).Should().BeTrue();
+        NativeCommand.EngineFailed(NativeEngine.Auto, info).Should().BeFalse();
+        NativeCommand.EngineFailed(NativeEngine.None, info).Should().BeFalse();
+        NativeCommand.EngineFailed(NativeEngine.Zword, info with { Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }] }).Should().BeFalse();
     }
 
     [Fact]

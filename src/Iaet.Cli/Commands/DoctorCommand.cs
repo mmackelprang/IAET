@@ -20,7 +20,7 @@ internal static class DoctorCommand
 
     internal static Command Create(IServiceProvider services)
     {
-        var cmd = new Command("doctor", "Check external tools (jadx, apktool, Ghidra, Java, Node, Playwright) and report which IAET capabilities are available");
+        var cmd = new Command("doctor", "Check external tools (jadx, apktool, zword, Ghidra, Java, Node, Playwright) and report which IAET capabilities are available");
         var jsonOption = new Option<bool>("--json") { Description = "Emit machine-readable JSON instead of a table" };
         cmd.Add(jsonOption);
 
@@ -52,6 +52,8 @@ internal static class DoctorCommand
                     Console.WriteLine($"            path:    {r.ResolvedPath}");
                 if (!r.Available && !string.IsNullOrEmpty(r.Message))
                     Console.WriteLine($"            fix:     {r.Message}");
+                else if (!string.IsNullOrEmpty(r.Message))
+                    Console.WriteLine($"            note:    {r.Message}");
             }
             Console.WriteLine();
             var missing = results.Where(r => !r.Available).Select(r => r.Name).ToList();
