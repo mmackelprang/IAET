@@ -118,6 +118,32 @@ public static partial class ZwordSweepParser
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>
+    /// Names called in the pseudocode. Only indented lines are read, because signatures and declarations start in the
+    /// first column. Names with two leading underscores can be zword's own notation for an instruction.
+    /// </summary>
+    public static IReadOnlyList<string> ExtractCalls(string pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(pseudocode);
+        var code = CommentOrLiteral().Replace(pseudocode, " ");
+        return code.Split('\n')
+            .Where(line => line.StartsWith(' ') || line.StartsWith('\t'))
+            .SelectMany(line => CalledName().Matches(line))
+            .Select(m => m.Groups["name"].Value)
+            .Where(n => !Keywords.Contains(n))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>True when the pseudocode calls or jumps through a pointer, so that the target has no name.</summary>
+    public static bool HasIndirectCalls(string pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(pseudocode);
+        return pseudocode.Contains("(*)(", StringComparison.Ordinal) || pseudocode.Contains("__jump_indirect(", StringComparison.Ordinal);
+    }
+
+    private static readonly HashSet<string> Keywords = new(["if", "while", "for", "switch", "return", "sizeof"], StringComparer.Ordinal);
+
     private static string Cap(string pseudocode) => pseudocode.Length <= MaxPseudocodeChars
         ? pseudocode
         : pseudocode[..MaxPseudocodeChars] + "\n/* ... truncated by IAET (maxPseudocodeChars) ... */";
@@ -129,6 +155,14 @@ public static partial class ZwordSweepParser
         text = ok ? Encoding.UTF8.GetString(buffer, 0, written) : string.Empty;
         return ok;
     }
+
+    [GeneratedRegex("""
+        "(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|//[^\n]*|/\*[\s\S]*?\*/
+        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
+    private static partial Regex CommentOrLiteral();
+
+    [GeneratedRegex(@"(?<![\w$?@:.>~])(?<name>[A-Za-z_$?][\w$?@]*(::~?[\w$?@]+)*)\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
+    private static partial Regex CalledName();
 
     [GeneratedRegex("""
         "(?<text>(?:[^"\\\n]|\\.)*)" /\* 0x[0-9a-f]+(?<cut>, truncated)?

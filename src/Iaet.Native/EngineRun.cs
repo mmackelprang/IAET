@@ -68,7 +68,7 @@ internal sealed class EngineRun(
         else if (zwordError is not null)
         {
             AddUnknown("zword-failed", $"zword could not analyze {_fileName}: {zwordError}", "zword",
-                "Re-run to resume the analysis or raise `--zword-timeout <minutes>`." + (options.UseGhidra ? " Ghidra can be tried with `--engine ghidra`." : string.Empty));
+                FailureAction(zwordError, "--zword-timeout", "Check that the file is complete and not packed." + (options.UseGhidra ? " Ghidra can be tried with `--engine ghidra`." : string.Empty)));
         }
         else
         {
@@ -107,42 +107,26 @@ internal sealed class EngineRun(
         if (ZwordClient.UntestedVersionNote(version) is { } note)
             limitations.Add(note);
 
-        if (options.UseCache)
-            return await AnalyzeInStoreAsync(new ZwordClient(runner, NativeBinaryAnalyzer.ZwordStorePath(_workDir, version), options.ZwordTimeout), version, ct).ConfigureAwait(false);
-
+        using var run = new RunDirectory(_workDir);
         // Zword returns stored results from an existing store, so only an empty one really analyzes again.
-        var temporaryStore = Path.Combine(_workDir, "zword-store", $"tmp-{Guid.NewGuid():N}"[..12]);
-        try
-        {
-            return await AnalyzeInStoreAsync(new ZwordClient(runner, temporaryStore, options.ZwordTimeout), version, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            DeleteStore(temporaryStore);
-        }
+        var store = options.UseCache ? NativeBinaryAnalyzer.ZwordStorePath(_workDir, version) : Path.Combine(run.FullPath, "store");
+        return await AnalyzeInStoreAsync(new ZwordClient(runner, store, options.ZwordTimeout), version, run, ct).ConfigureAwait(false);
     }
 
     internal static string MissingDecompilerAction(bool useGhidra) =>
         $"Put zword on PATH (or set {ZwordLocator.EnvironmentVariable}){(useGhidra ? ", or install Ghidra and set GHIDRA_INSTALL_DIR" : string.Empty)}, then re-run `{AnalyzeCommand}`.";
 
-    private void DeleteStore(string path)
+    /// <summary>What can be done about a failed engine. More time only helps when time was the reason.</summary>
+    private string FailureAction(string? error, string timeoutOption, string otherwise)
     {
-        try
-        {
-            if (!Directory.Exists(path))
-                return;
-            // Zword marks its copy of the binary read-only, which blocks deletion on Windows.
-            foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories).Where(f => f.IsReadOnly))
-                file.IsReadOnly = false;
-            Directory.Delete(path, recursive: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            limitations.Add($"The temporary zword store {path} could not be deleted: {ex.Message}");
-        }
+        if (format == BinaryFormat.Unknown)
+            return "This is not a PE, ELF or Mach-O file. Check that it is the right file, or unpack or decrypt it first." + (options.UseGhidra ? " For raw firmware, name the processor with `--engine ghidra --language <ghidra language id>`." : string.Empty);
+        return error?.Contains(ZwordRunner.TimedOut, StringComparison.Ordinal) == true
+            ? $"Raise `{timeoutOption} <minutes>`; a file of 40 MB can need 40 minutes or more. Repeating the run with the same limit is not enough, because zword keeps its analysis but writes the result file from the start. `iaet native function` can still be asked for single functions."
+            : otherwise;
     }
 
-    private async Task<string?> AnalyzeInStoreAsync(ZwordClient client, string version, CancellationToken ct)
+    private async Task<string?> AnalyzeInStoreAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
     {
         var (id, importError) = await client.ImportAsync(binaryPath, ct).ConfigureAwait(false);
         if (importError is not null)
@@ -150,7 +134,7 @@ internal sealed class EngineRun(
         if (id != sha)
             return $"zword imported different bytes than IAET read (id {id})";
 
-        var (summary, sweep, sweepError) = await SweepAsync(client, version, ct).ConfigureAwait(false);
+        var (summary, sweep, sweepError) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
         var imageId = summary?.ImageId ?? sha;
         if (sweep?.TotalFunctions == 0)
         {
@@ -180,7 +164,7 @@ internal sealed class EngineRun(
     /// Sweeps the binary, or reuses the exported file of an earlier sweep. The file does not depend on IAET's options,
     /// and exporting again from zword's store is much slower than the first sweep, so it is kept.
     /// </summary>
-    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error)> SweepAsync(ZwordClient client, string version, CancellationToken ct)
+    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error)> SweepAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
     {
         var cache = new NativeAnalysisCache(Path.Combine(_workDir, "cache"));
         var key = NativeAnalysisCache.ComputeKey(sha, "zword-sweep", version, string.Empty);
@@ -202,22 +186,14 @@ internal sealed class EngineRun(
             }
         }
 
-        Directory.CreateDirectory(cache.CacheDirectory);
-        var fresh = Path.Combine(cache.CacheDirectory, $"{key}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            var (summary, json, error) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
-            if (summary is null)
-                return (null, null, error);
-            var sweep = ReadSweep(fresh);
-            if (options.UseCache)
-                await StoreSweepAsync(cache, key, fresh, tsvPath, summary, json, ct).ConfigureAwait(false);
-            return (summary, sweep, null);
-        }
-        finally
-        {
-            File.Delete(fresh);
-        }
+        var fresh = Path.Combine(run.FullPath, "sweep.tsv");
+        var (summary, json, error) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
+        if (summary is null)
+            return (null, null, error);
+        var sweep = ReadSweep(fresh);
+        if (options.UseCache)
+            await StoreSweepAsync(cache, key, fresh, tsvPath, summary, json, ct).ConfigureAwait(false);
+        return (summary, sweep, null);
     }
 
     private ZwordSweep ReadSweep(string path) => ZwordSweepParser.ParseFile(path, options.MaxFunctions, options.Decompile);
@@ -226,6 +202,7 @@ internal sealed class EngineRun(
     {
         try
         {
+            Directory.CreateDirectory(cache.CacheDirectory);
             File.Move(fresh, tsvPath, overwrite: true);
             // Without its summary the file is not reused, so an unfinished sweep is resumed next time.
             if (summary.Pending == 0)
@@ -325,7 +302,9 @@ internal sealed class EngineRun(
         {
             limitations.Add($"Ghidra run failed: {ghidra.Error}");
             AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
-                "Check the log excerpt in native/work, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
+                format == BinaryFormat.Unknown
+                    ? FailureAction(null, string.Empty, string.Empty)
+                    : "Check the log excerpt in native/work, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
         }
     }
 

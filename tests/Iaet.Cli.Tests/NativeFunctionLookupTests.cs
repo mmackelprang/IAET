@@ -116,6 +116,27 @@ public sealed class NativeFunctionLookupTests : IDisposable
         text.Split('\n').Count(l => l.StartsWith("Evidence:", StringComparison.Ordinal)).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("int tune() {\\n    v1 = _calloc(1);\\n    send(v1);\\n    __rotate_left16(v1);\\n}", "", "Callees (2): _calloc (from the pseudocode), send (from the pseudocode)")]
+    [InlineData("int tune() {\\n    send(v1);\\n    __errno(tune(2));\\n}", "{\"name\":\"send\",\"library\":\"USB.dll\"}", "Callees (2): USB.dll!send, __errno (from the pseudocode)")]
+    [InlineData("int tune() {\\n    ((int (*)())v1)(2);\\n}", "", "Callees (0): none found; the pseudocode has indirect calls")]
+    [InlineData("int tune() {\\n    return 1;\\n}", "", "Callees (0): none found\n")]
+    public async Task Calls_in_the_pseudocode_are_never_reported_as_none(string pseudocode, string callees, string expected)
+    {
+        var binary = Binary("zword", Stored) with { Imports = [new NativeSymbol { Name = "__errno" }] };
+
+        var text = (await Lookup(new StubZword { Pseudocode = pseudocode, Callees = callees }).FindAsync([binary], "tune", null, default)).Should().ContainSingle().Subject;
+
+        text.ReplaceLineEndings("\n").Should().Contain(expected);
+        text.Contains("list of callees lacks", StringComparison.Ordinal).Should().Be(text.Contains("(from the pseudocode)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Zword_is_asked_when_only_its_sweep_failed()
+    {
+        (await Lookup(new StubZword()).FindAsync([Binary("zword")], "tune", null, default)).Should().ContainSingle().Which.Should().Contain("by zword (asked now)");
+    }
+
     [Fact]
     public async Task Complete_ghidra_entry_is_shown_without_asking_zword()
     {
@@ -147,6 +168,8 @@ public sealed class NativeFunctionLookupTests : IDisposable
         public string ExecutablePath => "stub";
         public List<IReadOnlyList<string>> Calls { get; } = [];
         public bool NotFound { get; init; }
+        public string Pseudocode { get; init; } = "fresh code";
+        public string Callees { get; init; } = """{"name":"send","library":"USB.dll","import":true}""";
 
         public Task<ZwordRunResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct = default)
         {
@@ -158,8 +181,8 @@ public sealed class NativeFunctionLookupTests : IDisposable
                 "import" => $$"""{"binary_id":"{{HashFile(arguments[^1])}}"}""",
                 "callers" when NotFound => """{"status":"not_found"}""",
                 "callers" => $$"""{"callers":[{"name":"main","address":"0x2000"}],{{subject}}}""",
-                "callees" => $$"""{"callees":[{"name":"send","library":"USB.dll","import":true}],{{subject}}}""",
-                _ => """{"status":"partial","complete_text":true,"pseudocode":"fresh code"}""",
+                "callees" => $$"""{"callees":[{{Callees}}],{{subject}}}""",
+                _ => $$"""{"status":"partial","complete_text":true,"pseudocode":"{{Pseudocode}}"}""",
             };
             return Task.FromResult(new ZwordRunResult(0, reply, string.Empty));
         }

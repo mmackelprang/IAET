@@ -59,7 +59,7 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
     private const int TablePageSize = 256;
     private const int FunctionPageSize = 128;
     private const int CallPageSize = 256;
-    private const int MaxFragments = 32;
+    private const int MaxFragments = 64;
     private const int MaxPreparingRetries = 5;
 
     // pe-imports is always "partial" when the file also has a delay-load table, which is read separately here.
@@ -130,7 +130,7 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
         var (rows, error) = await ReadPagesAsync(["functions", imageId], "functions", FunctionPageSize, maxFunctions, requireComplete: false, ct).ConfigureAwait(false);
         foreach (var row in rows)
         {
-            if (Address(row, "address") is { } address && Str(row, "name") is { Length: > 0 } name)
+            if (Address(row, "address") is { } address && SymbolName(row) is { Length: > 0 } name)
                 names[address] = name;
         }
         return (names, error);
@@ -197,10 +197,14 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
         var extents = new List<(ulong Start, ulong End)>();
         var pending = new Queue<string>([start]);
         var visited = new HashSet<string>(StringComparer.Ordinal) { start };
+        var following = new HashSet<string>(StringComparer.Ordinal);
         var calleesRead = false;
         while (pending.TryDequeue(out var part))
         {
             var (rows, partSubject, gaps, error) = await ReadCallsAsync("callees", binaryId, part, ct).ConfigureAwait(false);
+            // The code after a part is only a guess: it counts when zword says it is a part of the same function.
+            if (following.Contains(part) && (Str(Prop(partSubject, "function"), "address") != part || Str(Prop(partSubject, "fragment_of"), "address") != start))
+                continue;
             problems.AddRange(gaps);
             if (error is not null)
                 problems.Add($"Callees incomplete: {error}");
@@ -213,12 +217,22 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
                 continue;
             }
             if (Extent(Prop(partSubject, "function")) is { } extent)
+            {
                 extents.Add(extent);
+                // A part can also be entered by falling through from the one before it, which no reference shows.
+                var next = ZwordSweepParser.FormatAddress(extent.End);
+                if (visited.Count <= MaxFragments && visited.Add(next))
+                {
+                    following.Add(next);
+                    pending.Enqueue(next);
+                }
+            }
             foreach (var row in rows)
             {
                 if (Str(row, "address") is { } target && IsFragment(row))
                 {
-                    if (visited.Contains(target))
+                    // A jump proves what was only a guess, so such a part is asked about again.
+                    if (visited.Contains(target) && !following.Remove(target))
                         continue;
                     if (visited.Count <= MaxFragments)
                     {
@@ -247,7 +261,7 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
 
         return (new ZwordFunctionAnswer
         {
-            Name = (Str(function, "name") ?? ZwordSweepParser.DefaultName(address)) + fragmentOf,
+            Name = (SymbolName(function) ?? ZwordSweepParser.DefaultName(address)) + fragmentOf,
             Address = ZwordSweepParser.FormatAddress(address),
             Callers = callerError is not null && callerRows.Count == 0 ? null : Distinct(callerRows.Select(r => Label(r))),
             Callees = calleesRead ? Distinct(callees.Where(c => !IsInternalJump(c.Address)).Select(c => c.Label)) : null,
@@ -274,7 +288,7 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
     private static string? Label(JsonElement row)
     {
         var target = Prop(row, "fragment_of").ValueKind == JsonValueKind.Object ? Prop(row, "fragment_of") : row;
-        var name = Str(target, "name") ?? (ZwordSweepParser.TryParseAddress(Str(target, "address"), out var address) ? ZwordSweepParser.DefaultName(address) : null);
+        var name = SymbolName(target) ?? (ZwordSweepParser.TryParseAddress(Str(target, "address"), out var address) ? ZwordSweepParser.DefaultName(address) : null);
         return name is not null && Str(target, "library") is { } library ? $"{library}!{name}" : name;
     }
 
@@ -446,6 +460,9 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
     private static string? Str(JsonElement e, string name) =>
         Prop(e, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
 
+    /// <summary>The name of a function row, unless it is an ARM mapping symbol, which marks code or data and names nothing.</summary>
+    private static string? SymbolName(JsonElement row) => Str(row, "name") is { } name && !MappingSymbol().IsMatch(name) ? name : null;
+
     private static bool TryLong(JsonElement e, string name, out long value)
     {
         value = 0;
@@ -462,6 +479,9 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
 
     private static string FirstLine(string text) =>
         text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "no output";
+
+    [GeneratedRegex(@"^\$[atdx](\.|$)", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
+    private static partial Regex MappingSymbol();
 
     [GeneratedRegex(@"\bzword (?<v>\d+(\.\d+)+[0-9A-Za-z.+-]*)", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();

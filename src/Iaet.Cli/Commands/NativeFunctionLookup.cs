@@ -27,7 +27,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         var dossiers = new List<string>();
         foreach (var binary in binaries.Where(b => binaryFilter is null || Path.GetFileName(b.Path).Equals(binaryFilter, StringComparison.OrdinalIgnoreCase)))
         {
-            var fromZword = NativeBinaryAnalyzer.FunctionEngine(binary) == "zword";
+            // Without stored functions zword can still answer when it could at least read the file.
+            var fromZword = (NativeBinaryAnalyzer.FunctionEngine(binary) ?? binary.Providers.FirstOrDefault(p => p == "zword")) == "zword";
             var stored = binary.Functions.Where(f => Matches(f, nameOrAddress)).ToList();
             foreach (var function in stored)
             {
@@ -67,7 +68,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         if (zwordAnswered)
             return $"{file}: no function named '{name}' (zword knows no such name or address).";
         if (stored == 0)
-            return $"{file}: '{name}' not found, because no functions are stored for this binary.";
+            return $"{file}: '{name}' not found, because no functions are stored for this binary{(fromZword ? " and zword could not be asked" : string.Empty)}.";
 
         var truncated = binary.FunctionTotal > stored;
         var count = truncated ? $"{stored} of {binary.FunctionTotal}" : $"{stored}";
@@ -127,6 +128,32 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         return null;
     }
 
+    /// <summary>Calls the pseudocode shows and zword's list does not have, for example through a pointer zword resolved.</summary>
+    private static List<string> CallsOnlyInPseudocode(NativeBinaryInfo binary, string functionName, ZwordFunctionAnswer? answer)
+    {
+        if (answer?.Pseudocode is null)
+            return [];
+        var listed = (answer.Callees ?? []).Append(functionName.Split(' ')[0]).Select(Plain).ToHashSet(StringComparer.Ordinal);
+        return ZwordSweepParser.ExtractCalls(answer.Pseudocode).Where(call => !IsListed(call) && !IsNotation(call)).ToList();
+
+        // C++ names are listed in their mangled form, which contains the plain name.
+        bool IsListed(string call) => listed.Contains(Plain(call))
+            || (call.Contains("::", StringComparison.Ordinal) && listed.Any(l => l.Contains(call[(call.LastIndexOf(':') + 1)..], StringComparison.Ordinal)));
+
+        // Names like __rotate_left16 stand for an instruction, unless the binary has a symbol of that name.
+        bool IsNotation(string call) => call.StartsWith("__", StringComparison.Ordinal)
+            && !binary.Imports.Concat(binary.Exports).Any(s => Plain(s.Name) == Plain(call))
+            && !binary.Functions.Any(f => Plain(f.Name) == Plain(call));
+    }
+
+    /// <summary>A name without library, version suffix and leading underscores, which the list and the pseudocode write differently.</summary>
+    private static string Plain(string label)
+    {
+        var name = label[(label.LastIndexOf('!') + 1)..];
+        var at = name.IndexOf('@', 1 <= name.Length ? 1 : 0);
+        return (at > 0 ? name[..at] : name).TrimStart('_');
+    }
+
     internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer)
     {
         var engine = NativeCommand.EngineLabel(NativeBinaryAnalyzer.FunctionEngine(binary));
@@ -143,8 +170,12 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         if (stored?.IsExternal == true)
             details.Add("external");
         Line($"## {name} @ {stored?.EntryAddress ?? answer!.Address}  ({string.Join(", ", details)})");
-        AppendCalls("Callers", callsStored ? stored!.Callers : answer?.Callers);
-        AppendCalls("Callees", callsStored ? stored!.Callees : answer?.Callees);
+        // Ghidra says nothing about calls it could not resolve; for zword the pseudocode shows whether there are any.
+        var unresolved = callsStored || answer?.Pseudocode is null ? "; indirect calls are not followed"
+            : ZwordSweepParser.HasIndirectCalls(answer.Pseudocode) ? "; the pseudocode has indirect calls, whose targets are not known" : string.Empty;
+        var unlisted = callsStored ? [] : CallsOnlyInPseudocode(binary, name, answer);
+        AppendCalls("Callers", callsStored ? stored!.Callers : answer?.Callers, "; calls through pointers and tables are not covered");
+        AppendCalls("Callees", callsStored ? stored!.Callees : answer?.Callees is null && unlisted.Count == 0 ? null : [.. answer?.Callees ?? [], .. unlisted.Select(c => c + " (from the pseudocode)")], unresolved);
 
         var strings = stored?.ReferencedStrings ?? ZwordSweepParser.ExtractStrings(answer?.Pseudocode ?? string.Empty);
         if (strings.Count > 0)
@@ -166,6 +197,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         var status = answer?.Pseudocode is not null ? answer.PseudocodeStatus : stored?.Status;
         if (pseudocode is not null && status is not null and not "complete")
             Line($"Warning: decompilation status is {status}; the pseudocode does not cover everything the function does.");
+        if (unlisted.Count > 0)
+            Line($"Limitation: zword's list of callees lacks {unlisted.Count} that its pseudocode shows; they are marked above.");
         foreach (var problem in answer?.Problems ?? [])
             Line($"Limitation: {problem}");
 
@@ -179,8 +212,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
         void Line(string text) => sb.AppendLine(TerminalText.Escape(text));
 
-        void AppendCalls(string label, IReadOnlyList<string>? calls) => Line(calls is null
+        void AppendCalls(string label, IReadOnlyList<string>? calls, string whenNone) => Line(calls is null
             ? $"{label}: not known (zword was not able to answer)"
-            : $"{label} ({calls.Count}): {(calls.Count == 0 ? "none found; indirect calls are not followed" : string.Join(", ", calls))}");
+            : $"{label} ({calls.Count}): {(calls.Count == 0 ? "none found" + whenNone : string.Join(", ", calls))}");
     }
 }

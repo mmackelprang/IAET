@@ -897,17 +897,25 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
 
+Each file has one copy and one entry in the project:
+
+- The same source path replaces its own entry, for example after a rebuild. IAET says when the bytes changed.
+- The same file name with the same bytes, wherever it is, uses the existing entry.
+- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it. An entry written before IAET recorded source paths counts as another file.
+
+If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay, and a limitation says so.
+
 `--engine` selects the decompiler:
 
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1 |
+| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files |
 | `none` | Static analysis only |
 
-`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too.
+`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. An `IAET_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
 
-Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. A run that was cut off resumes when you repeat it, but that can be slower than a first run because zword checks every stored result; for a large file, raise the timeout. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing.
+Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. `search` looks only at stored data and names each binary whose data is incomplete.
 
 Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 

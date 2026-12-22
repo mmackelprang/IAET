@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Iaet.Cli.Commands;
 using Iaet.Core.Models;
+using Iaet.Native;
 using Microsoft.Extensions.DependencyInjection;
 using System.CommandLine;
 
@@ -190,6 +191,56 @@ public class NativeAndDoctorCommandTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("analyze --project p --zword-timeout 99999999", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("analyze --project p --zword-timeout 0", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("analyze --project p --ghidra-timeout -5", "--ghidra-timeout must be from 1 to 10080")]
+    [InlineData("function --project p --name f --zword-timeout 0", "--zword-timeout must be from 1 to 10080")]
+    [InlineData("search --project p --query q --limit 0", "--limit must be 1 or more")]
+    [InlineData("analyze --project p --engine 0", "--engine must be auto, zword, ghidra or none")]
+    [InlineData("analyze --project p --engine ZWORD --zword-timeout 60", null)]
+    [InlineData("analyze --project p", null)]
+    public void Option_values_are_checked(string arguments, string? expected)
+    {
+        using var services = Services();
+
+        var errors = NativeCommand.Create(services).Parse(arguments).Errors.Select(e => e.Message).ToList();
+
+        if (expected is null)
+            errors.Should().BeEmpty();
+        else
+            errors.Should().ContainSingle().Which.Should().Contain(expected);
+    }
+
+    [Fact]
+    public void Search_finds_libraries_and_names_what_was_not_searched()
+    {
+        var truncated = new NativeBinaryInfo
+        {
+            Path = "a.dll", Sha256 = "x", Format = BinaryFormat.Pe, NeededLibraries = ["libusb-1.0.dll"], FunctionTotal = 6352,
+            Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }], Limitations = ["Import table incomplete: page 2"],
+        };
+        var noEngine = truncated with { Path = "b.dll", Functions = [], FunctionTotal = null, Limitations = ["Pe import and export tables were not read (this needs zword), so empty lists do not mean there are none."] };
+        var full = truncated with { FunctionTotal = 1, Limitations = [] };
+
+        NativeCommand.Search([truncated], "LIBUSB").Should().Equal(("a.dll", "library", "libusb-1.0.dll"));
+        NativeCommand.SearchGaps(truncated).Should().HaveCount(2).And.Contain(g => g.Contains("only 1 of 6352")).And.Contain(g => g.Contains("page 2"));
+        NativeCommand.SearchGaps(noEngine).Should().HaveCount(2).And.Contain(g => g.Contains("no functions are stored")).And.Contain(g => g.Contains("not read"));
+        NativeCommand.SearchGaps(full).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Only_an_engine_asked_for_by_name_can_fail_the_command()
+    {
+        var info = new NativeBinaryInfo { Path = "a.dll", Sha256 = "x", Format = BinaryFormat.Pe, Providers = ["zword"] };
+
+        NativeCommand.EngineFailed(NativeEngine.Zword, info).Should().BeTrue();
+        NativeCommand.EngineFailed(NativeEngine.Ghidra, info).Should().BeTrue();
+        NativeCommand.EngineFailed(NativeEngine.Auto, info).Should().BeFalse();
+        NativeCommand.EngineFailed(NativeEngine.None, info).Should().BeFalse();
+        NativeCommand.EngineFailed(NativeEngine.Zword, info with { Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }] }).Should().BeFalse();
     }
 
     [Fact]

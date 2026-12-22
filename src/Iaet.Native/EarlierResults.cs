@@ -1,0 +1,59 @@
+using Iaet.Core.Models;
+
+namespace Iaet.Native;
+
+/// <summary>Keeps what an engine found in an earlier run when a new run of the same bytes did not find it.</summary>
+public static class EarlierResults
+{
+    private const string Marker = "From an earlier run of IAET on the same bytes";
+    private static readonly string[] EngineProviders = ["zword", "ghidra"];
+
+    public static NativeBinaryInfo Keep(NativeBinaryInfo? earlier, NativeBinaryInfo fresh)
+    {
+        ArgumentNullException.ThrowIfNull(fresh);
+        if (earlier is null || earlier.Sha256 != fresh.Sha256)
+            return fresh;
+
+        var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
+        // Export types depend on the function starts, so tables stay with the functions they were read with.
+        var keepTables = earlier.Evidence.Any(IsTables) && (keepFunctions || !fresh.Evidence.Any(IsTables));
+        if (!keepFunctions && !keepTables)
+            return fresh;
+
+        var kept = earlier.Evidence
+            .Where(e => (keepTables && IsTables(e)) || (keepFunctions && IsFunctions(e)))
+            .Select(e => e with { Limitations = e.Limitations.Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
+            .ToList();
+        var limitations = fresh.Limitations.Where(l => !keepTables || !l.Contains(NativeBinaryAnalyzer.TablesNotRead, StringComparison.Ordinal)).ToList();
+        if (keepFunctions)
+            limitations.Add($"Functions ({earlier.Functions.Count}, by {NativeBinaryAnalyzer.FunctionEngine(earlier)}) are from an earlier run on the same bytes; this run did not recover any.");
+        if (keepTables)
+            limitations.Add("Import and export tables are from an earlier run on the same bytes.");
+        limitations.AddRange(kept.SelectMany(e => e.Limitations).Where(l => l != Marker).Distinct(StringComparer.Ordinal).Except(limitations, StringComparer.Ordinal).ToList());
+
+        var result = fresh with
+        {
+            Evidence = [.. fresh.Evidence.Where(e => !keepTables || !IsTables(e)), .. kept],
+            Providers = fresh.Providers.Union(kept.Select(e => e.Provider), StringComparer.Ordinal).ToList(),
+            Limitations = limitations,
+        };
+        if (keepTables)
+            result = result with { Imports = earlier.Imports, Exports = earlier.Exports, NeededLibraries = earlier.NeededLibraries, JniBindings = earlier.JniBindings };
+        if (keepFunctions)
+        {
+            result = result with
+            {
+                Functions = earlier.Functions,
+                FunctionTotal = earlier.FunctionTotal,
+                // The question an engine failure raises is answered by the functions that were kept.
+                Unknowns = fresh.Unknowns.Where(u => u.Source != "decompiler" && !EngineProviders.Contains(u.Source, StringComparer.Ordinal)).ToList(),
+            };
+        }
+        return result;
+    }
+
+    /// <summary>Only for PE and Mach-O; ELF tables are read by IAET itself in every run.</summary>
+    private static bool IsTables(Evidence e) => e.Provider == "zword" && e.Kind == EvidenceKind.Observation;
+
+    private static bool IsFunctions(Evidence e) => e.Kind == EvidenceKind.Derivation && EngineProviders.Contains(e.Provider, StringComparer.Ordinal);
+}
