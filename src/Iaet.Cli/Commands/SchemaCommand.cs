@@ -35,10 +35,7 @@ internal static class SchemaCommand
             var bodies = await catalog.GetResponseBodiesAsync(sessionId, endpoint).ConfigureAwait(false);
 
             if (bodies.Count == 0)
-            {
-                Console.WriteLine("No response bodies found for the specified session/endpoint.");
-                return;
-            }
+                throw new CliException("No response bodies found for the specified session/endpoint.");
 
             var result = await inferrer.InferAsync(bodies).ConfigureAwait(false);
 
@@ -92,10 +89,7 @@ internal static class SchemaCommand
             var bodies = await catalog.GetResponseBodiesAsync(sessionId, endpoint).ConfigureAwait(false);
 
             if (bodies.Count == 0)
-            {
-                Console.WriteLine("No response bodies found for the specified session/endpoint.");
-                return;
-            }
+                throw new CliException("No response bodies found for the specified session/endpoint.");
 
             var result = await inferrer.InferAsync(bodies).ConfigureAwait(false);
 
@@ -108,10 +102,7 @@ internal static class SchemaCommand
             };
 
             if (output is null)
-            {
-                await Console.Error.WriteLineAsync($"Unknown format '{format}'. Valid values: json, csharp, openapi").ConfigureAwait(false);
-                return;
-            }
+                throw new CliException($"Unknown format '{format}'. Valid values: json, csharp, openapi");
 
             Console.WriteLine(output);
         });

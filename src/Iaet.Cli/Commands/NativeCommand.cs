@@ -108,10 +108,7 @@ internal static class NativeCommand
                 foreach (var b in binaries)
                 {
                     if (!b.Exists)
-                    {
-                        Console.WriteLine($"Binary not found: {b.FullName}");
-                        continue;
-                    }
+                        throw new CliException($"Binary not found: {b.FullName}. Nothing was analyzed.");
                     // Copy into the project so the analysis stays reproducible after the source moves.
                     var (dest, note) = await copies.AddAsync(b, ct).ConfigureAwait(false);
                     if (note is not null)
@@ -124,10 +121,7 @@ internal static class NativeCommand
             {
                 var libs = NativeBinaryAnalyzer.DiscoverApkLibraries(Path.Combine(projectDir, "apk"));
                 if (libs.Count == 0)
-                {
-                    Console.WriteLine("No native libraries found under apk/. Pass --binary <path> or run 'iaet apk decompile' first.");
-                    return 0;
-                }
+                    throw new CliException("No native libraries found under apk/, so nothing was analyzed. Pass --binary <path> or run 'iaet apk decompile' first.");
                 Console.WriteLine($"Discovered {libs.Count} native librar{(libs.Count == 1 ? "y" : "ies")} in the APK (best ABI per library).");
                 targets.AddRange(libs.Select(l => (l.Path, (string?)l.Abi)));
             }
@@ -166,7 +160,7 @@ internal static class NativeCommand
             Directory.CreateDirectory(knowledgeDir);
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
             var merged = MergeBinaries(await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false), results);
-            await File.WriteAllTextAsync(
+            await AtomicFile.WriteAllTextAsync(
                 knowledgePath,
                 JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
                 ct).ConfigureAwait(false);
@@ -398,10 +392,7 @@ internal static class NativeCommand
 
         var path = Path.Combine(projectStore.GetProjectDirectory(project), "knowledge", KnowledgeFile);
         if (!File.Exists(path))
-        {
-            Console.WriteLine($"No native knowledge yet. Run `iaet native analyze --project {project}` first.");
-            return null;
-        }
+            throw new CliException($"No native knowledge yet. Run `iaet native analyze --project {project}` first.");
 
         return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
     }
@@ -414,10 +405,17 @@ internal static class NativeCommand
         var stream = File.OpenRead(path);
         await using (stream.ConfigureAwait(false))
         {
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-            if (!doc.RootElement.TryGetProperty("binaries", out var arr))
-                return [];
-            return arr.Deserialize<List<NativeBinaryInfo>>(JsonOptions) ?? [];
+            try
+            {
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+                if (!doc.RootElement.TryGetProperty("binaries", out var arr))
+                    return [];
+                return arr.Deserialize<List<NativeBinaryInfo>>(JsonOptions) ?? [];
+            }
+            catch (JsonException ex)
+            {
+                throw JsonFile.Invalid(path, ex);
+            }
         }
     }
 
@@ -470,9 +468,16 @@ internal static class NativeCommand
             var stream = File.OpenRead(path);
             await using (stream.ConfigureAwait(false))
             {
-                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-                if (doc.RootElement.TryGetProperty("unknowns", out var arr))
-                    existing = arr.Deserialize<List<ResidualUnknown>>(JsonOptions) ?? [];
+                try
+                {
+                    using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+                    if (doc.RootElement.TryGetProperty("unknowns", out var arr))
+                        existing = arr.Deserialize<List<ResidualUnknown>>(JsonOptions) ?? [];
+                }
+                catch (JsonException ex)
+                {
+                    throw JsonFile.Invalid(path, ex);
+                }
             }
         }
 
@@ -512,7 +517,7 @@ internal static class NativeCommand
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new
+        await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(new
         {
             updatedAt = DateTimeOffset.UtcNow,
             open = existing.Count(u => u.Status == UnknownStatus.Open),

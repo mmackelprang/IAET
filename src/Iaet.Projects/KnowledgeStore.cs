@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Projects;
 
@@ -14,22 +15,18 @@ public sealed class KnowledgeStore : IKnowledgeStore
 
     public async Task<JsonDocument?> ReadAsync(string projectName, string fileName, CancellationToken ct = default)
     {
-        var path = Path.Combine(_rootDirectory, projectName, "knowledge", fileName);
+        var path = Path.Combine(ProjectNames.DirectoryOf(_rootDirectory, projectName), "knowledge", fileName);
         if (!File.Exists(path))
             return null;
 
-        var stream = File.OpenRead(path);
-        await using (stream.ConfigureAwait(false))
-        {
-            return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
-        }
+        return await JsonFile.ReadAsync<JsonDocument>(path, ct: ct).ConfigureAwait(false);
     }
 
     public async Task WriteAsync(string projectName, string fileName, JsonDocument content, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(content);
 
-        var dir = Path.Combine(_rootDirectory, projectName, "knowledge");
+        var dir = Path.Combine(ProjectNames.DirectoryOf(_rootDirectory, projectName), "knowledge");
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, fileName);
 
@@ -47,7 +44,7 @@ public sealed class KnowledgeStore : IKnowledgeStore
 
     public Task<IReadOnlyList<string>> ListFilesAsync(string projectName, CancellationToken ct = default)
     {
-        var dir = Path.Combine(_rootDirectory, projectName, "knowledge");
+        var dir = Path.Combine(ProjectNames.DirectoryOf(_rootDirectory, projectName), "knowledge");
         if (!Directory.Exists(dir))
             return Task.FromResult<IReadOnlyList<string>>([]);
 

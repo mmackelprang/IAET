@@ -60,10 +60,7 @@ internal static class SecretsCommand
             var store = scope.ServiceProvider.GetRequiredService<ISecretsStore>();
             var value = await store.GetAsync(project, key).ConfigureAwait(false);
 
-            if (value is null)
-                Console.WriteLine($"Secret '{key}' not found in project '{project}'.");
-            else
-                Console.WriteLine(value);
+            Console.WriteLine(value ?? throw new CliException($"Secret '{key}' not found in project '{project}'."));
         });
         return getCmd;
     }

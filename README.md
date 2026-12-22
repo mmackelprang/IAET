@@ -115,7 +115,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Canonical export filenames** — `--project` flag on export commands writes outputs to the project's `output/` directory with consistent names
 - **Compressed capture archival** — `iaet import --project` stores captures as `.iaet.json.gz`
 - **Secrets management** — per-project `.env.iaet` file; never committed to git
-- **Semi-autonomous crawler** — BFS page traversal with configurable depth, blacklists, and TypeScript recipe execution
+- **Semi-autonomous crawler**: follows the first link on each page, with configurable depth, blacklists, and TypeScript recipe execution
 - **Cookie analysis** — lifecycle tracking, rotation detection, expiry warnings across snapshots
 - **Diagrams** — Mermaid sequence, data flow, state machine, dependency graph, and confidence-annotated diagrams
 
