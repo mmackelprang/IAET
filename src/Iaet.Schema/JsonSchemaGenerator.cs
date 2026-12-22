@@ -14,21 +14,11 @@ public static class JsonSchemaGenerator
     {
         ArgumentNullException.ThrowIfNull(map);
 
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("$schema", "http://json-schema.org/draft-07/schema#");
-            writer.WriteString("type", "object");
-            WriteProperties(writer, map.Fields);
-            writer.WriteEndObject();
-        }
-
-        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        return Generate(map.Root);
     }
 
     /// <summary>
-    /// Produces a JSON Schema draft-07 string for a body that is not an object, such as a list.
+    /// Produces a JSON Schema draft-07 string for any root type, such as a list.
     /// </summary>
     internal static string Generate(FieldInfo root)
     {
@@ -77,6 +67,13 @@ public static class JsonSchemaGenerator
         if (field.JsonType == JsonFieldType.Object && field.NestedFields is not null)
         {
             WriteProperties(writer, field.NestedFields);
+        }
+
+        if (field.MapValueType is not null)
+        {
+            writer.WriteStartObject("additionalProperties");
+            WriteFieldSchema(writer, field.MapValueType);
+            writer.WriteEndObject();
         }
 
         if (field.JsonType == JsonFieldType.Array && field.ArrayItemType is not null)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Iaet.Schema;
 
@@ -24,6 +25,13 @@ public sealed record FieldInfo
 {
     public required JsonFieldType JsonType { get; init; }
     public Dictionary<string, FieldInfo>? NestedFields { get; init; }
+
+    /// <summary>
+    /// The type of the values an object stores under captured data, such as ids or phone numbers.
+    /// <see langword="null"/> when all its keys are names.
+    /// </summary>
+    public FieldInfo? MapValueType { get; init; }
+
     public FieldInfo? ArrayItemType { get; init; }
     public bool IsNullable { get; init; }
 }
@@ -31,16 +39,20 @@ public sealed record FieldInfo
 /// <summary>
 /// Analyzes a JSON string and produces a structural map of field names to their types.
 /// </summary>
-public sealed class JsonTypeMap
+public sealed partial class JsonTypeMap
 {
     /// <summary>
     /// Gets the top-level fields discovered in the JSON body.
     /// </summary>
     public IReadOnlyDictionary<string, FieldInfo> Fields { get; }
 
-    private JsonTypeMap(Dictionary<string, FieldInfo> fields)
+    /// <summary>The body as one object type.</summary>
+    internal FieldInfo Root { get; }
+
+    private JsonTypeMap(FieldInfo root)
     {
-        Fields = fields;
+        Root = root;
+        Fields = root.NestedFields!;
     }
 
     /// <summary>
@@ -51,8 +63,7 @@ public sealed class JsonTypeMap
     public static JsonTypeMap Analyze(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        var fields = AnalyzeObject(doc.RootElement);
-        return new JsonTypeMap(fields);
+        return new JsonTypeMap(AnalyzeObject(doc.RootElement));
     }
 
     /// <summary>
@@ -112,22 +123,45 @@ public sealed class JsonTypeMap
     /// Creates a <see cref="JsonTypeMap"/> from an existing field dictionary.
     /// Used internally for merging.
     /// </summary>
-    internal static JsonTypeMap FromFields(Dictionary<string, FieldInfo> fields)
-    {
-        return new JsonTypeMap(fields);
-    }
+    internal static JsonTypeMap FromFields(Dictionary<string, FieldInfo> fields, FieldInfo? mapValueType = null) =>
+        new(new FieldInfo { JsonType = JsonFieldType.Object, NestedFields = fields, MapValueType = mapValueType });
 
-    private static Dictionary<string, FieldInfo> AnalyzeObject(JsonElement element)
+    /// <summary>Wraps an object type.</summary>
+    internal static JsonTypeMap FromObject(FieldInfo root) => new(root);
+
+    private static FieldInfo AnalyzeObject(JsonElement element)
     {
         var fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+        FieldInfo? mapValue = null;
 
         foreach (var property in element.EnumerateObject())
         {
-            fields[property.Name] = AnalyzeElement(property.Value);
+            var value = AnalyzeElement(property.Value);
+            if (IsDataKey(property.Name))
+                mapValue = MergeOptional(mapValue, value);
+            else
+                fields[property.Name] = value;
         }
 
-        return fields;
+        return new FieldInfo { JsonType = JsonFieldType.Object, NestedFields = fields, MapValueType = mapValue };
     }
+
+    /// <summary>
+    /// Whether a key is captured data (a phone number, email address, date or id) and not a field name.
+    /// Such keys must not reach a schema.
+    /// </summary>
+    private static bool IsDataKey(string key) => DataKeyPattern().IsMatch(key) || GeneratedIdPattern().IsMatch(key);
+
+    // Digits with punctuation only; an email address or URL; hex or a GUID; anything with a long number in it
+    [GeneratedRegex("""
+        ^[+(]?[0-9][0-9\s().:/+-]*\z | @[^@\s]+\.[^@\s]+ | ://
+        | ^(?=[a-f-]*[0-9])[0-9a-f-]{8,}\z | [0-9]{6}
+        """, RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex DataKeyPattern();
+
+    // Letters and digits mixed as no name does: 16 or more characters with three separate numbers
+    [GeneratedRegex("""^(?=.{16})(?:[A-Za-z_-]+[0-9]+){3}[A-Za-z0-9_-]*\z""")]
+    private static partial Regex GeneratedIdPattern();
 
     internal static FieldInfo AnalyzeElement(JsonElement element)
     {
@@ -137,19 +171,9 @@ public sealed class JsonTypeMap
             JsonValueKind.Number => new FieldInfo { JsonType = JsonFieldType.Number },
             JsonValueKind.True or JsonValueKind.False => new FieldInfo { JsonType = JsonFieldType.Boolean },
             JsonValueKind.Null => new FieldInfo { JsonType = JsonFieldType.Null, IsNullable = true },
-            JsonValueKind.Object => AnalyzeObjectElement(element),
+            JsonValueKind.Object => AnalyzeObject(element),
             JsonValueKind.Array => AnalyzeArrayElement(element),
             _ => new FieldInfo { JsonType = JsonFieldType.String },
-        };
-    }
-
-    private static FieldInfo AnalyzeObjectElement(JsonElement element)
-    {
-        var nested = AnalyzeObject(element);
-        return new FieldInfo
-        {
-            JsonType = JsonFieldType.Object,
-            NestedFields = nested,
         };
     }
 
@@ -214,19 +238,20 @@ public sealed class JsonTypeMap
                 }
             }
 
-            return a with { NestedFields = merged };
+            return a with { NestedFields = merged, MapValueType = MergeOptional(a.MapValueType, b.MapValueType) };
         }
 
-        if (a.JsonType == JsonFieldType.Array && b.ArrayItemType is not null)
-        {
-            return a with
-            {
-                ArrayItemType = a.ArrayItemType is null
-                    ? b.ArrayItemType
-                    : MergeFieldInfo(a.ArrayItemType, b.ArrayItemType),
-            };
-        }
+        if (a.JsonType == JsonFieldType.Array)
+            return a with { ArrayItemType = MergeOptional(a.ArrayItemType, b.ArrayItemType) };
 
         return a;
+    }
+
+    /// <summary>Merges types that a sample can lack, such as the item type of an empty array.</summary>
+    internal static FieldInfo? MergeOptional(FieldInfo? a, FieldInfo? b)
+    {
+        if (a is null)
+            return b;
+        return b is null ? a : MergeFieldInfo(a, b);
     }
 }

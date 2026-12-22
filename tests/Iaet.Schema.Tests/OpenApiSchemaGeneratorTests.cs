@@ -63,4 +63,16 @@ public class OpenApiSchemaGeneratorTests
         yaml.Should().Contain("items:");
         yaml.Should().Contain("type: string");
     }
+
+    [Fact]
+    public void Generate_KeysThatEndInALineBreakOrAreVeryLong_StayOneKey()
+    {
+        var longKey = new string('k', 1500);
+        var map = JsonTypeMap.Analyze($$$"""{"abc\n":1,"null\n":1,"o":{"{{{longKey}}}":true}}""");
+
+        var yaml = OpenApiSchemaGenerator.Generate(map).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        yaml.Should().Contain("  \"abc\\n\":\n").And.Contain("  \"null\\n\":\n");
+        yaml.Should().Contain($"      ? {longKey}\n      :\n        type: boolean\n");
+    }
 }

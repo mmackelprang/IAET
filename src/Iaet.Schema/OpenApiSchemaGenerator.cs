@@ -16,11 +16,7 @@ public static partial class OpenApiSchemaGenerator
     {
         ArgumentNullException.ThrowIfNull(map);
 
-        return Generate(new FieldInfo
-        {
-            JsonType = JsonFieldType.Object,
-            NestedFields = new Dictionary<string, FieldInfo>(map.Fields, StringComparer.Ordinal),
-        });
+        return Generate(map.Root);
     }
 
     /// <summary>
@@ -47,9 +43,19 @@ public static partial class OpenApiSchemaGenerator
             sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}properties:");
             foreach (var (name, child) in field.NestedFields)
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}  {YamlKey(name)}:");
+                // YAML limits a plain "key:" to 1024 characters, but not a key marked with "?"
+                var key = YamlKey(name);
+                sb.AppendLine(key.Length <= 1000
+                    ? $"{prefix}  {key}:"
+                    : $"{prefix}  ? {key}{Environment.NewLine}{prefix}  :");
                 WriteSchema(sb, child, indent + 2);
             }
+        }
+
+        if (field.MapValueType is not null)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}additionalProperties:");
+            WriteSchema(sb, field.MapValueType, indent + 1);
         }
 
         if (field.JsonType == JsonFieldType.Array && field.ArrayItemType is not null)
@@ -63,7 +69,7 @@ public static partial class OpenApiSchemaGenerator
         PlainKeyPattern().IsMatch(name) ? name : System.Text.Json.JsonSerializer.Serialize(name);
 
     // Names YAML reads back as the same string without quotes (excludes null, true, yes and similar)
-    [GeneratedRegex("^(?!(?:null|true|false|yes|no|on|off|y|n)$)[A-Za-z_][A-Za-z0-9_-]*$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("^(?!(?:null|true|false|yes|no|on|off|y|n)\\z)[A-Za-z_][A-Za-z0-9_-]*\\z", RegexOptions.IgnoreCase)]
     private static partial Regex PlainKeyPattern();
 
     private static string MapTypeName(JsonFieldType fieldType)

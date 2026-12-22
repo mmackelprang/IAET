@@ -8,7 +8,8 @@ namespace Iaet.Schema;
 
 /// <summary>
 /// Orchestrates schema inference by analyzing JSON bodies, merging types, and generating output formats.
-/// Lists infer as arrays of their item type; positional arrays fall back to protojson analysis.
+/// Lists infer as arrays of their item type; positional arrays fall back to protojson analysis; bodies
+/// that are a single value infer as its type.
 /// </summary>
 public sealed partial class JsonSchemaInferrer : ISchemaInferrer
 {
@@ -47,8 +48,8 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
             var jsonSchema = JsonSchemaGenerator.Generate(merged.MergedMap);
             var csharp = CSharpRecordGenerator.Generate(merged.MergedMap, "InferredResponse");
             var openApi = OpenApiSchemaGenerator.Generate(merged.MergedMap);
-            IReadOnlyList<string> objectWarnings = jsonBodies.Any(IsJsonArray)
-                ? [.. merged.Warnings, "Some bodies are JSON arrays. This schema covers only the object bodies."]
+            IReadOnlyList<string> objectWarnings = KindsOf(jsonBodies).Any(k => k != JsonFieldType.Object)
+                ? [.. merged.Warnings, "Some bodies are JSON arrays or single values. This schema covers only the object bodies."]
                 : merged.Warnings;
             return Task.FromResult(new SchemaResult(jsonSchema, csharp, openApi, objectWarnings));
         }
@@ -57,7 +58,7 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
             return Task.FromResult(list);
 
         // Fallback: try protojson (positional JSON arrays)
-        var protojsonBodies = jsonBodies.Where(IsJsonArray).ToList();
+        var protojsonBodies = jsonBodies.Select(ArrayTextOf).OfType<string>().ToList();
         var protojsonSchemas = protojsonBodies
             .Select(ProtojsonAnalyzer.Analyze)
             .ToList();
@@ -76,17 +77,27 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
             {
                 "Response uses protojson format (positional JSON arrays). Field names are unknown — positions inferred from structure.",
             };
+            if (KindsOf(jsonBodies).Any(k => k != JsonFieldType.Array))
+                warnings.Add("Some bodies are single JSON values. This schema covers only the array bodies.");
+
+            // Comments quote captured values. Bodies behind an XSS protection prefix never had theirs quoted.
+            var quoteSamples = protojsonBodies.TrueForAll(jsonBodies.Contains);
+            var observedTypes = ObservedTypes(protojsonSchemas);
+            var limits = PositionLimits(protojsonSchemas);
 
             // Generate a positional JSON Schema
-            var jsonSchema = GenerateProtojsonSchema(mergedProto, minItems: protojsonSchemas.Min(s => s.Fields.Count));
+            var jsonSchema = GenerateProtojsonSchema(observedTypes, limits);
             // Generate a C# record with positional comments, inferred names, and nested types
             // Proto mappings (source-code evidence) take highest priority when available
-            var csharp = GenerateProtojsonCSharp(mergedProto, inferredFields, resolvedFields, protoMappings);
+            var csharp = GenerateProtojsonCSharp(mergedProto, quoteSamples, inferredFields, resolvedFields, protoMappings);
             // Generate valid OpenAPI YAML for protojson
-            var openApi = GenerateProtojsonOpenApi(mergedProto, minItems: protojsonSchemas.Min(s => s.Fields.Count));
+            var openApi = GenerateProtojsonOpenApi(observedTypes, limits);
 
             return Task.FromResult(new SchemaResult(jsonSchema, csharp, openApi, warnings));
         }
+
+        if (InferSingleValue(jsonBodies) is { } value)
+            return Task.FromResult(value);
 
         return Task.FromResult(new SchemaResult("{}", "", "",
             ["No valid JSON response bodies found — bodies may be HTML, binary protobuf, or otherwise non-parseable."]));
@@ -102,35 +113,52 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
         try
         {
             var arrays = docs.Select(d => d.RootElement).Where(r => r.ValueKind == JsonValueKind.Array).ToList();
-            if (arrays.Count == 0 || ProtojsonAnalyzer.IsPositional(arrays))
+            var reading = ProtojsonAnalyzer.Classify(arrays);
+            if (arrays.Count == 0 || reading == ArrayReading.Positional)
                 return null;
 
             var items = arrays.SelectMany(a => a.EnumerateArray()).Select(JsonTypeMap.AnalyzeElement).ToList();
             var objects = items.Where(i => i.NestedFields is not null).ToList();
-            IReadOnlyList<string> warnings = [];
+            var warnings = new List<string>();
             FieldInfo? item = null;
 
             if (objects.Count > 0)
             {
                 // Same merge as object bodies, so optional fields and conflicts are reported alike
-                var merged = TypeMerger.Merge(objects.ConvertAll(o => JsonTypeMap.FromFields(o.NestedFields!)));
-                warnings = merged.Warnings;
-                item = new FieldInfo
-                {
-                    JsonType = JsonFieldType.Object,
-                    NestedFields = new Dictionary<string, FieldInfo>(merged.MergedMap.Fields, StringComparer.Ordinal),
-                    IsNullable = objects.Count < items.Count,
-                };
+                var merged = TypeMerger.Merge(objects.ConvertAll(JsonTypeMap.FromObject));
+                warnings.AddRange(merged.Warnings);
+                item = merged.MergedMap.Root with { IsNullable = objects.Count < items.Count };
             }
             else if (items.Count > 0)
             {
                 item = items.Aggregate(JsonTypeMap.MergeFieldInfo);
+
+                var columns = arrays.SelectMany(a => a.EnumerateArray())
+                    .Where(row => row.ValueKind == JsonValueKind.Array && row.GetArrayLength() > 0)
+                    .Take(1)
+                    .SelectMany(row => row.EnumerateArray().Select(cell => TypeName(JsonTypeMap.AnalyzeElement(cell).JsonType)))
+                    .ToList();
+                if (columns.Distinct().Skip(1).Any())
+                {
+                    // One item type cannot describe a row whose columns differ, so name none
+                    item = item with { ArrayItemType = null };
+                    warnings.Add($"The rows have columns of different types: {string.Join(", ", columns)}.");
+                }
             }
+
+            if (reading == ArrayReading.Ambiguous)
+            {
+                warnings.Add("The body can be a list, or fields identified by position (protojson): the captured samples fit both. "
+                    + "The types hold for either. Capture samples of different length to tell.");
+            }
+
+            if (KindsOf(jsonBodies).Any(k => k != JsonFieldType.Array))
+                warnings.Add("Some bodies are single JSON values. This schema covers only the array bodies.");
 
             var root = new FieldInfo { JsonType = JsonFieldType.Array, ArrayItemType = item };
             return new SchemaResult(
                 JsonSchemaGenerator.Generate(root),
-                CSharpRecordGenerator.GenerateList(root, "InferredResponse"),
+                CSharpRecordGenerator.GenerateBody(root, "InferredResponse"),
                 OpenApiSchemaGenerator.Generate(root),
                 warnings);
         }
@@ -140,27 +168,96 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
         }
     }
 
-    private static bool IsJsonArray(string json)
+    /// <summary>Infers bodies that are only a string, number, boolean or null.</summary>
+    private static SchemaResult? InferSingleValue(IReadOnlyList<string> jsonBodies)
     {
-        try
+        var kinds = KindsOf(jsonBodies);
+        if (kinds.Count == 0)
+            return null;
+
+        var types = kinds.Where(k => k != JsonFieldType.Null).ToList();
+        if (types.Count > 1)
         {
-            using var doc = JsonDocument.Parse(json);
-            return doc.RootElement.ValueKind == JsonValueKind.Array;
+            var names = kinds.Select(TypeName).Order(StringComparer.Ordinal).ToList();
+            return new SchemaResult(
+                JsonSerializer.Serialize(new { type = names }),
+                $"// The type of the body varies. Deserialize it as JsonElement.{Environment.NewLine}",
+                $"type: [{string.Join(", ", names.Select(n => $"'{n}'"))}]{Environment.NewLine}",
+                [$"The bodies are single JSON values of different types: {string.Join(", ", names)}."]);
         }
-        catch (JsonException)
+
+        var root = new FieldInfo
         {
-            return false;
-        }
+            JsonType = types.Count == 1 ? types[0] : JsonFieldType.Null,
+            IsNullable = kinds.Contains(JsonFieldType.Null),
+        };
+        return new SchemaResult(
+            JsonSchemaGenerator.Generate(root),
+            CSharpRecordGenerator.GenerateBody(root, "InferredResponse"),
+            OpenApiSchemaGenerator.Generate(root),
+            []);
     }
 
-    /// <summary>The distinct JSON types seen across positions. Merged positions list several, as in "integer|string".</summary>
-    private static IEnumerable<string> PositionTypes(ProtojsonSchema schema) =>
-        schema.Fields
-            .SelectMany(f => f.IsNullable ? [.. f.InferredType.Split('|'), "null"] : f.InferredType.Split('|'))
-            .Distinct()
-            .OrderBy(t => t, StringComparer.Ordinal);
+    /// <summary>The root types of the bodies that are JSON.</summary>
+    private static HashSet<JsonFieldType> KindsOf(IReadOnlyList<string> jsonBodies)
+    {
+        var kinds = new HashSet<JsonFieldType>();
+        foreach (var body in jsonBodies)
+        {
+            using var doc = JsonTypeMap.TryParse(body);
+            if (doc is null)
+                continue;
+            kinds.Add(doc.RootElement.ValueKind switch
+            {
+                JsonValueKind.Object => JsonFieldType.Object,
+                JsonValueKind.Array => JsonFieldType.Array,
+                JsonValueKind.Number => JsonFieldType.Number,
+                JsonValueKind.True or JsonValueKind.False => JsonFieldType.Boolean,
+                JsonValueKind.Null => JsonFieldType.Null,
+                _ => JsonFieldType.String,
+            });
+        }
 
-    private static string GenerateProtojsonSchema(ProtojsonSchema schema, int minItems)
+        return kinds;
+    }
+
+    private static string TypeName(JsonFieldType type) => type switch
+    {
+        JsonFieldType.Number => "number",
+        JsonFieldType.Boolean => "boolean",
+        JsonFieldType.Null => "null",
+        JsonFieldType.Object => "object",
+        JsonFieldType.Array => "array",
+        _ => "string",
+    };
+
+    /// <summary>The body without its prefix when it is a JSON array, otherwise <see langword="null"/>.</summary>
+    private static string? ArrayTextOf(string body)
+    {
+        using var doc = JsonTypeMap.TryParse(body);
+        if (doc?.RootElement.ValueKind != JsonValueKind.Array)
+            return null;
+        return body.AsSpan().TrimStart().StartsWith("[") ? body : doc.RootElement.GetRawText();
+    }
+
+    /// <summary>The JSON types that occur at some position. A position that a sample lacks does not count as null.</summary>
+    private static List<string> ObservedTypes(IEnumerable<ProtojsonSchema> samples) =>
+        samples.SelectMany(s => s.Fields)
+            .Select(f => f.InferredType)
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// The fewest and most positions seen. <see langword="null"/> for arrays of arrays, which can be rows: their
+    /// number says nothing about the format.
+    /// </summary>
+    private static (int Min, int Max)? PositionLimits(List<ProtojsonSchema> samples) =>
+        samples.TrueForAll(s => s.Fields.All(f => f.NestedArray is not null))
+            ? null
+            : (samples.Min(s => s.Fields.Count), samples.Max(s => s.Fields.Count));
+
+    private static string GenerateProtojsonSchema(List<string> observedTypes, (int Min, int Max)? limits)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("{");
@@ -168,19 +265,22 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
         sb.AppendLine("  \"description\": \"Protojson positional array\",");
         sb.AppendLine("  \"items\": {");
         sb.AppendLine("    \"anyOf\": [");
-        sb.AppendLine(string.Join(",\n", PositionTypes(schema).Select(t => $"      {{ \"type\": \"{t}\" }}")));
+        sb.AppendLine(string.Join(",\n", observedTypes.Select(t => $"      {{ \"type\": \"{t}\" }}")));
         sb.AppendLine("    ]");
-        sb.AppendLine("  },");
-        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
-            $"  \"minItems\": {minItems},");
-        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
-            $"  \"maxItems\": {schema.Fields.Count}");
+        sb.AppendLine(limits is null ? "  }" : "  },");
+        if (limits is (var min, var max))
+        {
+            sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  \"minItems\": {min},");
+            sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  \"maxItems\": {max}");
+        }
+
         sb.AppendLine("}");
         return sb.ToString();
     }
 
     private static string GenerateProtojsonCSharp(
         ProtojsonSchema schema,
+        bool quoteSamples,
         IReadOnlyList<InferredField>? inferredFields = null,
         IReadOnlyList<ResolvedField>? resolvedFields = null,
         IReadOnlyList<ProtoFieldMappingInfo>? protoMappings = null)
@@ -270,7 +370,7 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
                 : null;
             var comment = protoSource is not null
                 ? $" // proto:{protoSource} (high confidence)"
-                : BuildFieldComment(field, inferred2);
+                : BuildFieldComment(field, inferred2, quoteSamples);
 
             sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
                 $"    {csType} {propertyName}{comma}{comment}");
@@ -416,7 +516,8 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
 
     private static string BuildFieldComment(
         ProtojsonField field,
-        InferredField? inferred)
+        InferredField? inferred,
+        bool quoteSamples)
     {
         if (field.NestedArray is not null)
             return $" // nested array with {field.NestedArray.Fields.Count} fields";
@@ -429,7 +530,7 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
             $"{inferred.SemanticType} ({ConfidenceToString(inferred.Confidence)} confidence)",
         };
 
-        if (inferred.SampleValues.Count > 0)
+        if (quoteSamples && inferred.SampleValues.Count > 0)
         {
             var sampleText = string.Join(", ", inferred.SampleValues);
             // Truncate if very long
@@ -455,19 +556,21 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
         _ => "unknown",
     };
 
-    private static string GenerateProtojsonOpenApi(ProtojsonSchema schema, int minItems)
+    private static string GenerateProtojsonOpenApi(List<string> observedTypes, (int Min, int Max)? limits)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("type: array");
         sb.AppendLine("description: Protojson positional array — field names unknown, types inferred by position");
-        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
-            $"minItems: {minItems}");
-        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
-            $"maxItems: {schema.Fields.Count}");
+        if (limits is (var min, var max))
+        {
+            sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"minItems: {min}");
+            sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"maxItems: {max}");
+        }
+
         sb.AppendLine("items:");
         sb.AppendLine("  anyOf:");
 
-        foreach (var type in PositionTypes(schema))
+        foreach (var type in observedTypes)
         {
             sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture,
                 $"    - type: {(type == "null" ? "'null'" : type)}");

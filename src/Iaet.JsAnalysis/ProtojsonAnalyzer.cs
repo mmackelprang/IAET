@@ -2,6 +2,19 @@ using System.Text.Json;
 
 namespace Iaet.JsAnalysis;
 
+/// <summary>What root-level JSON arrays sampled from one endpoint are.</summary>
+public enum ArrayReading
+{
+    /// <summary>Repeated items of one type.</summary>
+    List,
+
+    /// <summary>Fields identified by position (protojson).</summary>
+    Positional,
+
+    /// <summary>The samples fit both readings.</summary>
+    Ambiguous,
+}
+
 public static class ProtojsonAnalyzer
 {
     /// <summary>
@@ -20,7 +33,7 @@ public static class ProtojsonAnalyzer
         try
         {
             using var doc = JsonDocument.Parse(json);
-            return IsPositional([doc.RootElement]);
+            return Classify([doc.RootElement]) == ArrayReading.Positional;
         }
         catch (JsonException)
         {
@@ -30,40 +43,53 @@ public static class ProtojsonAnalyzer
 
     /// <summary>
     /// Decides whether root arrays sampled from one endpoint are positional (protojson) or an
-    /// ordinary list. Objects of any shape, scalars of one kind, and tables of same-kind scalars
-    /// are lists. Mixed kinds, unset (null) leading fields and deeper array nesting are positional.
+    /// ordinary list. Objects of any shape are a list. Mixed kinds, unset (null) fields and deeper
+    /// array nesting are positional. Same-kind scalars and rows of scalars can be either, unless
+    /// their lengths vary as only those of a list do.
     /// </summary>
-    public static bool IsPositional(IReadOnlyList<JsonElement> samples)
+    public static ArrayReading Classify(IReadOnlyList<JsonElement> samples)
     {
         ArgumentNullException.ThrowIfNull(samples);
 
         var arrays = samples.Where(s => s.ValueKind == JsonValueKind.Array).ToList();
         var elements = arrays.SelectMany(a => a.EnumerateArray()).ToList();
         if (elements.Count == 0)
-            return false; // Only empty arrays: nothing suggests positions
+            return ArrayReading.List; // Only empty arrays: nothing suggests positions
 
         var kinds = Kinds(elements);
         if (kinds.Count != 1)
-            return true; // Mixed kinds, or nothing but nulls
+            return ArrayReading.Positional; // Mixed kinds, or nothing but nulls
 
         if (kinds.Contains("object"))
-            return false;
+            return ArrayReading.List;
+
+        if (elements.Any(e => e.ValueKind == JsonValueKind.Null))
+            return ArrayReading.Positional; // A list has no gaps
 
         if (!kinds.Contains("array"))
-            return arrays.Any(a => a.GetArrayLength() > 0 && a[0].ValueKind == JsonValueKind.Null);
+            return LengthsVary(arrays) ? ArrayReading.List : ArrayReading.Ambiguous;
 
-        // Arrays of arrays are only a list when they look like a table: several rows of one scalar kind
-        if (elements.Any(e => e.ValueKind == JsonValueKind.Null) || arrays.All(a => a.GetArrayLength() < 2))
-            return true;
-
+        // Arrays of arrays are only a list when they look like a table: several rows with the same kinds of scalars
         var cells = elements.SelectMany(e => e.EnumerateArray()).ToList();
-        var cellKinds = Kinds(cells);
-        return cellKinds.Count != 1
-            || cellKinds.Contains("array")
-            || cells.Any(c => c.ValueKind == JsonValueKind.Null);
+        if (arrays.TrueForAll(a => a.GetArrayLength() < 2)
+            || cells.Any(c => c.ValueKind is JsonValueKind.Null or JsonValueKind.Array or JsonValueKind.Object))
+        {
+            return ArrayReading.Positional;
+        }
+
+        if (Kinds(cells).Count > 1)
+            return !LengthsVary(elements) && ColumnsAgree(elements) ? ArrayReading.Ambiguous : ArrayReading.Positional;
+
+        return LengthsVary(arrays) && LengthsVary(elements) ? ArrayReading.List : ArrayReading.Ambiguous;
     }
 
-    private static HashSet<string> Kinds(List<JsonElement> elements) =>
+    private static bool LengthsVary(List<JsonElement> arrays) =>
+        arrays.Select(a => a.GetArrayLength()).Distinct().Skip(1).Any();
+
+    private static bool ColumnsAgree(List<JsonElement> rows) =>
+        Enumerable.Range(0, rows[0].GetArrayLength()).All(i => Kinds(rows.Select(r => r[i])).Count == 1);
+
+    private static HashSet<string> Kinds(IEnumerable<JsonElement> elements) =>
         elements
             .Where(e => e.ValueKind != JsonValueKind.Null)
             .Select(e => e.ValueKind switch

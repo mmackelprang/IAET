@@ -16,22 +16,29 @@ public static class CSharpRecordGenerator
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(typeName);
 
+        if (IsMap(map.Root))
+            return GenerateBody(map.Root, typeName);
+
         var output = new RecordOutput();
-        WriteRecord(output, map.Fields, output.ReserveTypeName(typeName));
+        WriteRecord(output, map.Root, output.ReserveTypeName(typeName));
         return output.ToString();
     }
 
     /// <summary>
-    /// Produces C# source for a list body: a comment naming the list type, then the item record if there is one.
+    /// Produces C# source for a body without a record of its own, such as a list, a map or a single value:
+    /// a comment naming its type, then the records that type uses.
     /// </summary>
-    internal static string GenerateList(FieldInfo list, string typeName)
+    internal static string GenerateBody(FieldInfo body, string typeName)
     {
         var output = new RecordOutput();
-        var listType = MapCSharpType(list, typeName, output);
-        return $"// The body is a JSON array. Deserialize it as {listType}.{Environment.NewLine}{output}";
+        var type = MapCSharpType(body, typeName, output);
+        return $"// Deserialize the body as {type}.{Environment.NewLine}{output}";
     }
 
-    private static void WriteRecord(RecordOutput output, IReadOnlyDictionary<string, FieldInfo> fields, string typeName)
+    /// <summary>Whether all keys of an object are data, so that it is a dictionary and not a record.</summary>
+    private static bool IsMap(FieldInfo field) => field.MapValueType is not null && field.NestedFields is not { Count: > 0 };
+
+    private static void WriteRecord(RecordOutput output, FieldInfo record, string typeName)
     {
         // Reserve the slot first so that a record is listed before the records it refers to
         var slot = output.Records.Count;
@@ -39,14 +46,17 @@ public static class CSharpRecordGenerator
 
         var usedNames = new HashSet<string>(StringComparer.Ordinal) { typeName };
         var parameters = new List<string>();
-        foreach (var (name, field) in fields)
+        foreach (var (name, field) in record.NestedFields!)
         {
             var type = MapCSharpType(field, name, output);
             parameters.Add($"{type} {Reserve(usedNames, ToPropertyName(name))}");
         }
 
+        var note = record.MapValueType is null
+            ? string.Empty
+            : $"// Also has keys that are data, such as ids. Their values are {MapCSharpType(record.MapValueType, typeName + "Value", output)}.{Environment.NewLine}";
         output.Records[slot] =
-            $"public sealed record {typeName}({string.Join(", ", parameters)});{Environment.NewLine}";
+            $"{note}public sealed record {typeName}({string.Join(", ", parameters)});{Environment.NewLine}";
     }
 
     private static string MapCSharpType(FieldInfo field, string fieldName, RecordOutput output)
@@ -63,9 +73,11 @@ public static class CSharpRecordGenerator
                 return $"bool{nullable}";
             case JsonFieldType.Null:
                 return "object?";
+            case JsonFieldType.Object when IsMap(field):
+                return $"IReadOnlyDictionary<string, {MapItemType(field.MapValueType, fieldName, output)}>{nullable}";
             case JsonFieldType.Object when field.NestedFields is not null:
                 var typeName = output.ReserveTypeName(ToPascalCase(fieldName) + "Type");
-                WriteRecord(output, field.NestedFields, typeName);
+                WriteRecord(output, field, typeName);
                 return $"{typeName}{nullable}";
             case JsonFieldType.Array:
                 return $"IReadOnlyList<{MapItemType(field.ArrayItemType, fieldName, output)}>{nullable}";
@@ -79,11 +91,11 @@ public static class CSharpRecordGenerator
         if (item is null)
             return "object";
 
-        if (item.JsonType != JsonFieldType.Object || item.NestedFields is null)
+        if (item.JsonType != JsonFieldType.Object || item.NestedFields is null || IsMap(item))
             return MapCSharpType(item, fieldName, output);
 
         var typeName = output.ReserveTypeName(ToPascalCase(fieldName) + "Item");
-        WriteRecord(output, item.NestedFields, typeName);
+        WriteRecord(output, item, typeName);
         return item.IsNullable ? $"{typeName}?" : typeName;
     }
 

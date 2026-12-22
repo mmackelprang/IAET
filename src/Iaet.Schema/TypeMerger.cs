@@ -79,6 +79,7 @@ public static class TypeMerger
             }
         }
 
-        return new MergeResult(JsonTypeMap.FromFields(merged), warnings);
+        var mapValue = maps.Select(m => m.Root.MapValueType).Aggregate(JsonTypeMap.MergeOptional);
+        return new MergeResult(JsonTypeMap.FromFields(merged, mapValue), warnings);
     }
 }
