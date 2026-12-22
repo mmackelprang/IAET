@@ -20,6 +20,19 @@ public sealed class PlaywrightElementQueryable : IElementQueryable
     public async Task<IReadOnlyList<ElementInfo>> QuerySelectorAllAsync(
         string selector, CancellationToken ct = default)
     {
+        try
+        {
+            return await ReadElementsAsync(selector).ConfigureAwait(false);
+        }
+        catch (PlaywrightException ex)
+        {
+            throw new NavigationFailedException(
+                $"{_page.Url} changed while it was being read, for example because it redirects: {ex.Message.Split('\n')[0].Trim()}", ex);
+        }
+    }
+
+    private async Task<IReadOnlyList<ElementInfo>> ReadElementsAsync(string selector)
+    {
         var handles = await _page.QuerySelectorAllAsync(selector).ConfigureAwait(false);
         var results = new List<ElementInfo>(handles.Count);
 
@@ -30,8 +43,8 @@ public sealed class PlaywrightElementQueryable : IElementQueryable
                     tagName: el.tagName.toLowerCase(),
                     text: (el.innerText || el.textContent || '').trim().substring(0, 200),
                     href: el.getAttribute('href'),
-                    id: el.id,
-                    className: el.className
+                    id: CSS.escape(el.getAttribute('id') || ''),
+                    className: CSS.escape(el.classList[0] || '')
                 })",
                 handle).ConfigureAwait(false);
 
@@ -52,17 +65,18 @@ public sealed class PlaywrightElementQueryable : IElementQueryable
         if (!string.IsNullOrWhiteSpace(id))
             return $"#{id}";
 
-        if (!string.IsNullOrWhiteSpace(className))
-        {
-            var firstClass = className!.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
-            return $"{tagName}.{firstClass}";
-        }
-
-        return tagName;
+        return string.IsNullOrWhiteSpace(className) ? tagName : $"{tagName}.{className}";
     }
 
-    /// <summary>Helper record for deserializing the JS evaluation result.</summary>
+    /// <summary>The JS evaluation result. Playwright needs a parameterless constructor and settable properties.</summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812:Avoid uninstantiated internal classes",
         Justification = "Instantiated by JSON deserialization in EvaluateAsync<T>.")]
-    private sealed record ElementData(string TagName, string? Text, string? Href, string? Id, string? ClassName);
+    private sealed class ElementData
+    {
+        public string? TagName { get; set; }
+        public string? Text { get; set; }
+        public string? Href { get; set; }
+        public string? Id { get; set; }
+        public string? ClassName { get; set; }
+    }
 }

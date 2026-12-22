@@ -38,10 +38,7 @@ internal static class ReplayCommand
             var request = await catalog.GetRequestByIdAsync(requestId).ConfigureAwait(false);
 
             if (request is null)
-            {
-                Console.WriteLine($"Request {requestId} not found.");
-                return;
-            }
+                throw new CliException($"Request {requestId} not found.");
 
             if (dryRun)
             {
@@ -75,10 +72,7 @@ internal static class ReplayCommand
             var requests = await catalog.GetRequestsBySessionAsync(sessionId).ConfigureAwait(false);
 
             if (requests.Count == 0)
-            {
-                Console.WriteLine("No requests found for session.");
-                return 0;
-            }
+                throw new CliException("No requests found for session.");
 
             // Group by normalized endpoint; take first request per group
             var representatives = requests

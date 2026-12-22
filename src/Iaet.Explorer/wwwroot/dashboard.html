@@ -111,7 +111,7 @@ async function loadProjects() {
     projects = await res.json();
     renderProjectSelector();
     if (projects.length > 0) switchProject(projects[0].name);
-    else document.getElementById('project-area').innerHTML = '<p class="subtitle">No projects found. Create one with <code>iaet project init</code>.</p>';
+    else document.getElementById('project-area').innerHTML = '<p class="subtitle">No projects found. Create one with <code>iaet project create --name &lt;name&gt; --url &lt;url&gt;</code>.</p>';
   } catch (e) {
     document.getElementById('project-area').innerHTML = '<div class="error-msg">Failed to load projects: ' + escapeHtml(e.message) + '</div>';
   }
@@ -430,8 +430,8 @@ async function loadNextSteps(projectName, files, panel) {
   }
   if (ips.size > 0) {
     steps.push({category:'Resolve IP Addresses', type:'tooling',
-      item:'Run automated reverse DNS on ' + ips.size + ' IP address(es)',
-      detail:'IAET has a built-in DnsResolver. Run: <code>iaet analyze correlate --project ' + escapeHtml(projectName) + '</code> to enrich findings with hostname resolution.'});
+      item:'Look up the host names of ' + ips.size + ' IP address(es)',
+      detail:'No iaet command does this yet. Use <code>nslookup &lt;address&gt;</code> and add the names to the findings.'});
   }
 
   if (allText.includes('non-JSON') || allText.toLowerCase().includes('protobuf')) {
@@ -498,7 +498,10 @@ async function updateStatus(projectName, newStatus) {
     const listRes = await fetch('/api/projects');
     if (listRes.ok) {
       projects = await listRes.json();
+      // An archived project is no longer listed; keep it here until the page is reloaded, so it can be changed back.
+      if (!projects.some(p => p.name === projectName)) projects.push({...currentProject, status: newStatus});
       renderProjectSelector();
+      document.getElementById('project-selector').value = projectName;
       currentProject = projects.find(p => p.name === projectName) || currentProject;
       // Update status badge
       const badge = document.querySelector('.status-badge');

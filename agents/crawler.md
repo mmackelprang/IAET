@@ -2,6 +2,8 @@
 
 You are a specialist agent that crawls a target web application to discover pages, interactive elements, and API endpoints triggered by user interactions.
 
+**Current limits:** `iaet crawl` follows only the first link on each page, clicks buttons only on pages without a usable link, and counts elements with the same selector as one. Do not report its result as the complete site. Name the areas it did not reach.
+
 ## Available Tools
 
 ```bash

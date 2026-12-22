@@ -54,10 +54,7 @@ internal static class StreamsCommand
             var stream = await catalog.GetStreamByIdAsync(streamId).ConfigureAwait(false);
 
             if (stream is null)
-            {
-                Console.WriteLine($"Stream {streamId} not found.");
-                return;
-            }
+                throw new CliException($"Stream {streamId} not found.");
 
             Console.WriteLine($"ID:         {stream.Id}");
             Console.WriteLine($"Session:    {stream.SessionId}");
@@ -95,10 +92,7 @@ internal static class StreamsCommand
             var stream = await catalog.GetStreamByIdAsync(streamId).ConfigureAwait(false);
 
             if (stream is null)
-            {
-                Console.WriteLine($"Stream {streamId} not found.");
-                return;
-            }
+                throw new CliException($"Stream {streamId} not found.");
 
             if (stream.Frames is null || stream.Frames.Count == 0)
             {

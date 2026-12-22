@@ -8,6 +8,7 @@ using Iaet.Android.Bluetooth;
 using Iaet.Android.Decompilation;
 using Iaet.Android.Extractors;
 using Iaet.Core.Abstractions;
+using Iaet.Projects;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
@@ -20,6 +21,30 @@ internal static class ApkCommand
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
+
+    /// <summary>What identifies an entry, by the name of its list. The fields left out are the ones people correct.</summary>
+    private static readonly Dictionary<string, string[]> EntryIdentity = new(StringComparer.Ordinal)
+    {
+        ["endpoints"] = ["signature"],
+        ["entries"] = ["name", "type", "source", "line"],
+        ["pinnedDomains"] = ["domain"],
+        ["services"] = ["uuid"],
+        ["characteristics"] = ["uuid"],
+        // Network flows and BLE flows; a field that a flow does not have counts as equal.
+        ["flows"] = ["sourceType", "sourceFile", "responseHandler", "targetVariable", "characteristicUuid", "callbackLocation", "variable", "parsing", "uiBinding"],
+    };
+
+    /// <summary>Adds results to a knowledge file without losing what people or agents wrote there.</summary>
+    private static async Task SaveKnowledgeAsync(string knowledgeDir, string file, object content, bool refreshFacts = true)
+    {
+        var kept = await KnowledgeMerger.MergeFileAsync(
+            Path.Combine(knowledgeDir, file),
+            JsonSerializer.SerializeToNode(content, JsonOptions)!.AsObject(),
+            EntryIdentity,
+            refreshFacts).ConfigureAwait(false);
+        foreach (var line in kept)
+            Console.WriteLine($"  {line}");
+    }
 
     internal static Command Create(IServiceProvider services)
     {
@@ -55,10 +80,12 @@ internal static class ApkCommand
             var config = await projectStore.LoadAsync(project).ConfigureAwait(false);
 
             if (config is null)
-            {
-                Console.WriteLine($"Project '{project}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{project}' not found.");
+
+            if (!apkFile.Exists)
+                throw new CliException($"APK not found: {apkFile.FullName}");
+            if (mapping is { Exists: false })
+                throw new CliException($"Mapping file not found: {mapping.FullName}");
 
             var projectDir = projectStore.GetProjectDirectory(project);
             var apkDir = Path.Combine(projectDir, "apk");
@@ -87,8 +114,7 @@ internal static class ApkCommand
             }
             catch (InvalidOperationException ex)
             {
-                Console.WriteLine($"Decompilation failed: {ex.Message} Run 'iaet doctor' to check the installed tools.");
-                return;
+                throw new CliException($"Decompilation failed: {ex.Message} Run 'iaet doctor' to check the installed tools.", ex);
             }
 
             if (result.Success)
@@ -101,11 +127,18 @@ internal static class ApkCommand
             }
             else
             {
-                Console.WriteLine($"Decompilation failed: {result.ErrorMessage}");
+                throw new CliException($"Decompilation failed: {result.ErrorMessage}");
             }
         });
 
         return decompileCmd;
+    }
+
+    /// <summary>A failed decompile leaves an empty folder behind; analyzing that would report results for nothing.</summary>
+    private static void EnsureDecompiled(string decompiledDir)
+    {
+        if (!Directory.Exists(decompiledDir) || !Directory.EnumerateFiles(decompiledDir, "*.java", SearchOption.AllDirectories).Any())
+            throw new CliException($"No decompiled source found in {decompiledDir}, so nothing was analyzed. Run 'iaet apk decompile' first.");
     }
 
     private static Command CreateAnalyzeCmd(IServiceProvider services)
@@ -127,20 +160,13 @@ internal static class ApkCommand
             var config = await projectStore.LoadAsync(project).ConfigureAwait(false);
 
             if (config is null)
-            {
-                Console.WriteLine($"Project '{project}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{project}' not found.");
 
             var projectDir = projectStore.GetProjectDirectory(project);
             var decompiledDir = Path.Combine(projectDir, "apk", "decompiled");
             var resourcesDir = Path.Combine(projectDir, "apk", "resources");
 
-            if (!Directory.Exists(decompiledDir))
-            {
-                Console.WriteLine("No decompiled source found. Run 'iaet apk decompile' first.");
-                return;
-            }
+            EnsureDecompiled(decompiledDir);
 
             Console.WriteLine("Analyzing decompiled source...");
 
@@ -211,9 +237,7 @@ internal static class ApkCommand
                 }).ToList(),
             };
 #pragma warning restore CA1308
-            await File.WriteAllTextAsync(
-                Path.Combine(knowledgeDir, "endpoints.json"),
-                JsonSerializer.Serialize(endpointsObj, JsonOptions)).ConfigureAwait(false);
+            await SaveKnowledgeAsync(knowledgeDir, "endpoints.json", endpointsObj).ConfigureAwait(false);
 
             // permissions.json
             var permObj = new
@@ -226,9 +250,7 @@ internal static class ApkCommand
                 exportedServices = manifest.ExportedServices,
                 exportedReceivers = manifest.ExportedReceivers,
             };
-            await File.WriteAllTextAsync(
-                Path.Combine(knowledgeDir, "permissions.json"),
-                JsonSerializer.Serialize(permObj, JsonOptions)).ConfigureAwait(false);
+            await SaveKnowledgeAsync(knowledgeDir, "permissions.json", permObj, manifest.PackageName != "unknown").ConfigureAwait(false);
 
             // network-security.json
             var nsObj = new
@@ -237,9 +259,7 @@ internal static class ApkCommand
                 cleartextDomains = netSecurity.CleartextPermittedDomains,
                 pinnedDomains = netSecurity.PinnedDomains.Select(d => new { d.Domain, d.Pins }),
             };
-            await File.WriteAllTextAsync(
-                Path.Combine(knowledgeDir, "network-security.json"),
-                JsonSerializer.Serialize(nsObj, JsonOptions)).ConfigureAwait(false);
+            await SaveKnowledgeAsync(knowledgeDir, "network-security.json", nsObj, File.Exists(nscPath)).ConfigureAwait(false);
 
             // auth.json: where credentials are, not what they are. Knowledge files are shared, secrets are not.
             var authObj = new
@@ -253,9 +273,7 @@ internal static class ApkCommand
                     line = a.LineNumber,
                 }).ToList(),
             };
-            await File.WriteAllTextAsync(
-                Path.Combine(knowledgeDir, "auth.json"),
-                JsonSerializer.Serialize(authObj, JsonOptions)).ConfigureAwait(false);
+            await SaveKnowledgeAsync(knowledgeDir, "auth.json", authObj).ConfigureAwait(false);
 
             // network-data-flows.json (when --trace-dataflow is enabled)
             if (traceDataflow && networkFlows.Count > 0)
@@ -276,9 +294,7 @@ internal static class ApkCommand
                     }).ToList(),
                 };
 #pragma warning restore CA1308
-                await File.WriteAllTextAsync(
-                    Path.Combine(knowledgeDir, "network-data-flows.json"),
-                    JsonSerializer.Serialize(flowsObj, JsonOptions)).ConfigureAwait(false);
+                await SaveKnowledgeAsync(knowledgeDir, "network-data-flows.json", flowsObj).ConfigureAwait(false);
             }
 
             // Auto-generate diagrams from analysis results
@@ -351,19 +367,15 @@ internal static class ApkCommand
             var config = await projectStore.LoadAsync(project).ConfigureAwait(false);
 
             if (config is null)
-            {
-                Console.WriteLine($"Project '{project}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{project}' not found.");
 
             var projectDir = projectStore.GetProjectDirectory(project);
             var decompiledDir = Path.Combine(projectDir, "apk", "decompiled");
 
-            if (!Directory.Exists(decompiledDir))
-            {
-                Console.WriteLine("No decompiled source found. Run 'iaet apk decompile' first.");
-                return;
-            }
+            EnsureDecompiled(decompiledDir);
+
+            if (hciLogFile is { Exists: false })
+                throw new CliException($"HCI log not found: {hciLogFile.FullName}");
 
             Console.WriteLine("Scanning for BLE services...");
             var result = BleServiceExtractor.ExtractFromDirectory(decompiledDir);
@@ -487,9 +499,7 @@ internal static class ApkCommand
 #pragma warning restore CA1308
 
             var outputPath = Path.Combine(knowledgeDir, "bluetooth.json");
-            await File.WriteAllTextAsync(
-                outputPath,
-                JsonSerializer.Serialize(bleObj, JsonOptions)).ConfigureAwait(false);
+            await SaveKnowledgeAsync(knowledgeDir, "bluetooth.json", bleObj).ConfigureAwait(false);
 
             if (traceDataflow && bleFlows.Count > 0)
             {
@@ -509,9 +519,7 @@ internal static class ApkCommand
                 };
 #pragma warning restore CA1308
                 var flowsPath = Path.Combine(knowledgeDir, "ble-data-flows.json");
-                await File.WriteAllTextAsync(
-                    flowsPath,
-                    JsonSerializer.Serialize(flowsObj, JsonOptions)).ConfigureAwait(false);
+                await SaveKnowledgeAsync(knowledgeDir, "ble-data-flows.json", flowsObj).ConfigureAwait(false);
                 Console.WriteLine($"BLE data flows written to: {flowsPath}");
             }
 
@@ -551,6 +559,8 @@ internal static class ApkCommand
             if (result.Services.Count > 0 || result.Characteristics.Count > 0)
                 Console.WriteLine($"  Diagrams:    {diagramsDir}");
             Console.WriteLine($"BLE analysis written to: {outputPath}");
+            if (hciResult is { Errors.Count: > 0 })
+                throw new CliException($"The HCI log could not be read ({string.Join("; ", hciResult.Errors)}). Only the static results were written.");
         });
 
         return bleCmd;
