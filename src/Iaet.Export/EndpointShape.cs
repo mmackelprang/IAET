@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Iaet.Catalog;
 using Iaet.Core.Models;
@@ -69,7 +70,7 @@ internal sealed partial record EndpointShape
                     g.Where(r => !string.IsNullOrEmpty(r.ResponseBody))
                         .GroupBy(r => MediaTypeOf(r.ResponseHeaders, r.ResponseBody!), StringComparer.OrdinalIgnoreCase)
                         .OrderBy(m => m.Key, StringComparer.Ordinal)
-                        .Select(m => new MediaShape(m.Key, m.Any(r => LooksLikeJson(r.ResponseBody!))))
+                        .Select(m => new MediaShape(m.Key, m.Any(r => IsJson(m.Key, r.ResponseBody!)), []))
                         .ToList(),
                     schemaStatuses.Contains(g.Key)))
                 .ToList(),
@@ -82,18 +83,32 @@ internal sealed partial record EndpointShape
         if (withBody.Count == 0)
             return null;
 
-        // One endpoint nearly always has one media type; take the most common if it has more
-        var mediaType = withBody
+        var media = withBody
             .GroupBy(r => MediaTypeOf(r.RequestHeaders, r.RequestBody!), StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(g => g.Count())
-            .First()
-            .Key;
+            .Select(g => new MediaShape(
+                g.Key,
+                g.Any(r => IsJson(g.Key, r.RequestBody!)),
+                string.Equals(g.Key, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase)
+                    ? g.SelectMany(r => FormBodyFieldNames(r.RequestBody!)).Distinct(StringComparer.Ordinal).ToList()
+                    : []))
+            .ToList();
 
-        var fields = string.Equals(mediaType, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase)
-            ? withBody.SelectMany(r => FormFieldNames(r.RequestBody!)).Distinct(StringComparer.Ordinal).ToList()
+        return new BodyShape(media, withBody.Count == observed.Count);
+    }
+
+    /// <summary>
+    /// Field names of a form body. A body that has anything else than <c>name=value</c> pairs is not a form, whatever
+    /// its header says, and its parts can be captured values. So it has none.
+    /// </summary>
+    private static List<string> FormBodyFieldNames(string body)
+    {
+        var parts = body.Split('&', StringSplitOptions.RemoveEmptyEntries);
+        var names = FormFieldNames(body).ToList();
+        return !LooksLikeJson(body) && Array.TrueForAll(parts, p => p.Contains('=', StringComparison.Ordinal))
+            && names.Count == parts.Count(p => p.Split('=', 2)[1].Trim('=').Length > 0)
+            ? names
             : [];
-
-        return new BodyShape(mediaType, withBody.Count == observed.Count, fields);
     }
 
     private static string QueryOf(string url)
@@ -107,13 +122,14 @@ internal sealed partial record EndpointShape
 
     /// <summary>
     /// Names from a query string or form body. A part without a value is skipped, because it can be a
-    /// bare token rather than a name.
+    /// bare token rather than a name. So is one whose name has characters that names do not have.
     /// </summary>
     private static IEnumerable<string> FormFieldNames(string encoded) =>
         encoded.Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(part => part.Split('=', 2))
-            .Where(pair => pair.Length == 2 && pair[0].Length is > 0 and <= 64 && pair[1].Trim('=').Length > 0)
-            .Select(pair => Uri.UnescapeDataString(pair[0].Replace('+', ' ')));
+            .Where(pair => pair.Length == 2 && pair[1].Trim('=').Length > 0)
+            .Select(pair => Uri.UnescapeDataString(pair[0].Replace('+', ' ')))
+            .Where(name => FieldNamePattern().IsMatch(name));
 
     private static string MediaTypeOf(Dictionary<string, string> headers, string body)
     {
@@ -129,16 +145,42 @@ internal sealed partial record EndpointShape
         return text.StartsWith("{") || text.StartsWith("[") || text.StartsWith(")]}'");
     }
 
+    private static bool IsJson(string mediaType, string body)
+    {
+        if (LooksLikeJson(body))
+            return true;
+
+        // Bare values such as true or 42 are only JSON when the header says so
+        if (!mediaType.EndsWith("/json", StringComparison.OrdinalIgnoreCase) && !mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // A letter first, then no spaces, quotes, colons, braces or "@", and no long number: those are values
+    [GeneratedRegex(@"^(?!.*[0-9]{6})[\p{L}_$][\p{L}\p{N}_$.\-\[\]]{0,63}\z")]
+    private static partial Regex FieldNamePattern();
+
     [GeneratedRegex(@"\{[^{}/]*\}")]
     private static partial Regex PathParameterPattern();
 }
 
-/// <param name="MediaType">The media type sent.</param>
+/// <param name="Media">The media types sent, the most common one first.</param>
 /// <param name="AlwaysSent">Whether every captured request had a body.</param>
-/// <param name="FormFields">Field names of a URL-encoded form.</param>
-internal sealed record BodyShape(string MediaType, bool AlwaysSent, IReadOnlyList<string> FormFields);
+internal sealed record BodyShape(IReadOnlyList<MediaShape> Media, bool AlwaysSent);
 
-internal sealed record MediaShape(string MediaType, bool IsJson);
+/// <param name="MediaType">The media type.</param>
+/// <param name="IsJson">Whether some bodies of this type were JSON.</param>
+/// <param name="FormFields">Field names of a URL-encoded form.</param>
+internal sealed record MediaShape(string MediaType, bool IsJson, IReadOnlyList<string> FormFields);
 
 /// <param name="Status">The observed status code.</param>
 /// <param name="Media">The media types of the bodies seen with that status.</param>

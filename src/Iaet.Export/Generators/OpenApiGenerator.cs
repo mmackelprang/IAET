@@ -38,15 +38,18 @@ public static class OpenApiGenerator
         sb.AppendLine("servers:");
 
         var baseUrl = ExtractBaseUrl(ctx);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"  - url: '{baseUrl}'");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  - url: {Quote(baseUrl)}");
     }
 
     private static string ExtractBaseUrl(ExportContext ctx)
     {
-        if (ctx.Requests.Count == 0)
+        // Sessions also have data: URLs and the like, which name no server
+        var uri = ctx.Requests
+            .Select(r => Uri.TryCreate(r.Url, UriKind.Absolute, out var parsed) ? parsed : null)
+            .FirstOrDefault(u => u?.Scheme == Uri.UriSchemeHttps || u?.Scheme == Uri.UriSchemeHttp);
+        if (uri is null)
             return "https://localhost";
 
-        var uri = new Uri(ctx.Requests[0].Url);
         return string.Create(CultureInfo.InvariantCulture, $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? string.Empty : $":{uri.Port}")}");
     }
 
@@ -118,26 +121,36 @@ public static class OpenApiGenerator
         if (body.AlwaysSent)
             sb.AppendLine("        required: true");
         sb.AppendLine("        content:");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"          {Quote(body.MediaType)}:");
-        sb.AppendLine("            schema:");
-
-        if (!string.IsNullOrWhiteSpace(schema?.OpenApiFragment))
+        foreach (var media in body.Media)
         {
-            AppendIndented(sb, schema.OpenApiFragment, "              ");
-        }
-        else if (body.FormFields.Count > 0)
-        {
-            sb.AppendLine("              type: object");
-            sb.AppendLine("              properties:");
-            foreach (var field in body.FormFields)
+            if (media.IsJson && string.IsNullOrWhiteSpace(schema?.OpenApiFragment))
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"                {Quote(field)}:");
-                sb.AppendLine("                  type: string");
+                // JSON whose shape was not inferred: claim nothing about it
+                sb.AppendLine(CultureInfo.InvariantCulture, $"          {Quote(media.MediaType)}: {{}}");
+                continue;
             }
-        }
-        else
-        {
-            sb.AppendLine("              type: string");
+
+            sb.AppendLine(CultureInfo.InvariantCulture, $"          {Quote(media.MediaType)}:");
+            sb.AppendLine("            schema:");
+
+            if (media.IsJson)
+            {
+                AppendSchema(sb, schema!, "              ");
+            }
+            else if (media.FormFields.Count > 0)
+            {
+                sb.AppendLine("              type: object");
+                sb.AppendLine("              properties:");
+                foreach (var field in media.FormFields)
+                {
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"                {Quote(field)}:");
+                    sb.AppendLine("                  type: string");
+                }
+            }
+            else
+            {
+                sb.AppendLine("              type: string");
+            }
         }
     }
 
@@ -204,22 +217,30 @@ public static class OpenApiGenerator
         foreach (var (key, name) in schemaNames)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"    {name}:");
-            AppendIndented(sb, ctx.SchemasByEndpoint[key].OpenApiFragment, "      ");
+            AppendSchema(sb, ctx.SchemasByEndpoint[key], "      ");
         }
     }
 
-    private static void AppendIndented(StringBuilder sb, string fragment, string indent)
+    /// <summary>Writes a schema fragment and what the inference was not sure about.</summary>
+    private static void AppendSchema(StringBuilder sb, SchemaResult schema, string indent)
     {
-        foreach (var line in fragment.Split('\n'))
+        foreach (var line in schema.OpenApiFragment.Split('\n'))
         {
             var trimmed = line.TrimEnd('\r');
             if (trimmed.Length > 0)
                 sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}{trimmed}");
         }
+
+        if (schema.Warnings.Count == 0)
+            return;
+
+        sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}x-iaet-warnings:");
+        foreach (var warning in schema.Warnings)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}  - {Quote(warning)}");
     }
 
     private static string Quote(string value) =>
-        value.Any(char.IsControl)
+        value.Any(ch => char.IsControl(ch) || ch is '\u2028' or '\u2029')
             ? JsonSerializer.Serialize(value)
             : $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
 
@@ -237,7 +258,7 @@ public static class OpenApiGenerator
         "HEAD"    => "head",
         "OPTIONS" => "options",
         "TRACE"   => "trace",
-        _         => method,
+        _         => Quote(method),
     };
 
     /// <summary>

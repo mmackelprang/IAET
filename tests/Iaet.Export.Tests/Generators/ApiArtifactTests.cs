@@ -4,6 +4,8 @@ using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Export.Generators;
 using Iaet.Schema;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using NSubstitute;
 
 namespace Iaet.Export.Tests.Generators;
@@ -36,11 +38,11 @@ public class ApiArtifactTests
             Request("POST", "/api/users", """{"name":"Al"}""", contentType: "application/json; charset=utf-8")));
 
         code.Should().Contain(
-            "GetApiUsersIdPostsIdAsync(string id, string id2, string? @class = null, string? pageSize = null, CancellationToken ct = default)");
-        code.Should().Contain("""$"/api/users/{Uri.EscapeDataString(id)}/posts/{Uri.EscapeDataString(id2)}" + BuildQuery(""");
+            "GetApiUsersIdPostsIdAsync(string id, string id2, string? @class = null, string? pageSize = null, global::System.Threading.CancellationToken ct = default)");
+        code.Should().Contain("""$"/api/users/{(global::System.Uri.EscapeDataString(id))}/posts/{(global::System.Uri.EscapeDataString(id2))}" + BuildQuery(""");
         code.Should().Contain("""("page-size", pageSize)""");
-        code.Should().Contain("PostApiUsersAsync(string body, CancellationToken ct = default)");
-        code.Should().Contain("""request.Content = new StringContent(body, Encoding.UTF8, "application/json");""");
+        code.Should().Contain("PostApiUsersAsync(string body, global::System.Threading.CancellationToken ct = default)");
+        code.Should().Contain("""request.Content = new global::System.Net.Http.StringContent(body, global::System.Text.Encoding.UTF8, "application/json");""");
         code.Should().NotContain("FAKETOKEN").And.NotContain("\"Al\"");
     }
 
@@ -52,8 +54,8 @@ public class ApiArtifactTests
             Request("POST", "/a"),
             Request("POST", "/up", "--b", contentType: "multipart/form-data; boundary=b")));
 
-        code.Should().Contain("PostAAsync(string? body = null, CancellationToken").And.Contain("if (body is not null)");
-        code.Should().Contain("PostUpAsync(HttpContent body, CancellationToken").And.Contain("request.Content = body;");
+        code.Should().Contain("PostAAsync(string? body = null, global::System.Threading.CancellationToken").And.Contain("if (body is not null)");
+        code.Should().Contain("PostUpAsync(global::System.Net.Http.HttpContent body, global::System.Threading.CancellationToken").And.Contain("request.Content = body;");
     }
 
     [Fact]
@@ -158,6 +160,94 @@ public class ApiArtifactTests
 
         yaml.Should().Contain("'application/x-www-form-urlencoded':").And.Contain("'user':").And.Contain("'f.req':");
         yaml.Should().NotContain("SECRETVALUE").And.NotContain("bob");
+    }
+
+    [Theory]
+    [InlineData("{\"pw\":\"HUNTER2\"}\n{\"q\":\"a=b\"}")]
+    [InlineData("hello bob@example.com pw HUNTER2&x=1")]
+    [InlineData("{\"next\":\"https://example.com/?a=1&HUNTER2=1\"}")]
+    [InlineData("note=1&my HUNTER2=1")]
+    public async Task OpenApi_BodyThatIsNoForm_ListsNoFieldNames(string body)
+    {
+        var yaml = OpenApiGenerator.Generate(await LoadAsync(
+            Request("POST", "/login", body, contentType: "application/x-www-form-urlencoded")));
+
+        yaml.Should().Contain("'application/x-www-form-urlencoded':").And.NotContain("HUNTER2").And.NotContain("pw");
+    }
+
+    [Fact]
+    public async Task OpenApi_KeysThatAreData_AreNotWritten()
+    {
+        var yaml = OpenApiGenerator.Generate(await LoadAsync(
+            Request("POST", "/c", """{"contacts":{"+15550100":{"n":"x"},"bob@example.com":{"n":"y"}}}""", """{"+15550100":1}""")));
+
+        yaml.Should().Contain("additionalProperties:").And.NotContain("5550100").And.NotContain("bob@");
+    }
+
+    [Theory]
+    [InlineData("true", "boolean")]
+    [InlineData("42", "number")]
+    [InlineData("null", "'null'")]
+    public async Task OpenApi_SingleJsonValues_KeepTheirType(string body, string type)
+    {
+        var yaml = Normalize(OpenApiGenerator.Generate(await LoadAsync(Request("GET", "/v", response: body))));
+
+        yaml.Should().Contain("$ref: '#/components/schemas/GETV'").And.Contain($"    GETV:\n      type: {type}\n");
+    }
+
+    [Fact]
+    public async Task EveryMediaTypeAndWarning_ReachesBothOutputs()
+    {
+        var ctx = await LoadAsync(
+            Request("POST", "/m", """{"a":1}""", """["a","b"]"""),
+            Request("POST", "/m", """["a",1,null]"""),
+            Request("POST", "/m", "x=1&y=2", contentType: "application/x-www-form-urlencoded"));
+
+        var yaml = Normalize(OpenApiGenerator.Generate(ctx));
+        yaml.Should().Contain("          'application/json':\n            schema:\n              type: object\n");
+        yaml.Should().Contain("              x-iaet-warnings:\n                - 'Some bodies are JSON arrays or single values.");
+        yaml.Should().Contain("          'application/x-www-form-urlencoded':\n            schema:\n              type: object\n              properties:\n                'x':");
+        yaml.Should().Contain("      x-iaet-warnings:\n        - 'The body can be a list, or fields identified by position");
+
+        var code = CSharpClientGenerator.Generate(ctx);
+        code.Should().Contain("string body, string contentType = \"application/json\", ").And.Contain("Encoding.UTF8, contentType)");
+        code.Should().Contain("// Warning: The body can be a list").And.Contain("// Warning about the request body: Some bodies are");
+    }
+
+    [Theory]
+    [InlineData("TestApp")]
+    [InlineData("System")]
+    [InlineData("Foo.Uri.Encoding")]
+    [InlineData("my.System.app")]
+    [InlineData("42 await.new")]
+    public async Task Client_Compiles(string target)
+    {
+        const string Injection = "\n\u0085\u2028\u2029public class Evil { \"{0} {id} {";
+        var odd = Request("1X", "/x");
+        var ctx = await LoadAsync(
+            target,
+            Request("GET", "/a?await=1&async=2&class=3&body=4&ct=5&contentType=6&na%0Ame=7&_=8&a[b]=9", response: """[{"a":1,"System":{"x":1}}]"""),
+            Request("GET", "/a\u2028public class Evil{}/{/1", response: """{"a":1}"""),
+            odd with { Url = "relative" + Injection, ResponseBody = """{"a":1}""" },
+            Request("GET\npublic class Evil{}//", "/y", response: """["https://example.com/\nint x;",1,null,[["a",1]]]"""),
+            Request("POST", "/p", """{"a\nb":1}""", """{"class":1,"a\nb":{"1234567":[null]},"IReadOnlyList":{"r":[1]},"":[[1,"a"],[2,"b"]]}"""),
+            Request("POST", "/p", "x=1", contentType: "text/plain"),
+            Request("GET", "/d", response: """{"+15550100":{"a":[1]}}"""),
+            Request("GET", "/v", response: "true"),
+            Request("GET", "/v", response: "1"));
+
+        var code = CSharpClientGenerator.Generate(ctx);
+
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Where(p => Path.GetFileName(p).StartsWith("System.", StringComparison.Ordinal))
+            .Select(p => MetadataReference.CreateFromFile(p));
+        var compilation = CSharpCompilation.Create(
+            "client", [CSharpSyntaxTree.ParseText(code)], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        compilation.GetDiagnostics().Where(d => d.Severity >= DiagnosticSeverity.Warning).Should().BeEmpty();
+        compilation.GetSymbolsWithName("Evil", SymbolFilter.Type).Should().BeEmpty();
+        OpenApiGenerator.Generate(ctx).Split('\n', '\u0085', '\u2028', '\u2029')
+            .Should().NotContain(l => l.StartsWith("public", StringComparison.Ordinal));
     }
 
     // ------------------------------------------------------------------ helpers

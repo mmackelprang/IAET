@@ -1,14 +1,15 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Iaet.Export;
 
 /// <summary>Turns captured names into C# identifiers.</summary>
-internal static class CSharpNames
+internal static partial class CSharpNames
 {
     private static readonly HashSet<string> Keywords = new(StringComparer.Ordinal)
     {
-        "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const",
+        "abstract", "as", "await", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const",
         "continue", "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern",
         "false", "finally", "fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "int", "interface",
         "internal", "is", "lock", "long", "namespace", "new", "null", "object", "operator", "out", "override",
@@ -54,6 +55,12 @@ internal static class CSharpNames
             return "_" + name;
         return Keywords.Contains(name) ? "@" + name : name;
     }
+
+    /// <summary>Makes captured text safe for a <c>//</c> comment, which ends at any of these line breaks.</summary>
+    public static string ToComment(string text) => LineBreakPattern().Replace(text, " ");
+
+    [GeneratedRegex(@"[\r\n\u0085\u2028\u2029]+")]
+    private static partial Regex LineBreakPattern();
 
     /// <summary>
     /// Returns <paramref name="name"/>, shortened if it is very long, with a number added when it is taken.
