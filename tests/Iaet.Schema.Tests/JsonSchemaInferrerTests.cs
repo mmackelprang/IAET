@@ -185,18 +185,34 @@ public class JsonSchemaInferrerTests
     [InlineData("""["+15550100","tok1","Bob"]""", """["+15550101","tok2","Al"]""")]
     [InlineData("""["a","b","c"]""", null)]
     [InlineData("""[["t.1","hi"],["t.2","yo"]]""", null)]
+    // Protojson leaves out unset fields at the end, so different lengths prove nothing
+    [InlineData("""["a","b","c"]""", """["d"]""")]
+    [InlineData("""["+15550100","tok","Bob"]""", """["+15550101","tok2"]""")]
+    [InlineData("""["+15550100","tok","Bob","a","b","c","d","e","f"]""", """["+15550101","tok","Al"]""")]
+    [InlineData("""[["t.1","hi","x"],["t.2","yo"]]""", """[["t.3","a"]]""")]
     public async Task InferAsync_ArrayThatFitsBothReadings_SaysSo(string first, string? second)
     {
         var result = await new JsonSchemaInferrer().InferAsync(second is null ? [first] : [first, second]);
 
         result.Warnings.Should().ContainSingle().Which.Should().Contain("list").And.Contain("position");
         result.JsonSchema.Should().NotContain("minItems").And.NotContain("maxItems");
+        result.CSharpRecord.Should().Contain("but also fields identified by position").And.NotContain("Deserialize");
+    }
+
+    [Theory]
+    [InlineData("""["a","b","c"]""", true)]
+    [InlineData("[[1,2],[3,4]]", false)]
+    public async Task InferAsync_AmbiguousTable_GetsNoAdviceToCompareSamples(string body, bool expected)
+    {
+        var result = await new JsonSchemaInferrer().InferAsync([body]);
+
+        result.Warnings.Should().ContainSingle().Which.Contains("Compare the samples", StringComparison.Ordinal).Should().Be(expected);
     }
 
     [Fact]
-    public async Task InferAsync_ArraysOfDifferentLengthAndOneType_AreAListWithoutWarning()
+    public async Task InferAsync_LongArraysOfDifferentLengthAndOneType_AreAListWithoutWarning()
     {
-        var result = await new JsonSchemaInferrer().InferAsync(["""["a","b","c"]""", """["d"]"""]);
+        var result = await new JsonSchemaInferrer().InferAsync(["""["a","b2","c","d","e","f","g","h","i","j"]""", """["d"]"""]);
 
         result.CSharpRecord.Should().Contain("IReadOnlyList<string>");
         result.Warnings.Should().BeEmpty();
@@ -267,7 +283,18 @@ public class JsonSchemaInferrerTests
     [InlineData("0f8fad5b-d9cb-469f-a165-70867728950e")]
     [InlineData("2026-12-20")]
     [InlineData("user_1234567")]
-    [InlineData("a1Bc2De3FgHiJkLm")]
+    [InlineData("mailto:bob@example.com")]
+    [InlineData("Bob <bob@mail.example.co.uk>")]
+    [InlineData("bob@example.com/phone")]
+    [InlineData("bob@microsoft.com")]
+    [InlineData("bob%40example.com")]
+    [InlineData("tel:+15550100")]
+    [InlineData("tel:(555) 010-0100")]
+    [InlineData("tel:555.010.0100")]
+    [InlineData("https://example.com/a?t=x")]
+    [InlineData("https://bob:x@example.com/")]
+    [InlineData("https://example.com/items/a1Bc2De3FgHiJkLm")]
+    [InlineData("https://example.com/items/0f8fad5b-d9cb-469f-a165-70867728950e/x")]
     public async Task InferAsync_KeysThatAreData_BecomeAdditionalProperties(string key)
     {
         var result = await new JsonSchemaInferrer().InferAsync(
@@ -278,7 +305,52 @@ public class JsonSchemaInferrerTests
             .GetProperty("properties").GetProperty("n").GetProperty("type").GetString().Should().Be("string");
         result.OpenApiFragment.Should().Contain("    additionalProperties:");
         result.CSharpRecord.Should().Contain("IReadOnlyDictionary<string, ContactsItem> Contacts");
-        (result.JsonSchema + result.OpenApiFragment + result.CSharpRecord).Should().NotContain(key + "\"").And.NotContain(key + ":");
+        result.Warnings.Should().ContainSingle().Which.Should().StartWith("1 object key looks like captured data");
+        (result.JsonSchema + result.OpenApiFragment + result.CSharpRecord + string.Concat(result.Warnings))
+            .Should().NotContain(key + "\"").And.NotContain(key + ":").And.NotContain("example.c").And.NotContain("5550100");
+    }
+
+    [Theory]
+    [InlineData("""{"m":{"a1Bc2De3FgHiJkLm":1,"x9Yz8Wv7UtSrQpOn":2},"ok":1}""", null)]
+    [InlineData("""{"m":{"a1Bc2De3FgHiJkLm":1},"ok":1}""", """{"m":{"x9Yz8Wv7UtSrQpOn":2},"ok":1}""")]
+    public async Task InferAsync_SeveralKeysLikeGeneratedIds_AreData(string first, string? second)
+    {
+        var result = await new JsonSchemaInferrer().InferAsync(second is null ? [first] : [first, second]);
+
+        result.CSharpRecord.Should().Contain("IReadOnlyDictionary<string, double> M, double Ok", "no sample had null");
+        result.Warnings.Should().ContainSingle().Which.Should().StartWith("2 object keys look");
+    }
+
+    [Fact]
+    public async Task InferAsync_GeneratedIdsWithATypeConflict_AreNotInTheWarnings()
+    {
+        var result = await new JsonSchemaInferrer().InferAsync(
+            ["""{"a1Bc2De3FgHiJkLm":1,"x9Yz8Wv7UtSrQpOn":2}""", """{"a1Bc2De3FgHiJkLm":"s"}"""]);
+
+        result.Warnings.Should().HaveCount(2).And.NotContain(w => w.Contains("a1Bc2", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"m":{"1001":"a","1002":5}}""", null)]
+    [InlineData("""{"m":{"1001":"a"}}""", """{"m":{"1002":5}}""")]
+    public async Task InferAsync_DataKeysWithValuesOfDifferentTypes_NameNoType(string first, string? second)
+    {
+        var result = await new JsonSchemaInferrer().InferAsync(second is null ? [first] : [first, second]);
+
+        using var schema = JsonDocument.Parse(result.JsonSchema);
+        schema.RootElement.GetProperty("properties").GetProperty("m").GetProperty("additionalProperties").GetRawText().Should().Be("{}");
+        result.OpenApiFragment.ReplaceLineEndings("\n").Should().Contain("    additionalProperties:\n      {}\n");
+        result.CSharpRecord.Should().Contain("IReadOnlyDictionary<string, object?> M");
+        result.Warnings.Should().Contain(w => w.Contains("'m.*'", StringComparison.Ordinal)).And.Contain(w => w.StartsWith("2 object keys", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InferAsync_DataKeysWithOneTypeAndNull_KeepTheType()
+    {
+        var result = await new JsonSchemaInferrer().InferAsync(["""{"1001":null,"1002":5}"""]);
+
+        result.CSharpRecord.Should().Contain("IReadOnlyDictionary<string, double?>");
+        result.Warnings.Should().ContainSingle();
     }
 
     [Theory]
@@ -288,12 +360,36 @@ public class JsonSchemaInferrerTests
     [InlineData("@type")]
     [InlineData("iso8601DateFormatted")]
     [InlineData("deadline")]
+    [InlineData("@odata.context")]
+    [InlineData("@odata.nextLink")]
+    [InlineData("@odata.type")]
+    [InlineData("manager@odata.bind")]
+    [InlineData("status@OData.Community.Display.V1.FormattedValue")]
+    [InlineData("_owner_value@Microsoft.Dynamics.CRM.lookuplogicalname")]
+    [InlineData("@microsoft.graph.downloadUrl")]
+    [InlineData("file@microsoft.graph.downloadUrl")]
+    [InlineData("h264_1080p_60fps")]
+    [InlineData("sha256_v1_base64")]
+    [InlineData("a1Bc2De3FgHiJkLm")]
+    [InlineData("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name")]
+    [InlineData("http://schemas.microsoft.com/identity/claims/objectidentifier")]
+    [InlineData("http://schemas.example.org/2009-09-01/name")]
+    [InlineData("urn:oid:1.3.6.1.4.1.5923.1.1.1.7")]
     public async Task InferAsync_KeysThatAreNames_StayProperties(string key)
     {
         var result = await new JsonSchemaInferrer().InferAsync([$$"""{"{{key}}":1}"""]);
 
         using var schema = JsonDocument.Parse(result.JsonSchema);
         schema.RootElement.GetProperty("properties").TryGetProperty(key, out _).Should().BeTrue();
+        result.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task InferAsync_SimilarNamesOfSeveralParts_StayProperties()
+    {
+        var result = await new JsonSchemaInferrer().InferAsync(["""{"h264_1080p_60fps":1,"h265_2160p_30fps":2,"vp9_1440p_60fps_v2":3}"""]);
+
+        result.JsonSchema.Should().Contain("h264_1080p_60fps").And.Contain("h265_2160p_30fps").And.NotContain("additionalProperties");
     }
 
     [Fact]

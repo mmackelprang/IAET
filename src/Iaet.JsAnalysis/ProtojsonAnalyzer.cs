@@ -45,7 +45,7 @@ public static class ProtojsonAnalyzer
     /// Decides whether root arrays sampled from one endpoint are positional (protojson) or an
     /// ordinary list. Objects of any shape are a list. Mixed kinds, unset (null) fields and deeper
     /// array nesting are positional. Same-kind scalars and rows of scalars can be either, unless
-    /// their lengths vary as only those of a list do.
+    /// their lengths vary as only those of a list do (<see cref="LooksLikeList"/>).
     /// </summary>
     public static ArrayReading Classify(IReadOnlyList<JsonElement> samples)
     {
@@ -67,7 +67,7 @@ public static class ProtojsonAnalyzer
             return ArrayReading.Positional; // A list has no gaps
 
         if (!kinds.Contains("array"))
-            return LengthsVary(arrays) ? ArrayReading.List : ArrayReading.Ambiguous;
+            return LooksLikeList(arrays) ? ArrayReading.List : ArrayReading.Ambiguous;
 
         // Arrays of arrays are only a list when they look like a table: several rows with the same kinds of scalars
         var cells = elements.SelectMany(e => e.EnumerateArray()).ToList();
@@ -80,7 +80,45 @@ public static class ProtojsonAnalyzer
         if (Kinds(cells).Count > 1)
             return !LengthsVary(elements) && ColumnsAgree(elements) ? ArrayReading.Ambiguous : ArrayReading.Positional;
 
-        return LengthsVary(arrays) && LengthsVary(elements) ? ArrayReading.List : ArrayReading.Ambiguous;
+        return LooksLikeList(arrays) && LooksLikeList(elements) ? ArrayReading.List : ArrayReading.Ambiguous;
+    }
+
+    /// <summary>
+    /// Whether arrays of one kind of value can only be lists. Different lengths alone do not show that: protojson leaves
+    /// out unset fields at the end. So one array has to be longer than a message with every field set and of one
+    /// kind plausibly is, and the values must not differ by position.
+    /// </summary>
+    private static bool LooksLikeList(List<JsonElement> arrays) =>
+        LengthsVary(arrays) && arrays.Max(a => a.GetArrayLength()) > LongestLikelyMessage && !PositionsDiffer(arrays);
+
+    private const int LongestLikelyMessage = 8;
+
+    /// <summary>
+    /// Whether each position keeps its own form of value, such as a phone number first and a word second. Only
+    /// positions that several samples have can show it.
+    /// </summary>
+    private static bool PositionsDiffer(List<JsonElement> arrays)
+    {
+        var forms = Enumerable.Range(0, arrays.Max(a => a.GetArrayLength()))
+            .Select(i => arrays.Where(a => i < a.GetArrayLength()).Select(a => FormOf(a[i])).ToList())
+            .Where(f => f.Count > 1)
+            .Select(f => f.Distinct().ToList())
+            .ToList();
+        return forms.TrueForAll(f => f.Count == 1) && forms.Select(f => f[0]).Distinct().Skip(1).Any();
+    }
+
+    private static string FormOf(JsonElement value)
+    {
+        var text = value.ToString();
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => text.Length >= 9 ? "long number" : "number",
+            not JsonValueKind.String => "other",
+            _ when text.Contains("://", StringComparison.Ordinal) => "url",
+            _ when text.Contains('@', StringComparison.Ordinal) => "address",
+            _ when !text.Any(char.IsLetter) => "digits",
+            _ => text.Any(char.IsDigit) ? "id" : "text",
+        };
     }
 
     private static bool LengthsVary(List<JsonElement> arrays) =>

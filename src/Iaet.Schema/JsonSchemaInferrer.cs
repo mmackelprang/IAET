@@ -148,8 +148,11 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
 
             if (reading == ArrayReading.Ambiguous)
             {
+                // More samples of a table show the same columns, so there is nothing to advise
+                var isTable = arrays.SelectMany(a => a.EnumerateArray()).Any(e => e.ValueKind == JsonValueKind.Array);
                 warnings.Add("The body can be a list, or fields identified by position (protojson): the captured samples fit both. "
-                    + "The types hold for either. Capture samples of different length to tell.");
+                    + "The types hold for either."
+                    + (isTable ? string.Empty : " Compare the samples to tell: fields keep their meaning at each position, list items do not."));
             }
 
             if (KindsOf(jsonBodies).Any(k => k != JsonFieldType.Array))
@@ -158,7 +161,7 @@ public sealed partial class JsonSchemaInferrer : ISchemaInferrer
             var root = new FieldInfo { JsonType = JsonFieldType.Array, ArrayItemType = item };
             return new SchemaResult(
                 JsonSchemaGenerator.Generate(root),
-                CSharpRecordGenerator.GenerateBody(root, "InferredResponse"),
+                CSharpRecordGenerator.GenerateBody(root, "InferredResponse", reading == ArrayReading.Ambiguous),
                 OpenApiSchemaGenerator.Generate(root),
                 warnings);
         }

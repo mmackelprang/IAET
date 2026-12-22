@@ -28,11 +28,17 @@ public static class CSharpRecordGenerator
     /// Produces C# source for a body without a record of its own, such as a list, a map or a single value:
     /// a comment naming its type, then the records that type uses.
     /// </summary>
-    internal static string GenerateBody(FieldInfo body, string typeName)
+    /// <param name="body">The type of the body.</param>
+    /// <param name="typeName">The name for a record that the type needs.</param>
+    /// <param name="fitsPositions">Whether the samples can also be fields identified by position.</param>
+    internal static string GenerateBody(FieldInfo body, string typeName, bool fitsPositions = false)
     {
         var output = new RecordOutput();
         var type = MapCSharpType(body, typeName, output);
-        return $"// Deserialize the body as {type}.{Environment.NewLine}{output}";
+        var note = fitsPositions
+            ? $"// The samples fit {type}, but also fields identified by position."
+            : $"// Deserialize the body as {type}.";
+        return $"{note}{Environment.NewLine}{output}";
     }
 
     /// <summary>Whether all keys of an object are data, so that it is a dictionary and not a record.</summary>
@@ -54,13 +60,16 @@ public static class CSharpRecordGenerator
 
         var note = record.MapValueType is null
             ? string.Empty
-            : $"// Also has keys that are data, such as ids. Their values are {MapCSharpType(record.MapValueType, typeName + "Value", output)}.{Environment.NewLine}";
+            : $"// Also has keys that look like captured data. Their values are {MapCSharpType(record.MapValueType, typeName + "Value", output)}.{Environment.NewLine}";
         output.Records[slot] =
             $"{note}public sealed record {typeName}({string.Join(", ", parameters)});{Environment.NewLine}";
     }
 
     private static string MapCSharpType(FieldInfo field, string fieldName, RecordOutput output)
     {
+        if (field.HasMixedTypes)
+            return "object?";
+
         var nullable = field.IsNullable ? "?" : "";
 
         switch (field.JsonType)

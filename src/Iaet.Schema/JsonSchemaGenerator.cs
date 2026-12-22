@@ -50,6 +50,9 @@ public static class JsonSchemaGenerator
 
     private static void WriteFieldSchema(Utf8JsonWriter writer, FieldInfo field)
     {
+        if (field.HasMixedTypes)
+            return; // A schema without keywords allows any value
+
         var typeName = MapTypeName(field.JsonType);
 
         if (field.IsNullable && field.JsonType != JsonFieldType.Null)

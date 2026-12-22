@@ -32,6 +32,12 @@ public static partial class OpenApiSchemaGenerator
     private static void WriteSchema(StringBuilder sb, FieldInfo field, int indent)
     {
         var prefix = new string(' ', indent * 2);
+        if (field.HasMixedTypes)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}{{}}"); // Allows any value
+            return;
+        }
+
         var typeName = MapTypeName(field.JsonType);
 
         // OpenAPI 3.1 has no "nullable" keyword: null is one of the types
