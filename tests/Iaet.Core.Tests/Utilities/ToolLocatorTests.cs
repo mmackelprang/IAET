@@ -47,12 +47,22 @@ public sealed class ToolLocatorTests : IDisposable
     }
 
     [Fact]
-    public void ResolveWindows_returns_input_when_missing_explicit_or_only_on_a_relative_entry()
+    public void ResolveWindows_returns_null_when_missing_or_only_on_a_relative_entry()
     {
         var dir = Dir("c", "jadx.bat");
 
-        ToolLocator.ResolveWindows("apktool", dir).Should().Be("apktool");
-        ToolLocator.ResolveWindows("C:/tools/jadx.bat", dir).Should().Be("C:/tools/jadx.bat");
-        ToolLocator.ResolveWindows("jadx", ".;bin").Should().Be("jadx");
+        ToolLocator.ResolveWindows("apktool", dir).Should().BeNull();
+        ToolLocator.ResolveWindows("jadx", ".;bin").Should().BeNull();
+        ToolLocator.ResolveWindows("jadx", null).Should().BeNull();
+    }
+
+    [Fact]
+    public void ResolveWindows_completes_an_explicit_path_that_names_the_unix_script()
+    {
+        var script = Path.Combine(Dir("d", "jadx", "jadx.bat"), "jadx");
+
+        ToolLocator.ResolveWindows(script, null).Should().Be(script + ".bat");
+        ToolLocator.ResolveWindows(script + ".bat", null).Should().Be(script + ".bat");
+        ToolLocator.ResolveWindows(Path.Combine(_root, "none", "jadx"), null).Should().BeNull();
     }
 }

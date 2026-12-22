@@ -60,7 +60,7 @@ Run `iaet doctor` at any time to see which of these tools IAET can find and whic
 > iaet apk decompile --project my-app --apk app.apk --jadx-path /path/to/jadx
 > ```
 
-> **Windows:** jadx and apktool are `.bat` launchers. IAET finds them by name when their folder is on `PATH`; `iaet doctor` shows the path it resolved. To keep an older default Java, put a `jadx.cmd` on `PATH` that sets `JAVA_HOME` and calls the real `jadx.bat`.
+> **Windows:** jadx and apktool are `.bat` launchers. IAET finds them by name when their folder is on `PATH`; `iaet doctor` shows the path it resolved. To keep an older default Java, put a `jadx.cmd` on `PATH` that sets `JAVA_HOME` and calls the real `jadx.bat`. Avoid `%` and `^` in project paths: Windows batch launchers alter them.
 
 > **"some methods could not be decompiled":** jadx reports this for most real apps. The rest of the source was written and analysis can continue; treat missing code as unknown, not absent.
 

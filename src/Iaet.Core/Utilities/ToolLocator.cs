@@ -10,39 +10,37 @@ public static class ToolLocator
     private static readonly string[] WindowsExtensions = [".exe", ".cmd", ".bat"];
 
     /// <summary>
-    /// Returns the full path of <paramref name="tool"/> on Windows, or <paramref name="tool"/> unchanged when it
-    /// already names a path, cannot be found, or the platform resolves bare names itself.
+    /// Returns what to start for <paramref name="tool"/>, or null when Windows has no such launcher.
+    /// Callers must not start the bare name instead: Windows would then search the working directory,
+    /// which is often an untrusted project. Other platforms resolve names themselves, so the input is returned.
     /// </summary>
-    public static string Resolve(string tool) =>
+    public static string? Resolve(string tool) =>
         OperatingSystem.IsWindows() ? ResolveWindows(tool, Environment.GetEnvironmentVariable("PATH")) : tool;
 
-    internal static string ResolveWindows(string tool, string? pathVariable)
+    internal static string? ResolveWindows(string tool, string? pathVariable)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tool);
 
-        if (tool.Contains('/', StringComparison.Ordinal) || tool.Contains('\\', StringComparison.Ordinal) || string.IsNullOrEmpty(pathVariable))
-            return tool;
-
-        // An extensionless match is a Unix shell script that CreateProcess cannot run, so it is never returned.
-        var names = WindowsExtensions.Any(e => tool.EndsWith(e, StringComparison.OrdinalIgnoreCase))
+        // A match without one of these extensions is a Unix script that CreateProcess cannot run, so it is never returned.
+        string[] names = WindowsExtensions.Any(e => tool.EndsWith(e, StringComparison.OrdinalIgnoreCase))
             ? [tool]
-            : WindowsExtensions.Select(e => tool + e).ToArray();
+            : [.. WindowsExtensions.Select(e => tool + e)];
 
-        foreach (var entry in pathVariable.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        if (tool.Contains('/', StringComparison.Ordinal) || tool.Contains('\\', StringComparison.Ordinal))
+            return names.FirstOrDefault(File.Exists);
+
+        foreach (var entry in (pathVariable ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var dir = entry.Trim('"');
-            // Relative entries would let the working directory (often an untrusted project) supply the tool.
+            // A relative entry would let the working directory supply the tool.
             if (!Path.IsPathFullyQualified(dir))
                 continue;
 
-            foreach (var name in names)
-            {
-                var candidate = Path.Combine(dir, name);
-                if (File.Exists(candidate))
-                    return candidate;
-            }
+            var match = names.Select(name => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
+            if (match is not null)
+                return match;
         }
 
-        return tool;
+        return null;
     }
 }
