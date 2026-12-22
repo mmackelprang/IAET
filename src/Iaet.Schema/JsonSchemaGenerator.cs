@@ -27,6 +27,23 @@ public static class JsonSchemaGenerator
         return System.Text.Encoding.UTF8.GetString(stream.ToArray());
     }
 
+    /// <summary>
+    /// Produces a JSON Schema draft-07 string for a body that is not an object, such as a list.
+    /// </summary>
+    internal static string Generate(FieldInfo root)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("$schema", "http://json-schema.org/draft-07/schema#");
+            WriteFieldSchema(writer, root);
+            writer.WriteEndObject();
+        }
+
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
     private static void WriteProperties(Utf8JsonWriter writer, IReadOnlyDictionary<string, FieldInfo> fields)
     {
         writer.WriteStartObject("properties");

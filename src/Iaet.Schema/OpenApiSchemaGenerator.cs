@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Iaet.Schema;
 
 /// <summary>
 /// Generates an OpenAPI 3.1 schema fragment in YAML format from a <see cref="JsonTypeMap"/>.
 /// </summary>
-public static class OpenApiSchemaGenerator
+public static partial class OpenApiSchemaGenerator
 {
     /// <summary>
     /// Produces a YAML string representing an OpenAPI schema fragment.
@@ -15,58 +16,55 @@ public static class OpenApiSchemaGenerator
     {
         ArgumentNullException.ThrowIfNull(map);
 
-        var sb = new StringBuilder();
-        sb.AppendLine("type: object");
-        sb.AppendLine("properties:");
-
-        foreach (var (name, field) in map.Fields)
+        return Generate(new FieldInfo
         {
-            WriteField(sb, name, field, 1);
-        }
+            JsonType = JsonFieldType.Object,
+            NestedFields = new Dictionary<string, FieldInfo>(map.Fields, StringComparer.Ordinal),
+        });
+    }
 
+    /// <summary>
+    /// Produces a YAML schema fragment for any root type, such as a list.
+    /// </summary>
+    internal static string Generate(FieldInfo root)
+    {
+        var sb = new StringBuilder();
+        WriteSchema(sb, root, 0);
         return sb.ToString();
     }
 
-    private static void WriteField(StringBuilder sb, string name, FieldInfo field, int indent)
+    private static void WriteSchema(StringBuilder sb, FieldInfo field, int indent)
     {
         var prefix = new string(' ', indent * 2);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}{name}:");
-
-        var childPrefix = new string(' ', (indent + 1) * 2);
         var typeName = MapTypeName(field.JsonType);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"{childPrefix}type: {typeName}");
 
-        if (field.IsNullable && field.JsonType != JsonFieldType.Null)
-        {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"{childPrefix}nullable: true");
-        }
+        // OpenAPI 3.1 has no "nullable" keyword: null is one of the types
+        var type = field.IsNullable && field.JsonType != JsonFieldType.Null ? $"[{typeName}, 'null']" : typeName;
+        sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}type: {type}");
 
-        if (field.JsonType == JsonFieldType.Object && field.NestedFields is not null)
+        if (field.JsonType == JsonFieldType.Object && field.NestedFields is { Count: > 0 })
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"{childPrefix}properties:");
-            foreach (var (childName, childField) in field.NestedFields)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}properties:");
+            foreach (var (name, child) in field.NestedFields)
             {
-                WriteField(sb, childName, childField, indent + 2);
+                sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}  {YamlKey(name)}:");
+                WriteSchema(sb, child, indent + 2);
             }
         }
 
         if (field.JsonType == JsonFieldType.Array && field.ArrayItemType is not null)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"{childPrefix}items:");
-            var itemPrefix = new string(' ', (indent + 2) * 2);
-            var itemTypeName = MapTypeName(field.ArrayItemType.JsonType);
-            sb.AppendLine(CultureInfo.InvariantCulture, $"{itemPrefix}type: {itemTypeName}");
-
-            if (field.ArrayItemType.JsonType == JsonFieldType.Object && field.ArrayItemType.NestedFields is not null)
-            {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"{itemPrefix}properties:");
-                foreach (var (childName, childField) in field.ArrayItemType.NestedFields)
-                {
-                    WriteField(sb, childName, childField, indent + 3);
-                }
-            }
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{prefix}items:");
+            WriteSchema(sb, field.ArrayItemType, indent + 1);
         }
     }
+
+    private static string YamlKey(string name) =>
+        PlainKeyPattern().IsMatch(name) ? name : System.Text.Json.JsonSerializer.Serialize(name);
+
+    // Names YAML reads back as the same string without quotes (excludes null, true, yes and similar)
+    [GeneratedRegex("^(?!(?:null|true|false|yes|no|on|off|y|n)$)[A-Za-z_][A-Za-z0-9_-]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex PlainKeyPattern();
 
     private static string MapTypeName(JsonFieldType fieldType)
     {
@@ -75,7 +73,7 @@ public static class OpenApiSchemaGenerator
             JsonFieldType.String => "string",
             JsonFieldType.Number => "number",
             JsonFieldType.Boolean => "boolean",
-            JsonFieldType.Null => "null",
+            JsonFieldType.Null => "'null'",
             JsonFieldType.Object => "object",
             JsonFieldType.Array => "array",
             _ => "string",

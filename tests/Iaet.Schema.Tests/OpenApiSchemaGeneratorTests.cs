@@ -31,7 +31,24 @@ public class OpenApiSchemaGeneratorTests
 
         var yaml = OpenApiSchemaGenerator.Generate(map);
 
-        yaml.Should().Contain("nullable: true");
+        yaml.Should().Contain("type: [string, 'null']");
+        yaml.Should().NotContain("nullable"); // Removed in OpenAPI 3.1
+    }
+
+    [Fact]
+    public void Generate_FieldNamesYamlWouldMisread_AreQuoted()
+    {
+        var map = JsonTypeMap.Analyze("""{"@type":"a","null":1,"a: b":true,"ok-name":"x"}""");
+
+        var yaml = OpenApiSchemaGenerator.Generate(map);
+
+        yaml.Should().Contain("\"@type\":").And.Contain("\"null\":").And.Contain("\"a: b\":").And.Contain("  ok-name:");
+    }
+
+    [Fact]
+    public void Generate_EmptyObject_HasNoDanglingProperties()
+    {
+        OpenApiSchemaGenerator.Generate(JsonTypeMap.Analyze("{}")).Should().NotContain("properties:");
     }
 
     [Fact]

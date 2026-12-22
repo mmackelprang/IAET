@@ -61,6 +61,18 @@ public sealed class JsonTypeMap
     /// </summary>
     public static JsonTypeMap? TryAnalyze(string json)
     {
+        using var doc = TryParse(json);
+        return doc?.RootElement.ValueKind == JsonValueKind.Object
+            ? new JsonTypeMap(AnalyzeObject(doc.RootElement))
+            : null;
+    }
+
+    /// <summary>
+    /// Parses a body, tolerating a BOM and an XSS protection prefix. Returns <see langword="null"/>
+    /// when the body is not valid JSON.
+    /// </summary>
+    internal static JsonDocument? TryParse(string json)
+    {
         if (string.IsNullOrWhiteSpace(json))
             return null;
 
@@ -88,11 +100,7 @@ public sealed class JsonTypeMap
 
         try
         {
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return null;
-            var fields = AnalyzeObject(doc.RootElement);
-            return new JsonTypeMap(fields);
+            return JsonDocument.Parse(json);
         }
         catch (JsonException)
         {
@@ -121,7 +129,7 @@ public sealed class JsonTypeMap
         return fields;
     }
 
-    private static FieldInfo AnalyzeElement(JsonElement element)
+    internal static FieldInfo AnalyzeElement(JsonElement element)
     {
         return element.ValueKind switch
         {
@@ -164,6 +172,7 @@ public sealed class JsonTypeMap
 
     /// <summary>
     /// Merges two <see cref="FieldInfo"/> instances, combining nested fields and handling type conflicts.
+    /// Fields that only one side has are optional, so they become nullable.
     /// </summary>
     internal static FieldInfo MergeFieldInfo(FieldInfo a, FieldInfo b)
     {
@@ -184,10 +193,15 @@ public sealed class JsonTypeMap
             return a with { IsNullable = true };
         }
 
+        a = a with { IsNullable = a.IsNullable || b.IsNullable };
+
         // Same type — merge nested structures
         if (a.JsonType == JsonFieldType.Object && a.NestedFields is not null && b.NestedFields is not null)
         {
-            var merged = new Dictionary<string, FieldInfo>(a.NestedFields, StringComparer.Ordinal);
+            var merged = a.NestedFields.ToDictionary(
+                f => f.Key,
+                f => b.NestedFields.ContainsKey(f.Key) ? f.Value : f.Value with { IsNullable = true },
+                StringComparer.Ordinal);
             foreach (var (key, value) in b.NestedFields)
             {
                 if (merged.TryGetValue(key, out var existing))
@@ -196,16 +210,21 @@ public sealed class JsonTypeMap
                 }
                 else
                 {
-                    merged[key] = value;
+                    merged[key] = value with { IsNullable = true };
                 }
             }
 
             return a with { NestedFields = merged };
         }
 
-        if (a.JsonType == JsonFieldType.Array && a.ArrayItemType is not null && b.ArrayItemType is not null)
+        if (a.JsonType == JsonFieldType.Array && b.ArrayItemType is not null)
         {
-            return a with { ArrayItemType = MergeFieldInfo(a.ArrayItemType, b.ArrayItemType) };
+            return a with
+            {
+                ArrayItemType = a.ArrayItemType is null
+                    ? b.ArrayItemType
+                    : MergeFieldInfo(a.ArrayItemType, b.ArrayItemType),
+            };
         }
 
         return a;

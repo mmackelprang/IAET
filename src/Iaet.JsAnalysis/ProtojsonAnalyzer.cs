@@ -5,7 +5,8 @@ namespace Iaet.JsAnalysis;
 public static class ProtojsonAnalyzer
 {
     /// <summary>
-    /// Checks if a JSON string is likely protojson format (root-level JSON array).
+    /// Checks if a JSON string is likely protojson format: a root-level JSON array whose
+    /// elements are fields identified by position, not a plain list of same-typed items.
     /// </summary>
     public static bool IsProtojson(string json)
     {
@@ -19,13 +20,61 @@ public static class ProtojsonAnalyzer
         try
         {
             using var doc = JsonDocument.Parse(json);
-            return doc.RootElement.ValueKind == JsonValueKind.Array;
+            return IsPositional([doc.RootElement]);
         }
         catch (JsonException)
         {
             return false;
         }
     }
+
+    /// <summary>
+    /// Decides whether root arrays sampled from one endpoint are positional (protojson) or an
+    /// ordinary list. Objects of any shape, scalars of one kind, and tables of same-kind scalars
+    /// are lists. Mixed kinds, unset (null) leading fields and deeper array nesting are positional.
+    /// </summary>
+    public static bool IsPositional(IReadOnlyList<JsonElement> samples)
+    {
+        ArgumentNullException.ThrowIfNull(samples);
+
+        var arrays = samples.Where(s => s.ValueKind == JsonValueKind.Array).ToList();
+        var elements = arrays.SelectMany(a => a.EnumerateArray()).ToList();
+        if (elements.Count == 0)
+            return false; // Only empty arrays: nothing suggests positions
+
+        var kinds = Kinds(elements);
+        if (kinds.Count != 1)
+            return true; // Mixed kinds, or nothing but nulls
+
+        if (kinds.Contains("object"))
+            return false;
+
+        if (!kinds.Contains("array"))
+            return arrays.Any(a => a.GetArrayLength() > 0 && a[0].ValueKind == JsonValueKind.Null);
+
+        // Arrays of arrays are only a list when they look like a table: several rows of one scalar kind
+        if (elements.Any(e => e.ValueKind == JsonValueKind.Null) || arrays.All(a => a.GetArrayLength() < 2))
+            return true;
+
+        var cells = elements.SelectMany(e => e.EnumerateArray()).ToList();
+        var cellKinds = Kinds(cells);
+        return cellKinds.Count != 1
+            || cellKinds.Contains("array")
+            || cells.Any(c => c.ValueKind == JsonValueKind.Null);
+    }
+
+    private static HashSet<string> Kinds(List<JsonElement> elements) =>
+        elements
+            .Where(e => e.ValueKind != JsonValueKind.Null)
+            .Select(e => e.ValueKind switch
+            {
+                JsonValueKind.Object => "object",
+                JsonValueKind.Array => "array",
+                JsonValueKind.String => "string",
+                JsonValueKind.Number => "number",
+                _ => "boolean",
+            })
+            .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Analyzes a single protojson response body and returns positional field info.

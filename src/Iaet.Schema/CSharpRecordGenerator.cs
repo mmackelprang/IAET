@@ -16,129 +16,133 @@ public static class CSharpRecordGenerator
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(typeName);
 
-        var sb = new StringBuilder();
-        var nestedRecords = new List<string>();
-        GenerateRecord(sb, map.Fields, typeName, 0, nestedRecords);
-
-        foreach (var nested in nestedRecords)
-        {
-            sb.AppendLine();
-            sb.Append(nested);
-        }
-
-        return sb.ToString();
-    }
-
-    private static void GenerateRecord(
-        StringBuilder sb,
-        IReadOnlyDictionary<string, FieldInfo> fields,
-        string typeName,
-        int indent,
-        List<string> nestedRecords)
-    {
-        var prefix = new string(' ', indent * 4);
-        sb.Append(CultureInfo.InvariantCulture, $"{prefix}public sealed record {typeName}(");
-
-        var first = true;
-        foreach (var (name, field) in fields)
-        {
-            if (!first)
-            {
-                sb.Append(", ");
-            }
-
-            first = false;
-
-            var csharpType = MapCSharpType(field, name, nestedRecords);
-            var pascalName = ToPascalCase(name);
-
-            sb.Append(CultureInfo.InvariantCulture, $"{csharpType} {pascalName}");
-        }
-
-        sb.AppendLine(");");
-    }
-
-    private static string MapCSharpType(FieldInfo field, string fieldName, List<string> nestedRecords)
-    {
-        var nullable = field.IsNullable ? "?" : "";
-
-        return field.JsonType switch
-        {
-            JsonFieldType.String => $"string{nullable}",
-            JsonFieldType.Number => $"double{nullable}",
-            JsonFieldType.Boolean => $"bool{nullable}",
-            JsonFieldType.Null => "object?",
-            JsonFieldType.Object when field.NestedFields is not null => GenerateNestedType(field, fieldName, nestedRecords, nullable),
-            JsonFieldType.Array when field.ArrayItemType is not null => GenerateArrayType(field.ArrayItemType, fieldName, nestedRecords, nullable),
-            _ => $"object{nullable}",
-        };
-    }
-
-    private static string GenerateNestedType(FieldInfo field, string fieldName, List<string> nestedRecords, string nullable)
-    {
-        var nestedTypeName = ToPascalCase(fieldName) + "Type";
-        var nestedSb = new StringBuilder();
-        GenerateRecord(nestedSb, field.NestedFields!, nestedTypeName, 0, nestedRecords);
-        nestedRecords.Add(nestedSb.ToString());
-        return $"{nestedTypeName}{nullable}";
-    }
-
-    private static string GenerateArrayType(FieldInfo itemType, string fieldName, List<string> nestedRecords, string nullable)
-    {
-        var itemCsharpType = itemType.JsonType switch
-        {
-            JsonFieldType.String => "string",
-            JsonFieldType.Number => "double",
-            JsonFieldType.Boolean => "bool",
-            JsonFieldType.Object when itemType.NestedFields is not null => GenerateNestedTypeForArrayItem(itemType, fieldName, nestedRecords),
-            _ => "object",
-        };
-
-        return $"IReadOnlyList<{itemCsharpType}>{nullable}";
-    }
-
-    private static string GenerateNestedTypeForArrayItem(FieldInfo itemType, string fieldName, List<string> nestedRecords)
-    {
-        var nestedTypeName = ToPascalCase(fieldName) + "Item";
-        var nestedSb = new StringBuilder();
-        GenerateRecord(nestedSb, itemType.NestedFields!, nestedTypeName, 0, nestedRecords);
-        nestedRecords.Add(nestedSb.ToString());
-        return nestedTypeName;
+        var output = new RecordOutput();
+        WriteRecord(output, map.Fields, output.ReserveTypeName(typeName));
+        return output.ToString();
     }
 
     /// <summary>
-    /// Converts a JSON field name to PascalCase.
-    /// Handles snake_case and camelCase.
+    /// Produces C# source for a list body: a comment naming the list type, then the item record if there is one.
+    /// </summary>
+    internal static string GenerateList(FieldInfo list, string typeName)
+    {
+        var output = new RecordOutput();
+        var listType = MapCSharpType(list, typeName, output);
+        return $"// The body is a JSON array. Deserialize it as {listType}.{Environment.NewLine}{output}";
+    }
+
+    private static void WriteRecord(RecordOutput output, IReadOnlyDictionary<string, FieldInfo> fields, string typeName)
+    {
+        // Reserve the slot first so that a record is listed before the records it refers to
+        var slot = output.Records.Count;
+        output.Records.Add(string.Empty);
+
+        var usedNames = new HashSet<string>(StringComparer.Ordinal) { typeName };
+        var parameters = new List<string>();
+        foreach (var (name, field) in fields)
+        {
+            var type = MapCSharpType(field, name, output);
+            parameters.Add($"{type} {Reserve(usedNames, ToPropertyName(name))}");
+        }
+
+        output.Records[slot] =
+            $"public sealed record {typeName}({string.Join(", ", parameters)});{Environment.NewLine}";
+    }
+
+    private static string MapCSharpType(FieldInfo field, string fieldName, RecordOutput output)
+    {
+        var nullable = field.IsNullable ? "?" : "";
+
+        switch (field.JsonType)
+        {
+            case JsonFieldType.String:
+                return $"string{nullable}";
+            case JsonFieldType.Number:
+                return $"double{nullable}";
+            case JsonFieldType.Boolean:
+                return $"bool{nullable}";
+            case JsonFieldType.Null:
+                return "object?";
+            case JsonFieldType.Object when field.NestedFields is not null:
+                var typeName = output.ReserveTypeName(ToPascalCase(fieldName) + "Type");
+                WriteRecord(output, field.NestedFields, typeName);
+                return $"{typeName}{nullable}";
+            case JsonFieldType.Array:
+                return $"IReadOnlyList<{MapItemType(field.ArrayItemType, fieldName, output)}>{nullable}";
+            default:
+                return $"object{nullable}";
+        }
+    }
+
+    private static string MapItemType(FieldInfo? item, string fieldName, RecordOutput output)
+    {
+        if (item is null)
+            return "object";
+
+        if (item.JsonType != JsonFieldType.Object || item.NestedFields is null)
+            return MapCSharpType(item, fieldName, output);
+
+        var typeName = output.ReserveTypeName(ToPascalCase(fieldName) + "Item");
+        WriteRecord(output, item.NestedFields, typeName);
+        return item.IsNullable ? $"{typeName}?" : typeName;
+    }
+
+    private static string Reserve(HashSet<string> used, string name)
+    {
+        var candidate = name;
+        for (var suffix = 2; !used.Add(candidate); suffix++)
+            candidate = string.Create(CultureInfo.InvariantCulture, $"{name}{suffix}");
+        return candidate;
+    }
+
+    /// <summary>Names every record already has, which a property must not redefine.</summary>
+    private static readonly HashSet<string> RecordMembers = new(StringComparer.Ordinal)
+    {
+        "Clone", "Deconstruct", "EqualityContract", "Equals", "Finalize", "GetHashCode",
+        "GetType", "MemberwiseClone", "PrintMembers", "ReferenceEquals", "ToString",
+    };
+
+    private static string ToPropertyName(string name)
+    {
+        var pascal = ToPascalCase(name);
+        return RecordMembers.Contains(pascal) ? pascal + "Value" : pascal;
+    }
+
+    /// <summary>
+    /// Converts a JSON field name to a PascalCase C# identifier.
+    /// Handles snake_case, camelCase and characters C# does not allow.
     /// </summary>
     internal static string ToPascalCase(string name)
     {
-        if (string.IsNullOrEmpty(name))
-        {
-            return name;
-        }
-
         var sb = new StringBuilder();
         var capitalizeNext = true;
 
         foreach (var ch in name)
         {
-            if (ch == '_' || ch == '-')
+            if (!char.IsLetterOrDigit(ch))
             {
                 capitalizeNext = true;
                 continue;
             }
 
-            if (capitalizeNext)
-            {
-                sb.Append(char.ToUpperInvariant(ch));
-                capitalizeNext = false;
-            }
-            else
-            {
-                sb.Append(ch);
-            }
+            sb.Append(capitalizeNext ? char.ToUpperInvariant(ch) : ch);
+            capitalizeNext = false;
         }
 
-        return sb.ToString();
+        if (sb.Length == 0)
+            return "Field";
+
+        return char.IsDigit(sb[0]) ? $"_{sb}" : sb.ToString();
+    }
+
+    private sealed class RecordOutput
+    {
+        private readonly HashSet<string> _typeNames = new(StringComparer.Ordinal);
+
+        public List<string> Records { get; } = [];
+
+        public string ReserveTypeName(string name) => Reserve(_typeNames, name);
+
+        public override string ToString() => string.Join(Environment.NewLine, Records);
     }
 }
