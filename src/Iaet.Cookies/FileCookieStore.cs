@@ -24,7 +24,7 @@ public sealed class FileCookieStore(string rootDirectory) : ICookieStore
 
         var path = Path.Combine(dir, $"{snapshot.Id:N}.json");
         var json = JsonSerializer.Serialize(snapshot, JsonOptions);
-        await File.WriteAllTextAsync(path, json, ct).ConfigureAwait(false);
+        await AtomicFile.WriteAllTextAsync(path, json, ct).ConfigureAwait(false);
     }
 
     public async Task<CookieSnapshotInfo?> GetSnapshotAsync(string projectName, Guid snapshotId, CancellationToken ct = default)

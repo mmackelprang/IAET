@@ -73,10 +73,6 @@ public sealed class RoundStore : IRoundStore
 
     private static async Task WriteJsonAsync<T>(string path, T value, CancellationToken ct)
     {
-        var stream = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.None);
-        await using (stream.ConfigureAwait(false))
-        {
-            await JsonSerializer.SerializeAsync(stream, value, JsonOptions, ct).ConfigureAwait(false);
-        }
+        await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(value, JsonOptions), ct).ConfigureAwait(false);
     }
 }

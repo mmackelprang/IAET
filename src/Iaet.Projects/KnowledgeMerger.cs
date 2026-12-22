@@ -20,17 +20,24 @@ public static class KnowledgeMerger
 
     private static readonly JsonDocumentOptions ReadOptions = new() { AllowDuplicateProperties = false };
 
+    /// <summary>Holds the single values of the last analysis, to tell them from values that a person corrected.</summary>
+    private const string AnalyzedValues = "analyzedValues";
+
+    /// <summary>Identity fields whose case has no meaning. Paths and code names that differ in case are different things.</summary>
+    private static readonly string[] CaseInsensitiveKeys = ["uuid", "domain"];
+
     /// <summary>Merges <paramref name="fresh"/> into the file at <paramref name="path"/>. A run without news leaves the file untouched.</summary>
     /// <param name="path">The knowledge file; created when missing.</param>
     /// <param name="fresh">The object an analyzer would write to a new file.</param>
     /// <param name="identity">For arrays of objects, by property name: the fields that make two entries the same one.</param>
     /// <param name="refreshFacts">
-    /// True to replace single values, such as a version number, with fresh ones. False when the analyzer had no source
-    /// for them, so they are only defaults.
+    /// True to update single values, such as a version number, that still are what the last analysis wrote. False when
+    /// the analyzer had no source for them, so they are only defaults.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
+    /// <returns>One line for each single value that was kept although the analysis found another one.</returns>
     /// <exception cref="InvalidDataException">The existing file is not usable. It is left as it is.</exception>
-    public static async Task MergeFileAsync(
+    public static async Task<IReadOnlyList<string>> MergeFileAsync(
         string path, JsonObject fresh, IReadOnlyDictionary<string, string[]> identity, bool refreshFacts = true, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(fresh);
@@ -38,6 +45,8 @@ public static class KnowledgeMerger
 
         var existing = File.Exists(path) ? await ReadAsync(path, ct).ConfigureAwait(false) : null;
         var merged = existing?.DeepClone().AsObject() ?? [];
+        var kept = new List<string>();
+        var analyzed = merged[AnalyzedValues] as JsonObject ?? [];
         foreach (var (name, value) in fresh)
         {
             if (value is null)
@@ -57,15 +66,28 @@ public static class KnowledgeMerger
                 foreach (var (field, fieldValue) in measured)
                     before[field] = fieldValue?.DeepClone();
             }
-            else if (refreshFacts || merged[name] is null)
+            else if (merged[name] is null
+                || (refreshFacts && (JsonNode.DeepEquals(merged[name], value) || JsonNode.DeepEquals(merged[name], analyzed[name]))))
             {
                 merged[name] = value.DeepClone();
+                if (value is JsonValue)
+                    analyzed[name] = value.DeepClone();
+            }
+            else if (refreshFacts)
+            {
+                kept.Add($"{Path.GetFileName(path)}: kept {name} {merged[name]!.ToJsonString(WriteOptions)}, the analysis found {value.ToJsonString(WriteOptions)}");
             }
         }
 
+        // Last, so that it stays below the values themselves.
+        merged.Remove(AnalyzedValues);
+        if (analyzed.Count > 0)
+            merged[AnalyzedValues] = analyzed;
+
         if (existing is not null && JsonNode.DeepEquals(existing, merged))
-            return;
-        await File.WriteAllTextAsync(path, merged.ToJsonString(WriteOptions), ct).ConfigureAwait(false);
+            return kept;
+        await AtomicFile.WriteAllTextAsync(path, merged.ToJsonString(WriteOptions), ct).ConfigureAwait(false);
+        return kept;
     }
 
     private static async Task<JsonObject> ReadAsync(string path, CancellationToken ct)
@@ -108,6 +130,7 @@ public static class KnowledgeMerger
 
     private static bool IsSame(JsonNode? a, JsonNode? b, string[]? keys) =>
         keys is not null && a is JsonObject x && b is JsonObject y
-            ? Array.TrueForAll(keys, k => string.Equals(x[k]?.ToString(), y[k]?.ToString(), StringComparison.OrdinalIgnoreCase))
+            ? Array.TrueForAll(keys, k => string.Equals(x[k]?.ToString(), y[k]?.ToString(),
+                CaseInsensitiveKeys.Contains(k) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             : JsonNode.DeepEquals(a, b);
 }

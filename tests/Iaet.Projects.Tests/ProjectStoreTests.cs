@@ -188,6 +188,17 @@ public sealed class ProjectStoreTests : IDisposable
     [InlineData("a\\b")]
     [InlineData("web.")]
     [InlineData("web ")]
+    [InlineData("a:b")]
+    [InlineData("a*")]
+    [InlineData("a?")]
+    [InlineData("a\"b")]
+    [InlineData("<a>")]
+    [InlineData("a|b")]
+    [InlineData("a\tb")]
+    [InlineData("con")]
+    [InlineData("NUL.txt")]
+    [InlineData("Com1")]
+    [InlineData("LPT\u00b2")]
     public async Task Names_that_are_not_a_folder_name_are_refused_everywhere(string name)
     {
         ProjectNames.IsValid(name).Should().BeFalse();
@@ -200,6 +211,8 @@ public sealed class ProjectStoreTests : IDisposable
     [InlineData("web")]
     [InlineData("my.app-2")]
     [InlineData("My App")]
+    [InlineData("console")]
+    [InlineData("com10")]
     public void Plain_folder_names_are_valid(string name) => ProjectNames.IsValid(name).Should().BeTrue();
 
     [Fact]

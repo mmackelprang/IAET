@@ -9,6 +9,8 @@ public sealed class KnowledgeMergerTests : IDisposable
     {
         ["services"] = ["uuid"],
         ["characteristics"] = ["uuid"],
+        ["pinnedDomains"] = ["domain"],
+        ["endpoints"] = ["signature"],
     };
 
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("iaet-merge-");
@@ -35,6 +37,10 @@ public sealed class KnowledgeMergerTests : IDisposable
     [InlineData("""{"services":[{"uuid":"a","characteristics":[{"uuid":"1","name":"x"}]}]}""",
         """{"services":[{"uuid":"a","characteristics":[{"uuid":"1","name":"y"},{"uuid":"2"}]}]}""",
         """{"services":[{"uuid":"a","characteristics":[{"uuid":"1","name":"x"},{"uuid":"2"}]}]}""")]
+    // Paths that differ in case are different endpoints, also within one run; domains are not.
+    [InlineData("""{"endpoints":[{"signature":"GET /Users"}]}""", """{"endpoints":[{"signature":"GET /users"},{"signature":"GET /USERS"}]}""",
+        """{"endpoints":[{"signature":"GET /Users"},{"signature":"GET /users"},{"signature":"GET /USERS"}]}""")]
+    [InlineData("""{"pinnedDomains":[{"domain":"A.com"}]}""", """{"pinnedDomains":[{"domain":"a.com"}]}""", """{"pinnedDomains":[{"domain":"A.com"}]}""")]
     // Plain lists have no duplicates, not even from one run.
     [InlineData("""{"permissions":["A"]}""", """{"permissions":["B","A","B"]}""", """{"permissions":["A","B"]}""")]
     // A run without a HCI log does not remove the results of one with it.
@@ -42,11 +48,53 @@ public sealed class KnowledgeMergerTests : IDisposable
     public async Task Merge_adds_without_losing_anything(string existing, string fresh, string expected) =>
         (await MergeAsync(existing, fresh)).Should().Be(expected);
 
-    [Theory]
-    [InlineData(true, """{"versionName":"2"}""")]
-    [InlineData(false, """{"versionName":"1"}""")]
-    public async Task Single_values_are_replaced_only_when_the_analyzer_had_a_source(bool refreshFacts, string expected) =>
-        (await MergeAsync("""{"versionName":"1"}""", """{"versionName":"2"}""", refreshFacts)).Should().Be(expected);
+    private Task<IReadOnlyList<string>> AnalyzeAsync(string version, bool refreshFacts = true) =>
+        KnowledgeMerger.MergeFileAsync(FilePath, new JsonObject { ["versionName"] = version }, Identity, refreshFacts);
+
+    private async Task<string> VersionAsync() =>
+        JsonNode.Parse(await File.ReadAllTextAsync(FilePath).ConfigureAwait(false))!["versionName"]!.GetValue<string>();
+
+    [Fact]
+    public async Task A_single_value_follows_the_analysis_until_someone_corrects_it()
+    {
+        await AnalyzeAsync("1");
+        (await AnalyzeAsync("2")).Should().BeEmpty();
+        (await VersionAsync()).Should().Be("2");
+
+        var text = await File.ReadAllTextAsync(FilePath);
+        await File.WriteAllTextAsync(FilePath, text.Replace("\"versionName\": \"2\",", "\"versionName\": \"corrected\",", StringComparison.Ordinal));
+        var kept = await AnalyzeAsync("3");
+
+        (await VersionAsync()).Should().Be("corrected");
+        kept.Should().ContainSingle().Which.Should().Contain("corrected").And.Contain("\"3\"");
+    }
+
+    [Fact]
+    public async Task A_single_value_from_an_unknown_source_is_kept_and_reported()
+    {
+        await File.WriteAllTextAsync(FilePath, """{"versionName":"1"}""");
+
+        (await AnalyzeAsync("2")).Should().ContainSingle();
+        (await VersionAsync()).Should().Be("1");
+    }
+
+    [Fact]
+    public async Task A_default_does_not_replace_a_value_but_is_replaced_by_one()
+    {
+        await AnalyzeAsync("unknown", refreshFacts: false);
+        await AnalyzeAsync("1");
+        (await AnalyzeAsync("unknown", refreshFacts: false)).Should().BeEmpty();
+
+        (await VersionAsync()).Should().Be("1");
+    }
+
+    [Fact]
+    public async Task Writing_leaves_no_temporary_file()
+    {
+        await AnalyzeAsync("1");
+
+        _dir.GetFiles().Select(f => f.Name).Should().Equal("k.json");
+    }
 
     [Fact]
     public async Task A_run_without_news_leaves_the_file_byte_for_byte()
