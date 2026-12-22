@@ -9,6 +9,17 @@ namespace Iaet.Export.Tests.Generators;
 /// <summary>The values are invented. Some are put together from parts, so that secret scanners do not report this file.</summary>
 public sealed class SecretRedactionTests
 {
+    [Fact]
+    public void A_long_run_of_backslashes_does_not_take_long()
+    {
+        var watch = Stopwatch.StartNew();
+
+        NativeFacts.Redact("password=\\\"" + new string('\\', 1_000_000));
+        NativeFacts.Redact("password=" + new string('\\', 1_000_000));
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+    }
+
     private const string Mark = "[REDACTED]";
 
     public static TheoryData<string, string> Secrets => new()
@@ -44,6 +55,32 @@ public sealed class SecretRedactionTests
         { "AKIA" + "IOSFODNN7EXAMPLE", "IOSFODNN7" },
         { "Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop" },
         { "Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNz" },
+        { "Invalid token: password=letmein", "letmein" },
+        { "Credentials: password=letmein", "letmein" },
+        { "secret: client_secret=abcdef", "abcdef" },
+        { "password=%s token=abcdef", "abcdef" },
+        { "Driver=x;Uid=sa;Pwd={hunter2};", "hunter2" },
+        { "Pwd={open sesame};Database=x", "sesame" },
+        { "password=%40dmin123", "dmin123" },
+        { "password=%21Secret9", "Secret9" },
+        { "password=none-of-1business", "business" },
+        { "password=\"%s-hunter\"", "hunter" },
+        { "<add key=\"Password\" value=\"hunter\"/>", "hunter" },
+        { "<add key='DbPassword' value='open sesame' />", "sesame" },
+        { "<add key=\\\"Password\\\" value=\\\"hunter\\\"/>", "hunter" },
+        { "user=a&pass=hunter", "hunter" },
+        { "aes_key=00112233445566778899aabbccddeeff", "8899aabb" },
+        { "npm" + "_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghij" },
+        { "SG" + ".abcdefghijklmnopqrstuv.ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefg", "ABCDEFGHIJ" },
+        { "https://hooks.slack.com/" + "services/T00000000/B00000000/XXXXabcdefghXXXX", "abcdefgh" },
+        { "password=ab&cd12", "cd12" },
+        { "password=ab\\cd12", "cd12" },
+        { "password=ab,cd12", "cd12" },
+        { "password: letmein", "letmein" },
+        { "password : letmein, user: bob", "letmein" },
+        { "password: letmein;", "letmein" },
+        { "signature=MEUCIQDx7Zk0Q2b8abcdefabcdef0123", "abcdefabcdef" },
+        { "token=\"password=\\\"hunter\\\"\"", "hunter" },
     };
 
     [Theory]
@@ -96,6 +133,24 @@ public sealed class SecretRedactionTests
     [InlineData("-----BEGIN RSA PRIVATE KEY-----")]
     [InlineData("-----BEGIN CERTIFICATE REQUEST-----")]
     [InlineData("eyJ is how a token starts")]
+    [InlineData("System.Xml, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089")]
+    [InlineData("Bad signature: 0x5A4D")]
+    [InlineData("signature=0xAA55AA55")]
+    [InlineData("signature: 5A4D found")]
+    [InlineData("usage: tool --token=TOKEN --password=YOUR_PASSWORD")]
+    [InlineData("--api-key=<key> --secret=[SECRET]")]
+    [InlineData("password=%s:%d")]
+    [InlineData("password=%s\\n")]
+    [InlineData("password=0x%08lx.")]
+    [InlineData("password={password}&user={0:x}")]
+    [InlineData("password=%PASSWORD%")]
+    [InlineData("password: wrong or missing")]
+    [InlineData("password: incorrect")]
+    [InlineData("new password: Mismatch; try again")]
+    [InlineData("sk-ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com")]
+    [InlineData("password: string")]
+    [InlineData("Unexpected token: identifier")]
+    [InlineData("All tests pass: good")]
     public void Ordinary_text_survives(string text)
     {
         NativeFacts.Redact(text).Should().Be(text);
@@ -133,6 +188,12 @@ public sealed class SecretRedactionTests
     [InlineData("<a")]
     [InlineData("-----BEGIN PRIVATE KEY-----")]
     [InlineData("password \t")]
+    [InlineData("password:")]
+    [InlineData("password: ")]
+    [InlineData("password=&a")]
+    [InlineData("password=%s")]
+    [InlineData("token: password\\")]
+    [InlineData("key=\\\"password\\\" value=")]
     [InlineData("?key=")]
     [InlineData("Bearer ")]
     public void Hostile_repetition_does_not_take_long(string part)
