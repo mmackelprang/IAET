@@ -122,4 +122,106 @@ public sealed class NativeAppCommandTests : IDisposable
         (await RunNativeAsync("analyze", "--app", App, "--binary", Path.Combine(App, "main"))).Should().Be(1);
         (await RunNativeAsync("analyze", "--app", Path.Combine(_dir, "missing"))).Should().Be(1);
     }
+
+    private Task<int> ExportAsync(string command, params string[] args) =>
+        ExportCommand.Create(_services).Parse([command, "--project", "demo", .. args]).InvokeAsync();
+
+    [Fact]
+    public async Task Native_only_project_gets_a_prompt_and_a_report()
+    {
+        await CreateProjectAsync();
+        (await ExportAsync("native-report")).Should().Be(1, "there is no knowledge yet");
+        Put("main", Elf("a", type: 2));
+        await RunNativeAsync("analyze", "--app", App);
+
+        (await ExportAsync("smart-client-prompt")).Should().Be(0);
+        (await ExportAsync("native-report")).Should().Be(0);
+
+        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "client-prompt.md"));
+        prompt.Should().Contain("client for this native application").And.Contain("## Native Code Findings").And.Contain("P/Invoke");
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("# Demo: what its files show");
+    }
+
+    [Fact]
+    public async Task Prompt_of_a_web_and_ble_project_is_unchanged()
+    {
+        await CreateProjectAsync();
+        var knowledge = Path.Combine(Project, "knowledge");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, "endpoints.json"), """{"endpoints":[{"sig":"GET /a"}]}""" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, "dependencies.json"), "{}" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, "protocols.json"), """{"p":1}""" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, "bluetooth.json"), """{"services":["180A"]}""" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(knowledge, "protocol-summary.md"), "# sum" + "\n");
+        await File.WriteAllTextAsync(Path.Combine(Project, "output", "api.yaml"), "openapi: 3.1.0" + "\n");
+
+        (await ExportAsync("smart-client-prompt")).Should().Be(0);
+
+        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "client-prompt.md"));
+        prompt.ReplaceLineEndings("\n").Should().Be(HybridPrompt.ReplaceLineEndings("\n") + "\n");
+    }
+
+    /// <summary>What the command wrote for this project before it knew about native code.</summary>
+    private const string HybridPrompt = """
+            # Client Generation Request — Demo
+
+            Generate a complete, production-ready **C#** client for this hybrid (REST API + BLE).
+
+            ## BLE Protocol
+
+            ```json
+            {"services":["180A"]}
+
+            ```
+
+            ## BLE Protocol Summary
+
+            # sum
+
+
+            ## API Endpoints
+
+            ```json
+            {"endpoints":[{"sig":"GET /a"}]}
+
+            ```
+
+            ## OpenAPI Specification
+
+            ```yaml
+            openapi: 3.1.0
+
+            ```
+
+            ## Auth Chains & Dependencies
+
+            ```json
+            {}
+
+            ```
+
+            ## Streaming Protocols
+
+            ```json
+            {"p":1}
+
+            ```
+
+            ## Client Requirements
+
+            - Language: **C#**
+            - Async/await for all operations
+            - Strongly-typed methods for every discovered command/endpoint
+            - Event-driven architecture with typed callbacks for all response/notification types
+            - BLE connection lifecycle: scan, connect, discover services, enable notifications, handshake
+            - Thread-safe BLE command queue (writes must be serialized)
+            - Reconnection logic with exponential backoff
+            - Configurable base URL and authentication (API key, OAuth, cookies)
+            - Retry logic with exponential backoff
+            - Typed request/response models for all endpoints
+            - Proper error handling with typed exceptions
+            - XML doc comments / docstrings on all public members
+            - Follow idiomatic patterns for the target language
+
+            Generate the complete client code now.
+            """;
 }
