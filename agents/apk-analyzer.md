@@ -28,7 +28,7 @@ When dispatched by the Lead Investigator:
    - Note: jadx must be installed and on PATH, or specify `--jadx-path`
 
 2. **Run static analysis:**
-   - Run `iaet apk analyze` to extract all static artifacts
+   - Run `iaet apk analyze` to extract all static artifacts. It merges into existing knowledge files: your corrections and additions stay, also when it runs again
    - Review `endpoints.json` for API surface — distinguish base URLs from path segments
    - Review `permissions.json` for dangerous or unusual permissions, and exported attack surface
    - Review `network-security.json` for cert pinning (affects live capture) and cleartext exceptions

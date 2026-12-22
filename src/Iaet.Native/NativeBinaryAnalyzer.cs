@@ -68,6 +68,8 @@ public static class NativeBinaryAnalyzer
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    internal const string TablesNotRead = "import and export tables were not read";
+
     private static readonly string[] PreferredAbiOrder = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "armeabi"];
 
     /// <summary>
@@ -203,7 +205,7 @@ public static class NativeBinaryAnalyzer
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
         if (tables is null && detection.Format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
-            limitations.Add($"{detection.Format} import and export tables were not read (this needs zword), so empty lists do not mean there are none.");
+            limitations.Add($"{detection.Format} {TablesNotRead} (this needs zword), so empty lists do not mean there are none.");
         var exports = elf?.Exports ?? tables?.Exports ?? [];
         var jni = NativeArtifactExtractor.ExtractJniBindings(exports);
 

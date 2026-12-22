@@ -26,7 +26,7 @@ public sealed class PageInteractor
         if (element.Href is not null)
         {
             var targetUrl = ResolveUrl(_navigator.CurrentUrl, element.Href);
-            return new InteractionResult(targetUrl, true);
+            return new InteractionResult(targetUrl, targetUrl is not null);
         }
 
         var urlBefore = _navigator.CurrentUrl;
@@ -35,12 +35,15 @@ public sealed class PageInteractor
         return new InteractionResult(navigated ? urlAfter : null, navigated);
     }
 
+    /// <summary>False for links such as mailto:, tel: and javascript:, which are not pages.</summary>
+    private static bool IsPage(Uri uri) => uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
+
     [SuppressMessage("Design", "CA1054:URI-like parameters should not be strings",
         Justification = "URL stored as plain string for serialization compatibility.")]
-    private static string ResolveUrl(string baseUrl, string href)
+    private static string? ResolveUrl(string baseUrl, string href)
     {
         if (Uri.TryCreate(href, UriKind.Absolute, out var abs) && abs.Scheme != Uri.UriSchemeFile)
-            return abs.ToString();
-        return new Uri(new Uri(baseUrl), href).ToString();
+            return IsPage(abs) ? abs.ToString() : null;
+        return Uri.TryCreate(new Uri(baseUrl), href, out var relative) ? relative.ToString() : null;
     }
 }

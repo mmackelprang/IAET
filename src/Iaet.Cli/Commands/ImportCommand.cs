@@ -3,11 +3,15 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Iaet.Catalog;
+using Iaet.Catalog.Entities;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -51,10 +55,7 @@ internal static class ImportCommand
             var port    = parseResult.GetValue(portOption);
 
             if (file is not null && listen)
-            {
-                await Console.Error.WriteLineAsync("Error: --file and --listen cannot be combined. Use one or the other.").ConfigureAwait(false);
-                return;
-            }
+                throw new CliException("--file and --listen cannot be combined. Use one or the other.");
 
             if (file is not null)
             {
@@ -78,7 +79,7 @@ internal static class ImportCommand
                 return;
             }
 
-            await Console.Error.WriteLineAsync("Error: specify --file <path> or --listen.").ConfigureAwait(false);
+            throw new CliException("Specify --file <path> or --listen.");
         });
 
         return importCmd;
@@ -89,28 +90,16 @@ internal static class ImportCommand
     private static async Task HandleFileImport(FileInfo file, IServiceProvider services)
     {
         if (!file.Exists)
-        {
-            await Console.Error.WriteLineAsync($"File not found: {file.FullName}").ConfigureAwait(false);
-            return;
-        }
+            throw new CliException($"File not found: {file.FullName}");
 
         await Console.Out.WriteLineAsync($"Importing {file.FullName}...").ConfigureAwait(false);
 
-        var stream = file.OpenRead();
-        await using (stream.ConfigureAwait(false))
-        {
-            var iaetFile = await JsonSerializer.DeserializeAsync<IaetFileDto>(stream, JsonOptions)
-                           .ConfigureAwait(false);
+        var iaetFile = await JsonFile.ReadAsync<IaetFileDto>(file.FullName, JsonOptions).ConfigureAwait(false);
+        if (iaetFile?.Session is null)
+            throw new CliException($"{file.FullName} is not an .iaet.json capture: it has no session.");
 
-            if (iaetFile is null)
-            {
-                await Console.Error.WriteLineAsync($"Failed to parse .iaet.json — file is empty or invalid.").ConfigureAwait(false);
-                return;
-            }
-
-            var (_, requestCount) = await PersistAsync(iaetFile, services).ConfigureAwait(false);
-            await Console.Out.WriteLineAsync($"Imported session '{iaetFile.Session?.Name}' ({requestCount} requests, 1 session record).").ConfigureAwait(false);
-        }
+        var counts = await PersistAsync(iaetFile, services).ConfigureAwait(false);
+        await Console.Out.WriteLineAsync($"Imported session '{iaetFile.Session.Name}': {counts}.").ConfigureAwait(false);
     }
 
     // ---- Listen mode ----
@@ -177,35 +166,46 @@ internal static class ImportCommand
             return;
         }
 
+        var (statusCode, body) = await ImportPayloadAsync(req.InputStream, services).ConfigureAwait(false);
+        await WriteJsonResponse(res, statusCode, body).ConfigureAwait(false);
+    }
+
+    /// <summary>Imports one uploaded payload and returns what to answer.</summary>
+    internal static async Task<(int StatusCode, object Body)> ImportPayloadAsync(Stream payload, IServiceProvider services)
+    {
         IaetFileDto? iaetFile;
         try
         {
-            iaetFile = await JsonSerializer.DeserializeAsync<IaetFileDto>(req.InputStream, JsonOptions)
+            iaetFile = await JsonSerializer.DeserializeAsync<IaetFileDto>(payload, JsonOptions)
                        .ConfigureAwait(false);
         }
         catch (JsonException ex)
         {
-            await WriteJsonResponse(res, 400, new { error = $"Invalid JSON: {ex.Message}" }).ConfigureAwait(false);
-            return;
+            return (400, new { error = $"Invalid JSON: {ex.Message}" });
         }
 
-        if (iaetFile is null)
-        {
-            await WriteJsonResponse(res, 400, new { error = "Empty payload" }).ConfigureAwait(false);
-            return;
-        }
+        if (iaetFile?.Session is null)
+            return (400, new { error = "Missing session object" });
 
+        // Uploads arrive in parallel. One at a time, so that the same capture sent twice is not stored twice.
+        await ImportLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var (_, requestCount) = await PersistAsync(iaetFile, services).ConfigureAwait(false);
-            var sessionName = iaetFile.Session?.Name ?? "unknown";
-            await Console.Out.WriteLineAsync($"[{DateTimeOffset.UtcNow:HH:mm:ss}] Imported '{sessionName}' — {requestCount} requests").ConfigureAwait(false);
-            await WriteJsonResponse(res, 200, new { ok = true, requestCount, sessionName }).ConfigureAwait(false);
+            var counts = await PersistAsync(iaetFile, services).ConfigureAwait(false);
+            var sessionName = iaetFile.Session.Name ?? "unknown";
+            await Console.Out.WriteLineAsync($"[{DateTimeOffset.UtcNow:HH:mm:ss}] Imported '{sessionName}': {counts}").ConfigureAwait(false);
+            return (200, new { ok = true, requestCount = counts.NewRequests + counts.KnownRequests, newRequestCount = counts.NewRequests, differingRequestCount = counts.DifferingRequests, sessionName });
         }
-        catch (InvalidOperationException ex)
+#pragma warning disable CA1031 // Without an answer the sender would wait forever, and the listener has to go on.
+        catch (Exception ex)
+#pragma warning restore CA1031
         {
-            await Console.Error.WriteLineAsync($"Import error: {ex.Message}").ConfigureAwait(false);
-            await WriteJsonResponse(res, 500, new { error = ex.Message }).ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"Import error: {ex}").ConfigureAwait(false);
+            return (500, new { error = ex.Message });
+        }
+        finally
+        {
+            ImportLock.Release();
         }
     }
 
@@ -222,7 +222,87 @@ internal static class ImportCommand
 
     // ---- Persistence ----
 
-    private static async Task<(int sessionCount, int requestCount)> PersistAsync(
+    private static readonly SemaphoreSlim ImportLock = new(1, 1);
+
+    /// <summary>What an import added, and what the catalog already had.</summary>
+    private sealed record ImportCounts(
+        int NewRequests, int KnownRequests, int DifferingRequests, int NewStreams, int KnownStreams, int DifferingStreams, bool SessionDiffers)
+    {
+        public override string ToString() =>
+            $"{NewRequests} new requests, {KnownRequests} already in the catalog{Differing(DifferingRequests)}; "
+            + $"{NewStreams} new streams, {KnownStreams} already in the catalog{Differing(DifferingStreams)}"
+            + (SessionDiffers ? "; the session details differ from the stored version and were not updated" : string.Empty);
+
+        private static string Differing(int count) =>
+            count == 0 ? string.Empty : $" ({count} differ from the stored version and were not updated)";
+    }
+
+    /// <summary>
+    /// True when the file has something else than the catalog for a record with the same id. Fields that the file does
+    /// not have were filled in at the first import and do not count.
+    /// </summary>
+    private static bool Differs(RequestDto r, CapturedRequestEntity stored) =>
+        (r.HttpMethod ?? "GET") != stored.HttpMethod
+        || (r.Url ?? string.Empty) != stored.Url
+        || r.RequestBody != stored.RequestBody
+        || r.ResponseStatus != stored.ResponseStatus
+        || r.ResponseBody != stored.ResponseBody
+        || r.DurationMs != stored.DurationMs
+        || r.Tag != stored.Tag
+        || Differs(r.Timestamp, stored.Timestamp)
+        || Differs(r.RequestHeaders, stored.RequestHeaders)
+        || Differs(r.ResponseHeaders, stored.ResponseHeaders);
+
+    private static bool Differs(CapturedStream s, bool hasStart, CapturedStream stored) =>
+        s.Protocol != stored.Protocol
+        || s.Url != stored.Url
+        || (hasStart && s.StartedAt != stored.StartedAt)
+        || s.EndedAt != stored.EndedAt
+        || s.SamplePayloadPath != stored.SamplePayloadPath
+        || s.Tag != stored.Tag
+        || !SameJson(s.Metadata.Properties, stored.Metadata.Properties)
+        // A frame without a time gets the time of its import, so the times are left out.
+        || !JsonNode.DeepEquals(FrameContents(s), FrameContents(stored));
+
+    private static bool Differs(SessionDto s, CaptureSessionEntity stored) =>
+        (s.Name ?? stored.Name) != stored.Name
+        || (s.TargetApplication ?? stored.TargetApplication) != stored.TargetApplication
+        || (s.Profile ?? stored.Profile) != stored.Profile
+        || Differs(s.StartedAt, stored.StartedAt)
+        || Differs(s.StoppedAt, stored.StoppedAt);
+
+    private static bool Differs(string? text, DateTimeOffset? stored) =>
+        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time) && time != stored;
+
+    private static bool Differs(Dictionary<string, string>? headers, string? stored) =>
+        !JsonNode.DeepEquals(JsonSerializer.SerializeToNode(headers ?? []), JsonNode.Parse(stored ?? "{}"));
+
+    private static JsonNode? FrameContents(CapturedStream s) =>
+        JsonSerializer.SerializeToNode(s.Frames?.Select(f => new { f.Direction, f.TextPayload, f.BinaryPayload, f.SizeBytes }));
+
+    private static bool SameJson<T>(T a, T b) =>
+        JsonNode.DeepEquals(JsonSerializer.SerializeToNode(a), JsonSerializer.SerializeToNode(b));
+
+    /// <summary>
+    /// The id from the file. A missing or malformed one is derived from the whole content, so that importing the same
+    /// file again finds the same record. <paramref name="derived"/> has the ids derived so far: a record that a file
+    /// has twice was captured twice, and counts as two.
+    /// </summary>
+    private static Guid IdOrDerived<T>(string? id, Guid parent, T content, HashSet<Guid> derived)
+    {
+        if (Guid.TryParse(id, out var parsed))
+            return parsed;
+
+        for (var occurrence = 0; ; occurrence++)
+        {
+            var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { parent, occurrence, content }));
+            var result = new Guid(hash.AsSpan(0, 16));
+            if (derived.Add(result))
+                return result;
+        }
+    }
+
+    private static async Task<ImportCounts> PersistAsync(
         IaetFileDto iaetFile, IServiceProvider services)
     {
         using var scope   = services.CreateScope();
@@ -234,11 +314,12 @@ internal static class ImportCommand
 
         // Persist session
         var sessionDto = iaetFile.Session ?? throw new InvalidOperationException("Missing session object in .iaet.json");
-        var sessionId  = Guid.TryParse(sessionDto.Id, out var sid) ? sid : Guid.NewGuid();
+        var sessionId  = IdOrDerived(sessionDto.Id, Guid.Empty, new { iaetFile.Session, iaetFile.Requests, iaetFile.Streams }, []);
+        var derived    = new HashSet<Guid>();
 
         // Check if session already exists; skip if so
-        var existing = await catalog.ListSessionsAsync().ConfigureAwait(false);
-        if (!existing.Any(s => s.Id == sessionId))
+        var storedSession = await db.Sessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == sessionId).ConfigureAwait(false);
+        if (storedSession is null)
         {
             await catalog.SaveSessionAsync(new CaptureSessionInfo
             {
@@ -252,10 +333,19 @@ internal static class ImportCommand
         }
 
         // Persist requests
-        var requestCount = 0;
+        int newRequests = 0, knownRequests = 0, differingRequests = 0, newStreams = 0, knownStreams = 0, differingStreams = 0;
         foreach (var r in iaetFile.Requests ?? [])
         {
-            var reqId = Guid.TryParse(r.Id, out var rid) ? rid : Guid.NewGuid();
+            var reqId = IdOrDerived(r.Id, sessionId, r, derived);
+            var stored = await db.Requests.AsNoTracking().FirstOrDefaultAsync(known => known.Id == reqId).ConfigureAwait(false);
+            if (stored is not null)
+            {
+                knownRequests++;
+                if (Differs(r, stored))
+                    differingRequests++;
+                continue;
+            }
+
             await catalog.SaveRequestAsync(new CapturedRequest
             {
                 Id              = reqId,
@@ -271,20 +361,21 @@ internal static class ImportCommand
                 DurationMs      = r.DurationMs,
                 Tag             = r.Tag,
             }).ConfigureAwait(false);
-            requestCount++;
+            newRequests++;
         }
 
         // Persist streams (Phase 2 data — best-effort; skip unknown protocols)
         foreach (var s in iaetFile.Streams ?? [])
         {
-            var streamId = Guid.TryParse(s.Id, out var stid) ? stid : Guid.NewGuid();
+            var streamId = IdOrDerived(s.Id, sessionId, s, derived);
+
             if (!Enum.TryParse<StreamProtocol>(s.Protocol, ignoreCase: true, out var proto))
                 proto = StreamProtocol.Unknown;
 
             DateTimeOffset.TryParse(s.StartedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var streamStart);
             DateTimeOffset.TryParse(s.EndedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var streamEnd);
 
-            await streamCatalog.SaveStreamAsync(new CapturedStream
+            var stream = new CapturedStream
             {
                 Id        = streamId,
                 SessionId = sessionId,
@@ -296,10 +387,22 @@ internal static class ImportCommand
                 Frames    = BuildFrames(s.Frames),
                 SamplePayloadPath = s.SamplePayloadPath,
                 Tag       = s.Tag,
-            }).ConfigureAwait(false);
+            };
+            if (await streamCatalog.GetStreamByIdAsync(streamId).ConfigureAwait(false) is { } storedStream)
+            {
+                knownStreams++;
+                if (Differs(stream, streamStart != default, storedStream))
+                    differingStreams++;
+                continue;
+            }
+
+            await streamCatalog.SaveStreamAsync(stream).ConfigureAwait(false);
+            newStreams++;
         }
 
-        return (1, requestCount);
+        return new ImportCounts(
+            newRequests, knownRequests, differingRequests, newStreams, knownStreams, differingStreams,
+            SessionDiffers: storedSession is not null && Differs(sessionDto, storedSession));
     }
 
     private static List<StreamFrame>? BuildFrames(List<StreamFrameDto>? frames)
@@ -476,6 +579,12 @@ internal static class ImportCommand
 
     // ---- Capture archival ----
 
+    private static async Task<string> HashAsync(Stream content)
+    {
+        await using (content.ConfigureAwait(false))
+            return Convert.ToHexString(await SHA256.HashDataAsync(content).ConfigureAwait(false));
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types")]
     private static async Task ArchiveCaptureAsync(FileInfo captureFile, string projectName, IServiceProvider services)
     {
@@ -487,6 +596,24 @@ internal static class ImportCommand
 
             var capturesDir = Path.Combine(projectDir, "captures");
             Directory.CreateDirectory(capturesDir);
+
+            var hash = await HashAsync(captureFile.OpenRead()).ConfigureAwait(false);
+            foreach (var archive in Directory.EnumerateFiles(capturesDir, "*.gz"))
+            {
+                using var content = new GZipStream(File.OpenRead(archive), CompressionMode.Decompress);
+                try
+                {
+                    if (hash != await HashAsync(content).ConfigureAwait(false))
+                        continue;
+                }
+                catch (InvalidDataException)
+                {
+                    continue; // A damaged archive is not this capture.
+                }
+
+                Console.WriteLine($"Project '{projectName}' already has this capture: {Path.GetFileName(archive)}");
+                return;
+            }
 
             var timestamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
             var archiveName = $"{timestamp}-{Path.GetFileNameWithoutExtension(captureFile.Name)}.iaet.json.gz";

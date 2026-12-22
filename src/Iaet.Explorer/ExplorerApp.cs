@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Iaet.Explorer;
 
@@ -32,6 +33,8 @@ public static class ExplorerApp
             ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
 
         var builder = WebApplication.CreateBuilder();
+        // A failed start, such as a port in use, reaches the caller as an exception; the log would add its stack trace.
+        builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.None);
 
         builder.WebHost.UseUrls($"http://localhost:{port}");
         return Build(builder, dbPath, projectsRoot);

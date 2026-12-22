@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Projects;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -9,15 +11,15 @@ namespace Iaet.Explorer.Api;
 /// <summary>
 /// Minimal API endpoints for project browsing and management.
 /// </summary>
-internal static class ProjectsApi
+internal static partial class ProjectsApi
 {
     internal static void Map(IEndpointRouteBuilder app)
     {
-        // List all projects (summary view)
-        app.MapGet("/api/projects", async (IProjectStore store) =>
+        // List projects (summary view); archived ones only on request
+        app.MapGet("/api/projects", async (IProjectStore store, bool includeArchived = false) =>
         {
             var projects = await store.ListAsync().ConfigureAwait(false);
-            return Results.Ok(projects.Select(p => new
+            return Results.Ok(projects.Where(p => includeArchived || p.Status != ProjectStatus.Archived).Select(p => new
             {
                 p.Name,
                 p.DisplayName,
@@ -73,7 +75,7 @@ internal static class ProjectsApi
                 return Results.NotFound();
 
             var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-            return Results.Content(content, "application/json");
+            return Results.Content(SourcePath().Replace(content, "$1null"), "application/json");
         });
 
         // Get project output file (narrative.md, api.yaml, client-prompt.md, etc.)
@@ -120,7 +122,7 @@ internal static class ProjectsApi
             if (config is null)
                 return Results.NotFound();
 
-            if (!Enum.TryParse<ProjectStatus>(update.Status, ignoreCase: true, out var status))
+            if (!Enum.TryParse<ProjectStatus>(update.Status, ignoreCase: true, out var status) || !Enum.IsDefined(status))
                 return Results.BadRequest($"Invalid status: {update.Status}");
 
             var updated = config with { Status = status, LastActivityAt = DateTimeOffset.UtcNow };
@@ -129,15 +131,15 @@ internal static class ProjectsApi
         });
     }
 
+    /// <summary>Where a binary was copied from on this computer. Works on the text, so a damaged file is covered too.</summary>
+    [GeneratedRegex("""("sourcePath"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|\\?$)""", RegexOptions.IgnoreCase)]
+    private static partial Regex SourcePath();
+
     /// <summary>
     /// Validates that a file name does not contain path traversal characters.
     /// </summary>
     internal static bool IsValidFileName(string fileName) =>
-        !string.IsNullOrWhiteSpace(fileName)
-        && !fileName.Contains("..", StringComparison.Ordinal)
-        && !fileName.Contains('/', StringComparison.Ordinal)
-        && !fileName.Contains('\\', StringComparison.Ordinal)
-        && fileName == Path.GetFileName(fileName);
+        ProjectNames.IsValid(fileName);
 
     /// <summary>Status update request body.</summary>
     internal sealed record StatusUpdate(string Status);

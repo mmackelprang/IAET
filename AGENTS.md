@@ -50,7 +50,7 @@ iaet project rerun    --name my-target
 | **Lead Investigator** | `agents/lead-investigator.md` | Autonomous coordinator — plans rounds, dispatches specialists, merges findings, drives discovery to completion |
 | Network Capture | `agents/network-capture.md` | HTTP/stream traffic capture via Playwright |
 | Cookie & Session | `agents/cookie-session.md` | Cookie enumeration, lifecycle analysis, storage scanning |
-| Crawler | `agents/crawler.md` | BFS page traversal, element discovery |
+| Crawler | `agents/crawler.md` | Sample crawl (first link per page), element discovery |
 | JS Analyzer | `agents/js-analyzer.md` | Static JS bundle analysis for URL/API extraction |
 | Protocol Analyzer | `agents/protocol-analyzer.md` | WebSocket, SIP, SDP, WebRTC, and HLS stream analysis |
 | Schema Analyzer | `agents/schema-analyzer.md` | Dependency graphs, auth chains, rate limits |

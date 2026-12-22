@@ -2,12 +2,16 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Iaet.Projects;
 
-public sealed class ProjectStore : IProjectStore
+public sealed partial class ProjectStore : IProjectStore
 {
     private readonly string _rootDirectory;
+    private readonly ILogger _logger;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -16,25 +20,30 @@ public sealed class ProjectStore : IProjectStore
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    public ProjectStore(string rootDirectory)
+    public ProjectStore(string rootDirectory, ILogger<ProjectStore>? logger = null)
     {
         _rootDirectory = rootDirectory;
+        _logger = logger ?? NullLogger<ProjectStore>.Instance;
     }
 
     public string GetProjectDirectory(string projectName) =>
-        Path.Combine(_rootDirectory, projectName);
+        ProjectNames.DirectoryOf(_rootDirectory, projectName);
 
     public async Task<ProjectConfig> CreateAsync(ProjectConfig config, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
 
         var dir = GetProjectDirectory(config.Name);
+        var path = Path.Combine(dir, "project.json");
+        // On Windows this also finds a project whose name differs only in case, because it is the same folder.
+        if (File.Exists(path))
+            throw new InvalidOperationException($"Project '{config.Name}' already exists in {dir}. It was not changed.");
+
         Directory.CreateDirectory(dir);
         Directory.CreateDirectory(Path.Combine(dir, "rounds"));
         Directory.CreateDirectory(Path.Combine(dir, "output", "diagrams"));
         Directory.CreateDirectory(Path.Combine(dir, "knowledge"));
 
-        var path = Path.Combine(dir, "project.json");
         await WriteJsonAsync(path, config, ct).ConfigureAwait(false);
         return config;
     }
@@ -45,11 +54,7 @@ public sealed class ProjectStore : IProjectStore
         if (!File.Exists(path))
             return null;
 
-        var stream = File.OpenRead(path);
-        await using (stream.ConfigureAwait(false))
-        {
-            return await JsonSerializer.DeserializeAsync<ProjectConfig>(stream, JsonOptions, ct).ConfigureAwait(false);
-        }
+        return await JsonFile.ReadAsync<ProjectConfig>(path, JsonOptions, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<ProjectConfig>> ListAsync(CancellationToken ct = default)
@@ -64,12 +69,16 @@ public sealed class ProjectStore : IProjectStore
             if (!File.Exists(projectFile))
                 continue;
 
-            var stream = File.OpenRead(projectFile);
-            await using (stream.ConfigureAwait(false))
+            try
             {
-                var config = await JsonSerializer.DeserializeAsync<ProjectConfig>(stream, JsonOptions, ct).ConfigureAwait(false);
+                var config = await JsonFile.ReadAsync<ProjectConfig>(projectFile, JsonOptions, ct).ConfigureAwait(false);
                 if (config is not null)
                     results.Add(config);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                // One damaged project must not hide the others.
+                LogSkipped(_logger, ex.Message);
             }
         }
         return results;
@@ -125,12 +134,11 @@ public sealed class ProjectStore : IProjectStore
         return config;
     }
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Skipped a project: {Reason}")]
+    private static partial void LogSkipped(ILogger logger, string reason);
+
     private static async Task WriteJsonAsync<T>(string path, T value, CancellationToken ct)
     {
-        var stream = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.None);
-        await using (stream.ConfigureAwait(false))
-        {
-            await JsonSerializer.SerializeAsync(stream, value, JsonOptions, ct).ConfigureAwait(false);
-        }
+        await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(value, JsonOptions), ct).ConfigureAwait(false);
     }
 }

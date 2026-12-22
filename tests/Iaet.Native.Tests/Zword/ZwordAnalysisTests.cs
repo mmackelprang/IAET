@@ -90,6 +90,61 @@ public sealed class ZwordAnalysisTests : IDisposable
     }
 
     [Fact]
+    public async Task A_run_without_an_engine_keeps_what_an_earlier_run_found_in_the_same_bytes()
+    {
+        var first = await AnalyzeAsync(Options(FakeZword.ForPe()));
+        var bare = await AnalyzeAsync(Options(FakeZword.ForPe()) with { Engine = NativeEngine.None });
+        var failed = await AnalyzeAsync(Options(FailingSweep()) with { UseCache = false });
+        failed.Unknowns.Should().NotBeEmpty();
+
+        // Twice, because results that were kept once must survive the next run too.
+        var kept = EarlierResults.Keep(EarlierResults.Keep(first, bare), failed);
+
+        kept.Functions.Should().BeEquivalentTo(first.Functions);
+        kept.Imports.Should().BeEquivalentTo(first.Imports);
+        kept.Exports.Should().BeEquivalentTo(first.Exports);
+        kept.NeededLibraries.Should().Equal(first.NeededLibraries);
+        kept.Unknowns.Should().BeEmpty();
+        NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("zword");
+        kept.Evidence.Where(e => e.Provider == "zword").Should().HaveCount(3).And.OnlyContain(e => e.Limitations.Any(l => l.Contains("earlier run", StringComparison.Ordinal)));
+        kept.Limitations.Should().OnlyHaveUniqueItems().And.Contain(l => l.Contains("Functions (2, by zword) are from an earlier run"))
+            .And.Contain(l => l.StartsWith("zword run failed")).And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
+
+        EarlierResults.Keep(first with { Sha256 = "other" }, bare).Should().BeSameAs(bare, "the bytes changed");
+        EarlierResults.Keep(bare, first).Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task Ghidra_results_replace_functions_but_keep_the_tables_zword_read()
+    {
+        var first = await AnalyzeAsync(Options(FakeZword.ForPe()));
+        var ghidra = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Ghidra, GhidraPath = await SeedGhidraAsync() });
+
+        var kept = EarlierResults.Keep(first, ghidra);
+
+        kept.Functions.Should().ContainSingle();
+        kept.Imports.Should().HaveCount(3);
+        NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("ghidra");
+    }
+
+    [Theory]
+    [InlineData("MZ", "zword sweep-export exceeded 1 minutes and was terminated", "--zword-timeout", "")]
+    [InlineData("MZ", "damaged", "file is complete", "--zword-timeout")]
+    [InlineData("hello", "not a program", "not a PE, ELF or Mach-O file", "--zword-timeout")]
+    public async Task Advice_after_a_failure_fits_the_reason(string start, string failure, string expected, string notExpected)
+    {
+        if (start != "MZ")
+            await File.WriteAllTextAsync(_pe, start);
+        var zword = new FakeZword().On("--version", "zword 0.2.4").On("sweep-export", string.Empty, failure: failure);
+
+        var action = (await AnalyzeAsync(Options(zword))).Unknowns.Should().ContainSingle().Which.SuggestedAction!;
+
+        action.Should().Contain(expected).And.NotContain("Re-run to resume");
+        if (!string.IsNullOrEmpty(notExpected))
+            action.Should().NotContain(notExpected);
+    }
+
+    [Fact]
     public async Task Sweep_cache_in_use_by_another_run_does_not_lose_the_result()
     {
         var zword = FakeZword.ForPe();
@@ -105,7 +160,7 @@ public sealed class ZwordAnalysisTests : IDisposable
         zword.Calls.Count(c => c[0] == "sweep-export").Should().Be(2);
         info.Functions.Should().HaveCount(2);
         info.Unknowns.Should().BeEmpty();
-        Directory.GetFiles(cache, "*.tmp").Should().BeEmpty();
+        Directory.GetDirectories(Path.Combine(_dir, "work"), "run-*").Should().BeEmpty();
     }
 
     [Theory]

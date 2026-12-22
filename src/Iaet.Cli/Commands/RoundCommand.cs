@@ -32,10 +32,7 @@ internal static class RoundCommand
 
             var config = await projectStore.LoadAsync(projectName).ConfigureAwait(false);
             if (config is null)
-            {
-                Console.WriteLine($"Project '{projectName}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{projectName}' not found.");
 
             Console.WriteLine($"Project: {config.DisplayName}");
             Console.WriteLine($"  Status: {config.Status}");

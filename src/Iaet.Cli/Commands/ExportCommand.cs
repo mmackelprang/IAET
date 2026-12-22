@@ -4,8 +4,10 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Iaet.Catalog;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 using Iaet.Export;
 using Iaet.Export.Generators;
 using Iaet.Native;
@@ -119,6 +121,9 @@ internal static class ExportCommand
         var streamCatalog  = scope.ServiceProvider.GetRequiredService<IStreamCatalog>();
         var schemaInferrer = scope.ServiceProvider.GetRequiredService<ISchemaInferrer>();
 
+        if (!await db.Sessions.AnyAsync(s => s.Id == sessionId).ConfigureAwait(false))
+            throw new CliException($"Session {sessionId} not found. Run 'iaet catalog sessions' to list the sessions.");
+
         // When --project is specified, compute default output path in the project's output directory
         if (projectName is not null && (string.IsNullOrEmpty(outputPath) || outputPath == "-"))
         {
@@ -178,10 +183,7 @@ internal static class ExportCommand
             var projectDir = projectStore.GetProjectDirectory(project);
             var knowledge = await NativeKnowledge.LoadAsync(Path.Combine(projectDir, "knowledge"), ct).ConfigureAwait(false);
             if (knowledge is null)
-            {
-                await Console.Error.WriteLineAsync($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.").ConfigureAwait(false);
-                return 1;
-            }
+                throw new CliException($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.");
 
             var report = NativeReportGenerator.Generate(config.DisplayName, knowledge);
             if (outputPath == "-")
@@ -236,6 +238,14 @@ internal static class ExportCommand
             var outputDir = Path.Combine(projectDir, "output");
             Directory.CreateDirectory(outputDir);
 
+            // The files are pasted into the prompt as they are, so a damaged one has to stop here.
+            foreach (var file in (string[])["bluetooth.json", "endpoints.json", "protocols.json", "dependencies.json", "response-protocol.json", "network-analysis.json"])
+            {
+                var path = Path.Combine(knowledgeDir, file);
+                if (File.Exists(path))
+                    using (await JsonFile.ReadAsync<JsonDocument>(path).ConfigureAwait(false)) { }
+            }
+
             // Detect what knowledge is available
             var hasBluetooth = File.Exists(Path.Combine(knowledgeDir, "bluetooth.json"));
             var hasEndpoints = File.Exists(Path.Combine(knowledgeDir, "endpoints.json"));
@@ -249,10 +259,7 @@ internal static class ExportCommand
             var native = await NativeKnowledge.LoadAsync(knowledgeDir).ConfigureAwait(false);
 
             if (!hasBluetooth && !hasEndpoints && !hasOpenApi && native is null)
-            {
-                Console.WriteLine("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, iaet native analyze, or import captures).");
-                return;
-            }
+                throw new CliException("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, iaet native analyze, or import captures).");
 
             // Determine project type
             var isBle = hasBluetooth;

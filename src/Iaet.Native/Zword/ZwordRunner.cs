@@ -19,6 +19,11 @@ public interface IZwordRunner
 /// <summary>Starts the zword CLI, drains both pipes, and kills the process tree on timeout or cancellation.</summary>
 public sealed class ZwordRunner(string executablePath) : IZwordRunner
 {
+    /// <summary>Part of <see cref="ZwordRunResult.Failure"/> when the time limit was the reason.</summary>
+    public const string TimedOut = "and was terminated";
+
+    private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
+
     public string ExecutablePath { get; } = executablePath;
 
     public async Task<ZwordRunResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct = default)
@@ -64,9 +69,13 @@ public sealed class ZwordRunner(string executablePath) : IZwordRunner
             catch (InvalidOperationException) { /* already exited */ }
             catch (Win32Exception) { /* exiting or access denied; nothing more to do */ }
 
+            // Its files can only be deleted once it is really gone.
+            try { await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(ExitGrace, CancellationToken.None).ConfigureAwait(false); }
+            catch (TimeoutException) { /* a later run cleans up */ }
+
             ct.ThrowIfCancellationRequested();
             return new ZwordRunResult(-1, string.Empty, string.Empty,
-                string.Create(CultureInfo.InvariantCulture, $"zword {arguments[0]} exceeded {timeout.TotalMinutes:0.##} minutes and was terminated"));
+                string.Create(CultureInfo.InvariantCulture, $"zword {arguments[0]} exceeded {timeout.TotalMinutes:0.##} minutes {TimedOut}"));
         }
     }
 }

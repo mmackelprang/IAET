@@ -106,12 +106,12 @@ iaet project list
 iaet project status --name my-target
 ```
 
-Project status is auto-detected from the presence of captures, knowledge files, and exports. You can also manually set lifecycle state:
+Project status is auto-detected from the presence of captures, knowledge files, and exports. A project name is used as a folder name, so it cannot contain `..` or any of `/ \ : * ? " < > |`, and cannot be a Windows device name such as `con`. Creating a project that already exists fails and changes nothing. You can also manually set lifecycle state:
 
 ```bash
 iaet project complete --name my-target   # mark investigation as done
 iaet project rerun    --name my-target   # re-enable for further investigation
-iaet project archive  --name my-target   # archive (hide from dashboard)
+iaet project archive  --name my-target   # archive (hide from the dashboards; still in `iaet project list`)
 ```
 
 ---
@@ -166,6 +166,8 @@ iaet import --file capture.iaet.json --project my-target
 ```
 
 The `--project` flag copies a `.gz`-compressed version of the capture into `.iaet-projects/my-target/captures/` for long-term storage, in addition to importing into the catalog.
+
+Importing the same capture again is safe: requests and streams that are already in the catalog are skipped, and the output says how many were new. When a known request, stream or session has other content than the stored one, the output says so. The stored version is not updated.
 
 **Automated import via HTTP listener** (useful for one-click export from the extension):
 
@@ -273,7 +275,7 @@ iaet dashboard --project my-target     # single project
 iaet dashboard --project my-target --open   # auto-open in browser
 ```
 
-Generates a self-contained HTML file at `.iaet-projects/dashboard.html` (all projects) or `.iaet-projects/my-target/output/dashboard.html` (single project).
+The command works in any folder that has a `.iaet-projects` directory and needs Python 3. It generates a self-contained HTML file at `.iaet-projects/dashboard.html` (all projects) or `.iaet-projects/my-target/output/dashboard.html` (single project).
 
 ### Step 7: Cookie Analysis (Optional)
 
@@ -338,6 +340,15 @@ Analysis writes to `.iaet-projects/my-app/knowledge/`:
 - `endpoints.json` — API surface extracted from source
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
+
+If these files already exist, new results are merged into them. These rules apply:
+
+- Entries and fields added by a person or an agent are never removed.
+- In a matched entry, such as an endpoint with the same signature, existing values stay and only missing ones are filled in.
+- Single values, such as `versionName`, follow the analysis until someone changes them. The file keeps the last analysis results under `analyzedValues` to tell the difference. A corrected value stays, and the command prints which other value it found. Values in files from before this rule are treated as corrected.
+- The `hciLog` and `correlation` sections of `bluetooth.json` are results of the last HCI log and are replaced by the next one. Only extra fields added to them stay.
+
+To start over, delete the file first.
 
 ### Step 3b: Analyze Native Libraries (`lib/*.so`)
 
@@ -489,7 +500,7 @@ IAET includes a team of specialist Claude Code sub-agents coordinated by a **Lea
 | Lead Investigator | `agents/lead-investigator.md` | Autonomous coordinator — plans rounds, dispatches specialists, merges findings, drives to completion |
 | Network Capture | `agents/network-capture.md` | HTTP and stream traffic capture via Playwright |
 | Cookie & Session | `agents/cookie-session.md` | Cookie enumeration, lifecycle analysis, storage scanning |
-| Crawler | `agents/crawler.md` | BFS page traversal, element discovery |
+| Crawler | `agents/crawler.md` | Sample crawl (first link per page), element discovery |
 | JS Analyzer | `agents/js-analyzer.md` | Static JS bundle analysis for URL and API extraction |
 | Protocol Analyzer | `agents/protocol-analyzer.md` | WebSocket, SIP, SDP, WebRTC, and HLS stream analysis |
 | Schema Analyzer | `agents/schema-analyzer.md` | Dependency graphs, auth chains, rate limit detection |
@@ -629,7 +640,7 @@ Other ways to pack a program into one file, such as PyInstaller, Java or an inst
 
 Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
 
-To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files it did not analyze again, and closes the open questions about them. Files that are over `--max-files` but have the same path and content as before keep their results, marked as from an earlier run. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. Files that are over `--max-files` but have the same path and content as before keep their results, marked as from an earlier run. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
 
 `--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
 
@@ -768,6 +779,8 @@ Opens a local web server at `http://localhost:9200` (default) with:
 
 Without a capture database the capture views are empty and the project data still works.
 
+Archived projects are not offered in the selector.
+
 ### Static Dashboard (iaet dashboard)
 
 Generates a self-contained HTML file:
@@ -777,6 +790,8 @@ iaet dashboard                                    # all projects → .iaet-proje
 iaet dashboard --project my-target                # single project
 iaet dashboard --project my-target --open         # generate and open in browser
 ```
+
+Archived projects are left out, unless you name one with `--project`.
 
 ### Swagger UI for OpenAPI Specs
 
@@ -791,6 +806,8 @@ iaet export openapi --session-id <guid> --project my-target
 ## CLI Reference
 
 Complete listing of all commands with their options.
+
+Every command exits with 0 when it did its work, and with 1 after an error. Errors are one line on standard error. A stack trace after `Unexpected error:` means a defect in IAET.
 
 ### `iaet project`
 
@@ -832,7 +849,9 @@ iaet import --file <path.iaet.json>   [--project <name>]
 iaet import --listen                  [--port <n>]    # default: 7474
 ```
 
-The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog.
+The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog. The project has to exist.
+
+The listener answers a repeated capture with status 200. In the response, `requestCount` is the number of requests in the capture, `newRequestCount` the number that were not in the catalog yet, and `differingRequestCount` the number of known ones with other content than the stored version.
 
 ### `iaet catalog`
 
@@ -933,6 +952,10 @@ iaet crawl --url <url>
            [--output <path>]             # write crawl report JSON
 ```
 
+**Current limits:** the crawl follows only the first link on each page, and then goes on with the page behind it. It clicks buttons only on pages without a usable link. Elements that share a selector, such as several links without an id or class, count as one element in the report. A crawl is therefore a sample and not an inventory of the site; use a capture for that.
+
+Pages that cannot be loaded, or that redirect while they are being read, are listed under `FailedUrls` in the report.
+
 ### `iaet apk`
 
 ```bash
@@ -948,9 +971,9 @@ iaet apk ble       --project <name>
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, and `network-security.json` to `.iaet-projects/<name>/knowledge/`.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, and `network-security.json` to `.iaet-projects/<name>/knowledge/`. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
 
-**`apk ble`** writes `ble-profile.json` to `.iaet-projects/<name>/knowledge/` containing:
+**`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
@@ -972,17 +995,25 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 `--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and analyzes the native ones. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many are analyzed; `0` only lists. Files over 512 MB are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
 
+Each `--binary` file has one copy and one entry in the project:
+
+- The same source path replaces its own entry, for example after a rebuild. IAET says when the bytes changed.
+- The same file name with the same bytes, wherever it is, uses the existing entry.
+- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before IAET recorded source paths counts as another file.
+
+If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay, and a limitation says so.
+
 `--engine` selects the decompiler:
 
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1 |
+| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files |
 | `none` | Static analysis only |
 
-`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too.
+`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. An `IAET_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
 
-Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. A run that was cut off resumes when you repeat it, but that can be slower than a first run because zword checks every stored result; for a large file, raise the timeout. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing.
+Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. `search` looks only at stored data and names each binary whose data is incomplete.
 
 Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
@@ -1139,7 +1170,7 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 ### Capture Archival
 
-When you run `iaet import --project <name>`, the original `.iaet.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
+When you run `iaet import --project <name>`, the original `.iaet.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory, unless an identical capture is already there. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
 
 ---
 

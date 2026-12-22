@@ -28,7 +28,7 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
         }
         await File.WriteAllTextAsync(Path.Combine(Knowledge("broken"), "native-binaries.json"), "{ nope");
         await File.WriteAllTextAsync(Path.Combine(Knowledge("app"), "native-binaries.json"), $$"""
-            {"binaries":[{"path":"native/a.dll","sha256":"x","format":"pe","neededLibraries":["WS2_32.dll"],
+            {"binaries":[{"path":"native/a.dll","sourcePath":"C:\\Users\\jane\\\"x\"\\real.dll","sha256":"x","format":"pe","neededLibraries":["WS2_32.dll"],
               "imports":[{"name":"send","library":"ws2_32.dll"},{"name":"loose"}],"exports":[{"name":"go"}],"providers":["zword"],
               "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20"}]}]}
             """);
@@ -95,6 +95,20 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
             request.Headers.Host = host;
             (await _client!.SendAsync(request)).StatusCode.Should().Be(expected);
         }
+    }
+
+    [Theory]
+    [InlineData("native")]
+    [InlineData("native/binary?path=native/a.dll")]
+    [InlineData("native/function?path=native/a.dll&address=0x10")]
+    [InlineData("knowledge/native-binaries.json")]
+    public async Task Folder_a_binary_came_from_stays_private(string part)
+    {
+        var text = (await JsonAsync("/api/projects/app/" + part)).GetRawText();
+
+        text.Should().NotContain("jane").And.NotContain("Users");
+        if (part == "native")
+            text.Should().Contain("real.dll (stored as a.dll)");
     }
 
     [Fact]

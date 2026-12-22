@@ -59,11 +59,16 @@ public sealed record NativeKnowledge
         return path.StartsWith(AppBinariesFolder, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The name to show: the path inside the application folder, or the file name.</summary>
+    /// <summary>
+    /// The name to show: the path inside the application folder, or the file name. A copy that had to be renamed also
+    /// shows its real name, which is the one a program has to load. The folder it came from stays private.
+    /// </summary>
     public string DisplayName(NativeBinaryInfo binary)
     {
         ArgumentNullException.ThrowIfNull(binary);
-        return FileOf(binary)?.Path ?? Path.GetFileName(binary.Path);
+        var stored = Path.GetFileName(binary.Path);
+        var real = binary.SourcePath is { } source ? source[(source.LastIndexOfAny(['/', '\\']) + 1)..] : stored;
+        return FileOf(binary)?.Path ?? (real.Equals(stored, StringComparison.OrdinalIgnoreCase) ? stored : $"{real} (stored as {stored})");
     }
 
     /// <summary>Returns null when the project has no native knowledge.</summary>

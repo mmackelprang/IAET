@@ -4,7 +4,7 @@ using Iaet.Core.Models;
 namespace Iaet.Native.Zword;
 
 /// <summary>Probes for zword so <c>iaet doctor</c> can report it. A runner can be injected for tests.</summary>
-public sealed class ZwordToolProvider(Func<IZwordRunner?>? findRunner = null) : IToolProvider
+public sealed class ZwordToolProvider(Func<IZwordRunner?>? findRunner = null, Func<string, string?>? getEnv = null) : IToolProvider
 {
     private readonly Func<IZwordRunner?> _findRunner = findRunner ?? (() => ZwordLocator.Find() is { } path ? new ZwordRunner(path) : null);
 
@@ -16,6 +16,7 @@ public sealed class ZwordToolProvider(Func<IZwordRunner?>? findRunner = null) : 
     public async Task<ToolHealth> CheckAsync(CancellationToken ct = default)
     {
         var runner = _findRunner();
+        var warning = ZwordLocator.EnvironmentWarning(getEnv);
         if (runner is null)
         {
             return new ToolHealth
@@ -23,7 +24,7 @@ public sealed class ZwordToolProvider(Func<IZwordRunner?>? findRunner = null) : 
                 Name = Name,
                 Capabilities = Capabilities,
                 Available = false,
-                Message = $"zword not found. It is an optional third-party tool: get {ZwordClient.TestedVersion} from https://github.com/sai2fast/zword/releases and put it on PATH, or set {ZwordLocator.EnvironmentVariable}.",
+                Message = $"{(warning is null ? string.Empty : warning + " ")}zword not found. It is an optional third-party tool: get {ZwordClient.TestedVersion} from https://github.com/sai2fast/zword/releases and put it on PATH, or set {ZwordLocator.EnvironmentVariable}.",
             };
         }
 
@@ -35,7 +36,9 @@ public sealed class ZwordToolProvider(Func<IZwordRunner?>? findRunner = null) : 
             Available = version is not null,
             ResolvedPath = runner.ExecutablePath,
             Version = version,
-            Message = version is null ? $"zword was found but does not run: {error}" : ZwordClient.UntestedVersionNote(version),
+            Message = JoinNotes(warning, version is null ? $"zword was found but does not run: {error}" : ZwordClient.UntestedVersionNote(version)),
         };
     }
+
+    private static string? JoinNotes(params string?[] notes) => string.Join(' ', notes.OfType<string>()) is { Length: > 0 } text ? text : null;
 }

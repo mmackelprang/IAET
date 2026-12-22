@@ -86,7 +86,7 @@ internal static class DoctorCommand
             await ProbeAsync("node", ["browser extension build", "crawl recipes (TypeScript)"], "node", "--version",
                 "Install Node.js 20+ from https://nodejs.org.", ct).ConfigureAwait(false),
             ProbePlaywright(),
-            await ProbeAsync("python3", ["scripts/generate-dashboard.py"], OperatingSystem.IsWindows() ? "python" : "python3", "--version",
+            await ProbeAsync("python3", ["iaet dashboard"], OperatingSystem.IsWindows() ? "python" : "python3", "--version",
                 "Install Python 3.10+ (only needed for the legacy static dashboard script).", ct).ConfigureAwait(false),
         };
 

@@ -1,6 +1,9 @@
+using System.CommandLine;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Iaet.Cli.Commands;
+using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Native;
 using Iaet.Projects;
@@ -56,8 +59,19 @@ public sealed class NativeAppCommandTests : IDisposable
         EntryPoints = [new EntryPoint { Url = "file://demo", Label = "Main" }],
     });
 
-    private Task<int> RunNativeAsync(params string[] args) =>
-        NativeCommand.Create(_services).Parse([.. args, "--project", "demo", "--engine", "none"]).InvokeAsync();
+    private Task<int> RunNativeAsync(params string[] args) => RunAsync(["native", .. args, "--project", "demo", "--engine", "none"]);
+
+    /// <summary>Runs a command line as the tool does; <see cref="_error"/> has what the runner printed.</summary>
+    private async Task<int> RunAsync(params string[] args)
+    {
+        using var error = new StringWriter();
+        var root = new RootCommand { NativeCommand.Create(_services), ExportCommand.Create(_services) };
+        var exit = await CliRunner.RunAsync(root, args, _services.GetRequiredService<IProjectStore>(), error);
+        _error = error.ToString();
+        return exit;
+    }
+
+    private string _error = string.Empty;
 
     [Fact]
     public async Task App_analysis_keeps_same_named_files_apart_and_lists_the_rest()
@@ -120,7 +134,9 @@ public sealed class NativeAppCommandTests : IDisposable
         Put("main", Elf("a", type: 2));
 
         (await RunNativeAsync("analyze", "--app", App, "--binary", Path.Combine(App, "main"))).Should().Be(1);
+        _error.Should().Contain("not both");
         (await RunNativeAsync("analyze", "--app", Path.Combine(_dir, "missing"))).Should().Be(1);
+        _error.Should().Contain("Folder not found").And.NotContain("Unexpected");
     }
 
     private Task<NativeKnowledge?> LoadAsync() => NativeKnowledge.LoadAsync(Path.Combine(Project, "knowledge"));
@@ -265,9 +281,71 @@ public sealed class NativeAppCommandTests : IDisposable
 
         (await RunNativeAsync("analyze", "--app", App)).Should().Be(1);
 
+        _error.Should().Contain(file).And.Contain("Nothing was analyzed").And.NotContain("Unexpected");
         (await File.ReadAllTextAsync(Path.Combine(knowledge, file))).Should().Be(content);
         (await File.ReadAllTextAsync(Path.Combine(knowledge, NativeKnowledge.InventoryFile))).Should().Be("untouched");
-        Directory.Exists(Path.Combine(Project, "native", "binaries")).Should().BeFalse();
+        Directory.Exists(Path.Combine(Project, "native", "app-binaries")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Functions_of_an_earlier_run_stay_when_this_one_finds_none(bool app)
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        string[] run = app ? ["analyze", "--app", App] : ["analyze", "--binary", Path.Combine(App, "main")];
+        await RunNativeAsync(run);
+        var binary = (await LoadAsync())!.Binaries.Single() with
+        {
+            Functions = [new NativeFunction { Name = "open_port", EntryAddress = "0x10", Pseudocode = "return 1;" }],
+            FunctionTotal = 9,
+            Providers = ["zword"],
+            Evidence = [new Evidence { Provider = "zword", Kind = EvidenceKind.Derivation }],
+        };
+        await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.BinariesFile),
+            JsonSerializer.Serialize(new { binaries = new[] { binary } }, NativeBinaryAnalyzer.JsonOptions));
+
+        (await RunNativeAsync(run)).Should().Be(0);
+        await ExportAsync("native-report");
+        await ExportAsync("smart-client-prompt");
+
+        (await LoadAsync())!.Binaries.Single().Functions.Should().ContainSingle();
+        foreach (var file in new[] { "native-report.md", "client-prompt.md" })
+        {
+            (await File.ReadAllTextAsync(Path.Combine(Project, "output", file))).Should()
+                .Contain("open_port").And.Contain("1 of 9 functions stored").And.Contain("from an earlier run on the same bytes");
+        }
+    }
+
+    [Fact]
+    public async Task Renamed_copy_shows_its_real_name_and_never_its_folder()
+    {
+        await CreateProjectAsync();
+        Put("private-a/core.so", Elf("a"));
+        Put("private-b/core.so", Elf("b"));
+
+        (await RunNativeAsync("analyze", "--binary", Path.Combine(App, "private-a", "core.so"), Path.Combine(App, "private-b", "core.so"))).Should().Be(0);
+        await ExportAsync("native-report");
+        await ExportAsync("smart-client-prompt");
+
+        (await LoadAsync())!.Binaries.Should().OnlyContain(b => b.SourcePath != null);
+        foreach (var file in new[] { "native-report.md", "client-prompt.md" })
+        {
+            var text = await File.ReadAllTextAsync(Path.Combine(Project, "output", file));
+            text.Should().Contain("core.so (stored as private-b_core.so)").And.NotContain("private-a").And.NotContain(Path.GetFileName(_dir));
+        }
+    }
+
+    [Fact]
+    public async Task Named_engine_that_yields_nothing_fails_an_app_run_but_keeps_the_rest()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("https://main.vendor.com/a", type: 2));
+
+        (await RunAsync("native", "analyze", "--app", App, "--project", "demo", "--engine", "zword", "--zword-path", Path.Combine(_dir, "none"))).Should().Be(1);
+
+        (await LoadAsync())!.Binaries.Single().Urls.Should().ContainSingle();
     }
 
     [Fact]
@@ -304,7 +382,7 @@ public sealed class NativeAppCommandTests : IDisposable
     }
 
     private Task<int> ExportAsync(string command, params string[] args) =>
-        ExportCommand.Create(_services).Parse([command, "--project", "demo", .. args]).InvokeAsync();
+        RunAsync(["export", command, "--project", "demo", .. args]);
 
     [Fact]
     public async Task Native_only_project_gets_a_prompt_and_a_report()

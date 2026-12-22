@@ -46,11 +46,8 @@ internal static class ProjectCommand
             var authRequired = parseResult.GetValue(authRequiredOption);
             var displayName = parseResult.GetValue(displayNameOption) ?? name;
 
-            if (!Enum.TryParse<TargetType>(targetTypeStr, ignoreCase: true, out var targetType))
-            {
-                Console.WriteLine($"Unknown target type: {targetTypeStr}. Use: web, android, desktop.");
-                return;
-            }
+            if (!Enum.TryParse<TargetType>(targetTypeStr, ignoreCase: true, out var targetType) || !Enum.IsDefined(targetType))
+                throw new CliException($"Unknown target type: {targetTypeStr}. Use: web, android, desktop.");
 
             using var scope = services.CreateScope();
             var store = scope.ServiceProvider.GetRequiredService<IProjectStore>();
@@ -65,7 +62,14 @@ internal static class ProjectCommand
                 AuthMethod = authRequired ? "browser-login" : null,
             };
 
-            await store.CreateAsync(config).ConfigureAwait(false);
+            try
+            {
+                await store.CreateAsync(config).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new CliException(ex.Message, ex);
+            }
             GitGuard.EnsureGitignore(Directory.GetCurrentDirectory());
 
             Console.WriteLine($"Created project: {name}");
@@ -115,10 +119,7 @@ internal static class ProjectCommand
             var loaded = await store.LoadAsync(name).ConfigureAwait(false);
 
             if (loaded is null)
-            {
-                Console.WriteLine($"Project '{name}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{name}' not found.");
 
             // Refresh status from actual project content before displaying
             var config = await store.RefreshStatusAsync(name).ConfigureAwait(false);
@@ -156,7 +157,7 @@ internal static class ProjectCommand
             }
             catch (InvalidOperationException ex)
             {
-                Console.WriteLine(ex.Message);
+                throw new CliException(ex.Message, ex);
             }
         });
         return archiveCmd;
@@ -175,10 +176,7 @@ internal static class ProjectCommand
             var store = scope.ServiceProvider.GetRequiredService<IProjectStore>();
             var config = await store.LoadAsync(name).ConfigureAwait(false);
             if (config is null)
-            {
-                Console.WriteLine($"Project '{name}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{name}' not found.");
 
             var updated = config with { Status = ProjectStatus.Complete, LastActivityAt = DateTimeOffset.UtcNow };
             await store.SaveAsync(updated).ConfigureAwait(false);
@@ -200,10 +198,7 @@ internal static class ProjectCommand
             var store = scope.ServiceProvider.GetRequiredService<IProjectStore>();
             var config = await store.LoadAsync(name).ConfigureAwait(false);
             if (config is null)
-            {
-                Console.WriteLine($"Project '{name}' not found.");
-                return;
-            }
+                throw new CliException($"Project '{name}' not found.");
 
             var updated = config with { Status = ProjectStatus.Investigating, LastActivityAt = DateTimeOffset.UtcNow };
             await store.SaveAsync(updated).ConfigureAwait(false);

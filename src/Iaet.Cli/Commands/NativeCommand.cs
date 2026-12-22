@@ -39,8 +39,9 @@ internal static class NativeCommand
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then analyze the native ones, main programs first" };
-        var maxFilesOption = new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles };
+        var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
         var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none", DefaultValueFactory = _ => NativeEngine.Auto };
+        engineOption.Validators.Add(RejectNumericEngine);
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: IAET_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
@@ -49,7 +50,7 @@ internal static class NativeCommand
         var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
         var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
         var languageOption = new Option<string?>("--language") { Description = "Ghidra language id override when auto-detection picks the wrong processor (e.g. ARM:LE:32:v8)" };
-        var timeoutOption = new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 };
+        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
 
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
@@ -71,30 +72,26 @@ internal static class NativeCommand
             var project = parseResult.GetRequiredValue(projectOption);
             var binaries = parseResult.GetValue(binaryOption) ?? [];
             var appFolder = parseResult.GetValue(appOption);
-            var maxFiles = Math.Max(0, parseResult.GetValue(maxFilesOption));
+            var maxFiles = parseResult.GetValue(maxFilesOption);
             var options = new NativeAnalysisOptions
             {
                 Engine = parseResult.GetValue(engineOption),
                 ZwordPath = parseResult.GetValue(zwordPathOption),
-                ZwordTimeout = Minutes(parseResult.GetValue(zwordTimeoutOption)),
+                ZwordTimeout = TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)),
                 GhidraPath = parseResult.GetValue(ghidraPathOption),
                 UseGhidra = !parseResult.GetValue(noGhidraOption),
                 Decompile = parseResult.GetValue(decompileOption),
                 MaxFunctions = parseResult.GetValue(maxFunctionsOption),
                 UseCache = !parseResult.GetValue(noCacheOption),
                 GhidraLanguageId = parseResult.GetValue(languageOption),
-                GhidraTimeout = Minutes(parseResult.GetValue(timeoutOption)),
+                GhidraTimeout = TimeSpan.FromMinutes(parseResult.GetValue(timeoutOption)),
             };
             if (options is { Engine: NativeEngine.Ghidra, UseGhidra: false })
-            {
-                await Console.Error.WriteLineAsync("Error: --engine ghidra and --no-ghidra contradict each other.").ConfigureAwait(false);
-                return 1;
-            }
-            if (appFolder is not null && (binaries.Length > 0 || !appFolder.Exists))
-            {
-                await Console.Error.WriteLineAsync(appFolder.Exists ? "Error: use either --app or --binary, not both." : $"Error: folder not found: {appFolder.FullName}").ConfigureAwait(false);
-                return 1;
-            }
+                throw new CliException("--engine ghidra and --no-ghidra contradict each other.");
+            if (appFolder is not null && binaries.Length > 0)
+                throw new CliException("Use either --app or --binary, not both.");
+            if (appFolder?.Exists == false)
+                throw new CliException($"Folder not found: {appFolder.FullName}. Nothing was analyzed.");
 
             using var scope = services.CreateScope();
             var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
@@ -125,10 +122,10 @@ internal static class NativeCommand
             }
             catch (InvalidDataException ex)
             {
-                await Console.Error.WriteLineAsync($"Error: {TerminalText.Escape(ex.Message)}{Environment.NewLine}Repair the file in {knowledgeDir} or move it away, then run this again. Nothing was analyzed or changed.").ConfigureAwait(false);
-                return 1;
+                throw new CliException($"{ex.Message}{Environment.NewLine}Repair the file in {knowledgeDir} or move it away, then run this again. Nothing was analyzed or changed.", ex);
             }
 
+            var copies = new NativeBinaryCopies(projectDir, existing);
             var targets = new List<(string Path, string? Abi)>();
             NativeAppRun? app = null;
             if (appFolder is not null)
@@ -137,16 +134,12 @@ internal static class NativeCommand
                 {
                     var folder = NativeAppRun.RealPath(appFolder.FullName);
                     if (NativeAppRun.IsProjectData(folder, projectDir))
-                    {
-                        await Console.Error.WriteLineAsync($"Error: {appFolder.FullName} holds IAET's own project data. Pass the folder where the application is installed.").ConfigureAwait(false);
-                        return 1;
-                    }
+                        throw new CliException($"{appFolder.FullName} holds IAET's own project data. Pass the folder where the application is installed.");
                     app = NativeAppRun.Start(folder, projectDir, maxFiles, earlierInventory, existing, ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    await Console.Error.WriteLineAsync($"Error: cannot read {appFolder.FullName}: {ex.Message}").ConfigureAwait(false);
-                    return 1;
+                    throw new CliException($"Cannot read {appFolder.FullName}: {ex.Message}", ex);
                 }
                 targets.AddRange(app.Copies.Select(c => (c, (string?)null)));
                 Console.WriteLine(TerminalText.Escape(app.Describe(), keepLines: true));
@@ -156,25 +149,20 @@ internal static class NativeCommand
                 foreach (var b in binaries)
                 {
                     if (!b.Exists)
-                    {
-                        Console.WriteLine($"Binary not found: {b.FullName}");
-                        continue;
-                    }
+                        throw new CliException($"Binary not found: {b.FullName}. Nothing was analyzed.");
                     // Copy into the project so the analysis stays reproducible after the source moves.
-                    var dest = Path.Combine(nativeDir, "binaries", UniqueDestinationName(b, targets.Select(t => Path.GetFileName(t.Path))));
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    File.Copy(b.FullName, dest, overwrite: true);
-                    targets.Add((dest, null));
+                    var (dest, note) = await copies.AddAsync(b, ct).ConfigureAwait(false);
+                    if (note is not null)
+                        Print($"Note: {note}");
+                    if (!targets.Contains((dest, null)))
+                        targets.Add((dest, null));
                 }
             }
             else
             {
                 var libs = NativeBinaryAnalyzer.DiscoverApkLibraries(Path.Combine(projectDir, "apk"));
                 if (libs.Count == 0)
-                {
-                    Console.WriteLine("No native libraries found under apk/. Pass --binary <path> or run 'iaet apk decompile' first.");
-                    return 0;
-                }
+                    throw new CliException("No native libraries found under apk/, so nothing was analyzed. Pass --binary <path> or run 'iaet apk decompile' first.");
                 Console.WriteLine($"Discovered {libs.Count} native librar{(libs.Count == 1 ? "y" : "ies")} in the APK (best ABI per library).");
                 targets.AddRange(libs.Select(l => (l.Path, (string?)l.Abi)));
             }
@@ -186,7 +174,11 @@ internal static class NativeCommand
             else
                 Console.WriteLine(DescribeSelection(options, selection));
 
+            if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
+                await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
+
             var results = new List<NativeBinaryInfo>();
+            var engineFailed = false;
             foreach (var (path, abi) in targets)
             {
                 var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
@@ -201,9 +193,15 @@ internal static class NativeCommand
 #pragma warning restore CA1031
                 {
                     app.RecordFailure(path, ex);
+                    engineFailed |= options.Engine is NativeEngine.Zword or NativeEngine.Ghidra;
                     Print($"  not analyzed: {ex.Message}");
                     continue;
                 }
+                engineFailed |= EngineFailed(options.Engine, info);
+                var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
+                if (before is not null && before.Sha256 != info.Sha256)
+                    Print("  the file changed since the last analysis, so its earlier results are replaced");
+                info = EarlierResults.Keep(before, info) with { SourcePath = copies.SourceOf(rel) };
                 results.Add(info);
                 app?.RecordResult(path, rel);
                 Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
@@ -221,7 +219,7 @@ internal static class NativeCommand
             var merged = MergeBinaries(kept, results);
             if (merged.Count > 0 || existing.Count > 0)
             {
-                await File.WriteAllTextAsync(
+                await AtomicFile.WriteAllTextAsync(
                     knowledgePath,
                     JsonSerializer.Serialize(new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, JsonOptions),
                     ct).ConfigureAwait(false);
@@ -230,7 +228,7 @@ internal static class NativeCommand
             if (app is not null)
             {
                 var inventoryPath = Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile);
-                await File.WriteAllTextAsync(inventoryPath, JsonSerializer.Serialize(app.ToInventory(), JsonOptions), ct).ConfigureAwait(false);
+                await AtomicFile.WriteAllTextAsync(inventoryPath, JsonSerializer.Serialize(app.ToInventory(), JsonOptions), ct).ConfigureAwait(false);
             }
 
             var unknowns = await MergeUnknownsAsync(
@@ -274,7 +272,9 @@ internal static class NativeCommand
             }
 
             await projectStore.RefreshStatusAsync(project, ct).ConfigureAwait(false);
-            return selection.Error is null ? 0 : 1;
+            if (engineFailed && selection.Error is null)
+                await Console.Error.WriteLineAsync($"Error: {EngineLabel(options.Engine == NativeEngine.Ghidra ? "ghidra" : "zword")} did not recover functions from every file; see the limitations above.").ConfigureAwait(false);
+            return selection.Error is null && !engineFailed ? 0 : 1;
         });
 
         return analyzeCmd;
@@ -285,7 +285,7 @@ internal static class NativeCommand
         var searchCmd = new Command("search", "Bounded search across native strings, symbols, JNI bindings and function names in knowledge/native-binaries.json");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var queryOption = new Option<string>("--query") { Description = "Case-insensitive substring to look for", Required = true };
-        var limitOption = new Option<int>("--limit") { Description = "Maximum hits to print", DefaultValueFactory = _ => 50 };
+        var limitOption = InRange(new Option<int>("--limit") { Description = "Maximum hits to print", DefaultValueFactory = _ => 50 }, 1, int.MaxValue);
         searchCmd.Add(projectOption);
         searchCmd.Add(queryOption);
         searchCmd.Add(limitOption);
@@ -300,16 +300,16 @@ internal static class NativeCommand
             if (binaries is null)
                 return;
 
-            var hits = Search(binaries, query).Take(limit).ToList();
-            if (hits.Count == 0)
-            {
-                Console.WriteLine($"No matches for '{query}'.");
-                return;
-            }
-            foreach (var hit in hits)
+            var hits = Search(binaries, query).ToList();
+            foreach (var hit in hits.Take(limit))
                 Print($"{hit.Binary}  {hit.Kind,-9} {hit.Value}");
-            Console.WriteLine();
-            Console.WriteLine($"{hits.Count} hit(s) shown (limit {limit}). Strings inside binaries are not stored in knowledge; strings referenced by functions need `iaet native analyze` with zword or Ghidra.");
+            if (hits.Count > 0)
+                Console.WriteLine();
+            Console.WriteLine(hits.Count == 0 ? $"No matches for '{query}' in what is stored."
+                : hits.Count > limit ? $"{limit} of {hits.Count} hits shown; raise --limit to see the rest." : $"{hits.Count} hit(s).");
+            foreach (var gap in binaries.SelectMany(SearchGaps))
+                Print($"Incomplete: {gap}");
+            Console.WriteLine("Strings inside binaries are not stored in knowledge; strings referenced by functions need `iaet native analyze` with zword or Ghidra.");
         });
 
         return searchCmd;
@@ -338,11 +338,18 @@ internal static class NativeCommand
             if (binaries is null)
                 return;
 
+            var binaryName = parseResult.GetValue(binaryOption);
+            if (binaryName is not null && !binaries.Any(b => Path.GetFileName(b.Path).Equals(binaryName, StringComparison.OrdinalIgnoreCase)))
+            {
+                Print($"There is no binary named '{binaryName}' in this project. It has: {string.Join(", ", binaries.Select(b => Path.GetFileName(b.Path)))}.");
+                return;
+            }
+
             using var scope = services.CreateScope();
             var projectDir = scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project);
             var zword = NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.Zword, ZwordPath = parseResult.GetValue(zwordPathOption) });
-            var lookup = new NativeFunctionLookup(projectDir, zword.Zword, zword.Error, Minutes(parseResult.GetValue(zwordTimeoutOption)));
-            var dossiers = await lookup.FindAsync(binaries, name, parseResult.GetValue(binaryOption), ct).ConfigureAwait(false);
+            var lookup = new NativeFunctionLookup(projectDir, zword.Zword, zword.Error, TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)));
+            var dossiers = await lookup.FindAsync(binaries, name, binaryName, ct).ConfigureAwait(false);
 
             foreach (var dossier in dossiers)
                 Console.WriteLine(dossier);
@@ -354,6 +361,8 @@ internal static class NativeCommand
                     ? $"Try `iaet native search --project {project} --query {name}`."
                     : "No functions in knowledge. Run `iaet native analyze` with zword or Ghidra available (optionally --decompile).");
             }
+            if (parseResult.GetValue(zwordPathOption) is null && ZwordLocator.EnvironmentWarning() is { } warning)
+                Print($"Warning: {warning}");
             foreach (var note in lookup.Notes)
                 Print($"Note: {note}");
         });
@@ -365,12 +374,33 @@ internal static class NativeCommand
         new("--zword-path") { Description = "zword executable or its folder (default: IAET_ZWORD_PATH / PATH)" };
 
     private static Option<int> CreateZwordTimeoutOption() =>
-        new("--zword-timeout") { Description = "Wall-clock budget for one zword command, in minutes", DefaultValueFactory = _ => 10 };
+        InRange(new("--zword-timeout") { Description = "Wall-clock budget for one zword command, in minutes", DefaultValueFactory = _ => 10 }, 1, MaxTimeoutMinutes);
 
     /// <summary>Prints one line that can hold text from an analyzed binary.</summary>
     private static void Print(string line) => Console.WriteLine(TerminalText.Escape(line));
 
-    private static TimeSpan Minutes(int minutes) => TimeSpan.FromMinutes(Math.Max(1, minutes));
+    /// <summary>True when the user named an engine and it recovered no functions. Call it before earlier results are added.</summary>
+    internal static bool EngineFailed(NativeEngine engine, NativeBinaryInfo info) =>
+        engine is NativeEngine.Zword or NativeEngine.Ghidra && NativeBinaryAnalyzer.FunctionEngine(info) is null;
+
+    private const int MaxTimeoutMinutes = 7 * 24 * 60;
+
+    private static Option<int> InRange(Option<int> option, int min, int max)
+    {
+        option.Validators.Add(result =>
+        {
+            // Text that is not a number is reported by the parser itself.
+            if (result.Tokens.Count > 0 && long.TryParse(result.Tokens[0].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) && (value < min || value > max))
+                result.AddError(max == int.MaxValue ? $"{option.Name} must be {min} or more." : $"{option.Name} must be from {min} to {max}.");
+        });
+        return option;
+    }
+
+    private static void RejectNumericEngine(System.CommandLine.Parsing.OptionResult result)
+    {
+        if (result.Tokens.Any(t => !Enum.GetNames<NativeEngine>().Contains(t.Value, StringComparer.OrdinalIgnoreCase)))
+            result.AddError("--engine must be auto, zword, ghidra or none.");
+    }
 
     internal static string EngineLabel(string? engine) => engine == "ghidra" ? "Ghidra" : engine ?? "none";
 
@@ -398,6 +428,8 @@ internal static class NativeCommand
                 yield return (name, "export", s.Name);
             foreach (var s in b.Imports.Where(s => s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "import", s.Name);
+            foreach (var l in b.NeededLibraries.Concat(b.Libraries.Select(l => l.Library)).Distinct(StringComparer.OrdinalIgnoreCase).Where(l => l.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                yield return (name, "library", l);
             foreach (var j in b.JniBindings.Where(j => j.JavaClass.Contains(query, StringComparison.OrdinalIgnoreCase) || j.JavaMethod.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "jni", $"{j.JavaClass}.{j.JavaMethod} -> {j.Symbol}");
             foreach (var u in b.Urls.Where(u => u.Url.Contains(query, StringComparison.OrdinalIgnoreCase)))
@@ -414,6 +446,18 @@ internal static class NativeCommand
         }
     }
 
+    /// <summary>What a search of the stored data cannot find in this binary.</summary>
+    internal static IEnumerable<string> SearchGaps(NativeBinaryInfo binary)
+    {
+        var name = Path.GetFileName(binary.Path);
+        if (binary.Functions.Count == 0)
+            yield return $"{name}: no functions are stored, so function names and the strings they use were not searched.";
+        else if (binary.FunctionTotal > binary.Functions.Count)
+            yield return $"{name}: only {binary.Functions.Count} of {binary.FunctionTotal} functions are stored (raise --max-functions in `iaet native analyze`).";
+        foreach (var limitation in binary.Limitations.Where(l => l.Contains("tables were not read", StringComparison.Ordinal) || l.Contains(" incomplete: ", StringComparison.Ordinal) || l.StartsWith("ELF parse failed", StringComparison.Ordinal)))
+            yield return $"{name}: {limitation}";
+    }
+
     private static async Task<IReadOnlyList<NativeBinaryInfo>?> LoadKnowledgeAsync(IServiceProvider services, string project, CancellationToken ct)
     {
         using var scope = services.CreateScope();
@@ -427,20 +471,9 @@ internal static class NativeCommand
 
         var path = Path.Combine(projectStore.GetProjectDirectory(project), "knowledge", KnowledgeFile);
         if (!File.Exists(path))
-        {
-            Console.WriteLine($"No native knowledge yet. Run `iaet native analyze --project {project}` first.");
-            return null;
-        }
+            throw new CliException($"No native knowledge yet. Run `iaet native analyze --project {project}` first.");
 
-        try
-        {
-            return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
-        }
-        catch (InvalidDataException ex)
-        {
-            await Console.Error.WriteLineAsync($"Error: {TerminalText.Escape(ex.Message)}").ConfigureAwait(false);
-            return null;
-        }
+        return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
     }
 
     private static Task<List<NativeBinaryInfo>> ReadBinariesAsync(string path, CancellationToken ct) =>
@@ -542,7 +575,7 @@ internal static class NativeCommand
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new
+        await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(new
         {
             updatedAt = DateTimeOffset.UtcNow,
             open = existing.Count(u => u.Status == UnknownStatus.Open),

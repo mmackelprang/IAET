@@ -6,7 +6,9 @@ using Iaet.Capture;
 using Iaet.Cookies;
 using Iaet.Diagrams;
 using Iaet.Catalog;
+using Iaet.Cli;
 using Iaet.Cli.Commands;
+using Iaet.Core.Abstractions;
 using Iaet.Crawler;
 using Iaet.Export;
 using Iaet.Native;
@@ -25,7 +27,10 @@ Log.Logger = new LoggerConfiguration()
     .WriteTo.File("logs/iaet-.log", rollingInterval: RollingInterval.Day, formatProvider: CultureInfo.InvariantCulture)
     .CreateLogger();
 
-var host = Host.CreateDefaultBuilder(args)
+// Watching appsettings.json means watching the whole working directory, which holds .iaet-projects. The many renames
+// of a zword store there can crash the watcher and with it the process. The option goes first, so that it cannot be
+// taken for the value of the last argument.
+var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false", .. args])
     .UseSerilog()
     .ConfigureServices((context, services) =>
     {
@@ -71,4 +76,4 @@ var rootCommand = new RootCommand("IAET - Internal API Extraction Toolkit")
     DoctorCommand.Create(host.Services),
 };
 
-return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
+return await CliRunner.RunAsync(rootCommand, args, host.Services.GetRequiredService<IProjectStore>(), Console.Error).ConfigureAwait(false);

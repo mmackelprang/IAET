@@ -79,6 +79,9 @@ public sealed record NativeBinaryInfo
 {
     public required string Path { get; init; }
     public required string Sha256 { get; init; }
+
+    /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
+    public string? SourcePath { get; init; }
     public long SizeBytes { get; init; }
     public required BinaryFormat Format { get; init; }
     public string Architecture { get; init; } = "unknown";

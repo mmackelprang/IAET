@@ -10,6 +10,15 @@ public static class ZwordLocator
 {
     public const string EnvironmentVariable = "IAET_ZWORD_PATH";
 
+    /// <summary>A warning when the environment variable is set but names no zword, so that another copy is used; else null.</summary>
+    public static string? EnvironmentWarning(Func<string, string?>? getEnv = null)
+    {
+        var value = (getEnv ?? Environment.GetEnvironmentVariable)(EnvironmentVariable);
+        return string.IsNullOrWhiteSpace(value) || ResolveExecutable(value) is not null
+            ? null
+            : $"{EnvironmentVariable} is set to '{value}', but there is no zword there, so PATH is searched instead.";
+    }
+
     /// <summary>Returns the full path of the zword executable, or null when it cannot be found.</summary>
     public static string? Find(string? explicitPath = null, Func<string, string?>? getEnv = null, string? pathVariable = null)
     {
