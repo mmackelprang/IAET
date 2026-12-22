@@ -153,19 +153,49 @@ public sealed class CrossEndpointCorrelatorTests
     }
 
     [Fact]
-    public void Correlate_deduplicates_by_source_position()
+    public void Correlate_keeps_every_consumer_and_removes_repeats()
     {
         var requests = new List<CapturedRequest>
         {
             MakeRequest("POST", "/api/auth", responseBody: """["token_repeated_value"]"""),
             MakeRequest("GET", "/api/a", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
             MakeRequest("GET", "/api/b", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
+            MakeRequest("GET", "/api/b", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
         };
 
         var result = CrossEndpointCorrelator.Correlate(requests);
 
-        // Should deduplicate — same source endpoint + position
-        result.Where(c => c.SourceEndpoint.Contains("/auth", StringComparison.Ordinal)).Should().HaveCount(1);
+        result.Select(c => c.ConsumedBy).Should().Equal("GET /api/a", "GET /api/b");
+    }
+
+    [Fact]
+    public void Correlate_keeps_different_values_that_share_a_position()
+    {
+        var requests = new List<CapturedRequest>
+        {
+            MakeRequest("GET", "/api/rows", responseBody: """[["first_row_id"],["second_row_id"]]"""),
+            MakeRequest("GET", "/api/item?id=first_row_id"),
+            MakeRequest("GET", "/api/item?id=second_row_id"),
+        };
+
+        CrossEndpointCorrelator.Correlate(requests).Select(c => c.Value)
+            .Should().BeEquivalentTo("first_row_id", "second_row_id");
+    }
+
+    [Fact]
+    public void Merge_keeps_request_and_stream_links_from_one_source()
+    {
+        var requests = new List<CapturedRequest>
+        {
+            MakeRequest("GET", "/api/me", responseBody: """["user-abc-12345"]"""),
+            MakeRequest("GET", "/api/items?owner=user-abc-12345"),
+        };
+        var fromRequests = CrossEndpointCorrelator.Correlate(requests);
+        var fromStreams = CrossEndpointCorrelator.CorrelateWithStreams(
+            requests, [MakeStream(StreamProtocol.WebSocket, [MakeFrame("hello user-abc-12345")])]);
+
+        CrossEndpointCorrelator.Merge(fromRequests, fromStreams).Select(c => c.ConsumedBy)
+            .Should().BeEquivalentTo("GET /api/items", "stream:WebSocket");
     }
 
     [Fact]

@@ -364,11 +364,20 @@ public static class CrossEndpointCorrelator
             : value;
     }
 
+    /// <summary>
+    /// Combines correlation results, keeping every distinct link: one value from one position can be
+    /// used by several consumers, and values from sibling arrays share a position.
+    /// </summary>
+    public static IReadOnlyList<ValueCorrelation> Merge(
+        IReadOnlyList<ValueCorrelation> first,
+        IReadOnlyList<ValueCorrelation> second) =>
+        Deduplicate([.. first, .. second]);
+
     private static List<ValueCorrelation> Deduplicate(List<ValueCorrelation> correlations)
     {
-        // Deduplicate by source endpoint + position (keep highest confidence)
+        // The same link is found once per matching request or frame (keep highest confidence)
         return correlations
-            .GroupBy(c => $"{c.SourceEndpoint}:{c.SourcePosition}", StringComparer.Ordinal)
+            .GroupBy(c => (c.SourceEndpoint, c.SourcePosition, c.Value, c.ConsumedBy, c.ConsumedContext))
             .Select(g => g.OrderBy(c => c.Confidence).First()) // High=0 is best
             .ToList();
     }

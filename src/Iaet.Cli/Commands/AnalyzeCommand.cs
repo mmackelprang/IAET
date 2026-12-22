@@ -117,8 +117,11 @@ internal static class AnalyzeCommand
             Console.WriteLine($"  Stream correlations: {streamCorrelations.Count}");
         }
 
-        // Merge all correlations (request + stream, deduplicated by source:position)
-        var all = MergeCorrelations(requestCorrelations, streamCorrelations);
+        // Merge all correlations (request + stream, repeated links removed)
+        var all = CrossEndpointCorrelator.Merge(requestCorrelations, streamCorrelations)
+            .OrderBy(c => c.SourceEndpoint, StringComparer.Ordinal)
+            .ThenBy(c => c.SourcePosition)
+            .ToList();
         Console.WriteLine($"  Total unique correlations: {all.Count}");
 
         // Write to knowledge/correlations.json
@@ -165,31 +168,5 @@ internal static class AnalyzeCommand
             if (all.Count > 10)
                 Console.WriteLine($"  ... and {all.Count - 10} more (see {outputPath})");
         }
-    }
-
-    /// <summary>
-    /// Merges request and stream correlations, keeping the highest-confidence entry
-    /// when the same source endpoint + position appears in both sets.
-    /// </summary>
-    private static List<ValueCorrelation> MergeCorrelations(
-        IReadOnlyList<ValueCorrelation> requestCorrelations,
-        IReadOnlyList<ValueCorrelation> streamCorrelations)
-    {
-        var merged = new Dictionary<string, ValueCorrelation>(StringComparer.Ordinal);
-
-        foreach (var c in requestCorrelations.Concat(streamCorrelations))
-        {
-            var key = $"{c.SourceEndpoint}:{c.SourcePosition}";
-            if (!merged.TryGetValue(key, out var existing) ||
-                c.Confidence < existing.Confidence) // High=0 is best
-            {
-                merged[key] = c;
-            }
-        }
-
-        return merged.Values
-            .OrderBy(c => c.SourceEndpoint, StringComparer.Ordinal)
-            .ThenBy(c => c.SourcePosition)
-            .ToList();
     }
 }
