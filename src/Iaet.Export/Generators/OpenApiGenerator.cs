@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Net;
 using System.Text;
+using System.Text.Json;
+using Iaet.Core.Models;
 
 namespace Iaet.Export.Generators;
 
@@ -17,12 +20,13 @@ public static class OpenApiGenerator
 
         sb.AppendLine("openapi: '3.1.0'");
         sb.AppendLine("info:");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"  title: '{ctx.Session.TargetApplication} API'");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  title: {Quote(ctx.Session.TargetApplication + " API")}");
         sb.AppendLine("  version: '1.0.0'");
 
         AppendServers(sb, ctx);
-        AppendPaths(sb, ctx);
-        AppendComponents(sb, ctx);
+        var schemaNames = BuildSchemaNames(ctx);
+        AppendPaths(sb, ctx, schemaNames);
+        AppendComponents(sb, ctx, schemaNames);
 
         return sb.ToString();
     }
@@ -46,58 +50,168 @@ public static class OpenApiGenerator
         return string.Create(CultureInfo.InvariantCulture, $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? string.Empty : $":{uri.Port}")}");
     }
 
-    private static void AppendPaths(StringBuilder sb, ExportContext ctx)
+    private static void AppendPaths(StringBuilder sb, ExportContext ctx, Dictionary<string, string> schemaNames)
     {
-        sb.AppendLine("paths:");
+        sb.AppendLine(ctx.EndpointGroups.Count == 0 ? "paths: {}" : "paths:");
+
+        var requests = EndpointShape.GroupBySignature(ctx.Requests);
 
         foreach (var pathGroup in ctx.EndpointGroups.GroupBy(g => g.Signature.NormalizedPath))
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"  '{pathGroup.Key}':");
+            var operations = pathGroup
+                .Select(g => (g.Signature, Shape: EndpointShape.From(g.Signature, requests[g.Signature.Normalized])))
+                .ToList();
 
-            foreach (var group in pathGroup)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  {Quote(operations[0].Shape.Path)}:");
+
+            foreach (var (signature, shape) in operations)
             {
-                var method = HttpMethodToYamlKey(group.Signature.Method);
-                sb.AppendLine(CultureInfo.InvariantCulture, $"    {method}:");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    {HttpMethodToYamlKey(signature.Method)}:");
                 sb.AppendLine("      summary: ''");
-                sb.AppendLine("      responses:");
-                sb.AppendLine("        '200':");
-                sb.AppendLine("          description: OK");
-
-                if (ctx.SchemasByEndpoint.TryGetValue(group.Signature.Normalized, out _))
-                {
-                    var schemaRef = BuildSchemaRefName(group.Signature.Normalized);
-                    sb.AppendLine("          content:");
-                    sb.AppendLine("            application/json:");
-                    sb.AppendLine("              schema:");
-                    sb.AppendLine(CultureInfo.InvariantCulture, $"                $ref: '#/components/schemas/{schemaRef}'");
-                }
+                AppendParameters(sb, shape);
+                AppendRequestBody(sb, shape.RequestBody, ctx.RequestSchemasByEndpoint.GetValueOrDefault(signature.Normalized));
+                AppendResponses(sb, shape.Responses, schemaNames.GetValueOrDefault(signature.Normalized));
             }
         }
     }
 
-    private static void AppendComponents(StringBuilder sb, ExportContext ctx)
+    private static void AppendParameters(StringBuilder sb, EndpointShape shape)
     {
-        if (ctx.SchemasByEndpoint.Count == 0)
+        if (shape.PathParameters.Count + shape.QueryParameters.Count == 0)
+            return;
+
+        sb.AppendLine("      parameters:");
+        foreach (var name in shape.PathParameters)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"        - name: {Quote(name)}");
+            sb.AppendLine("          in: path");
+            sb.AppendLine("          required: true");
+            sb.AppendLine("          schema:");
+            sb.AppendLine("            type: string");
+        }
+
+        foreach (var name in shape.QueryParameters)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"        - name: {Quote(name)}");
+            sb.AppendLine("          in: query");
+            sb.AppendLine("          schema:");
+            sb.AppendLine("            type: string");
+        }
+    }
+
+    private static void AppendRequestBody(StringBuilder sb, BodyShape? body, SchemaResult? schema)
+    {
+        if (body is null)
+            return;
+
+        sb.AppendLine("      requestBody:");
+        if (body.AlwaysSent)
+            sb.AppendLine("        required: true");
+        sb.AppendLine("        content:");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"          {Quote(body.MediaType)}:");
+        sb.AppendLine("            schema:");
+
+        if (!string.IsNullOrWhiteSpace(schema?.OpenApiFragment))
+        {
+            AppendIndented(sb, schema.OpenApiFragment, "              ");
+        }
+        else if (body.FormFields.Count > 0)
+        {
+            sb.AppendLine("              type: object");
+            sb.AppendLine("              properties:");
+            foreach (var field in body.FormFields)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"                {Quote(field)}:");
+                sb.AppendLine("                  type: string");
+            }
+        }
+        else
+        {
+            sb.AppendLine("              type: string");
+        }
+    }
+
+    private static void AppendResponses(StringBuilder sb, IReadOnlyList<ResponseShape> responses, string? schemaName)
+    {
+        sb.AppendLine("      responses:");
+        if (responses.Count == 0)
+        {
+            sb.AppendLine("        default:");
+            sb.AppendLine("          description: No response was captured");
+        }
+
+        foreach (var response in responses)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"        '{response.Status}':");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"          description: {DescribeStatus(response.Status)}");
+            if (response.Media.Count == 0)
+                continue;
+
+            sb.AppendLine("          content:");
+            foreach (var media in response.Media)
+            {
+                if (media.IsJson && !(response.HasInferredSchema && schemaName is not null))
+                {
+                    // JSON whose shape was not inferred: claim nothing about it
+                    sb.AppendLine(CultureInfo.InvariantCulture, $"            {Quote(media.MediaType)}: {{}}");
+                    continue;
+                }
+
+                sb.AppendLine(CultureInfo.InvariantCulture, $"            {Quote(media.MediaType)}:");
+                sb.AppendLine("              schema:");
+                sb.AppendLine(media.IsJson
+                    ? $"                $ref: '#/components/schemas/{schemaName}'"
+                    : "                type: string");
+            }
+        }
+    }
+
+    private static string DescribeStatus(int status) =>
+        Enum.IsDefined((HttpStatusCode)status) ? ((HttpStatusCode)status).ToString() : $"Status {status}";
+
+    /// <summary>Assigns each endpoint that has a usable schema a unique component name.</summary>
+    private static Dictionary<string, string> BuildSchemaNames(ExportContext ctx)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, schema) in ctx.SchemasByEndpoint)
+        {
+            if (!string.IsNullOrWhiteSpace(schema.OpenApiFragment))
+                names[key] = CSharpNames.Reserve(used, BuildSchemaRefName(key));
+        }
+
+        return names;
+    }
+
+    private static void AppendComponents(StringBuilder sb, ExportContext ctx, Dictionary<string, string> schemaNames)
+    {
+        if (schemaNames.Count == 0)
             return;
 
         sb.AppendLine("components:");
         sb.AppendLine("  schemas:");
 
-        foreach (var (key, schema) in ctx.SchemasByEndpoint)
+        foreach (var (key, name) in schemaNames)
         {
-            var refName = BuildSchemaRefName(key);
-            sb.AppendLine(CultureInfo.InvariantCulture, $"    {refName}:");
-
-            // Indent the OpenAPI fragment by 6 spaces
-            foreach (var line in schema.OpenApiFragment.Split('\n'))
-            {
-                var trimmed = line.TrimEnd('\r');
-                if (trimmed.Length == 0)
-                    continue;
-                sb.AppendLine(CultureInfo.InvariantCulture, $"      {trimmed}");
-            }
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    {name}:");
+            AppendIndented(sb, ctx.SchemasByEndpoint[key].OpenApiFragment, "      ");
         }
     }
+
+    private static void AppendIndented(StringBuilder sb, string fragment, string indent)
+    {
+        foreach (var line in fragment.Split('\n'))
+        {
+            var trimmed = line.TrimEnd('\r');
+            if (trimmed.Length > 0)
+                sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}{trimmed}");
+        }
+    }
+
+    private static string Quote(string value) =>
+        value.Any(char.IsControl)
+            ? JsonSerializer.Serialize(value)
+            : $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
 
     /// <summary>
     /// Returns the lowercase YAML key for a given HTTP method (e.g. "GET" → "get").
@@ -120,20 +234,6 @@ public static class OpenApiGenerator
     /// Converts a normalized key like <c>GET /api/users/{id}</c> to a safe YAML schema
     /// reference name like <c>GetApiUsersId</c>.
     /// </summary>
-    private static string BuildSchemaRefName(string normalized)
-    {
-        var parts = normalized.Split([' ', '/'], StringSplitOptions.RemoveEmptyEntries);
-        var sb = new StringBuilder();
-        foreach (var part in parts)
-        {
-            var clean = part.Replace("{", string.Empty, StringComparison.Ordinal)
-                            .Replace("}", string.Empty, StringComparison.Ordinal);
-            if (clean.Length > 0)
-            {
-                sb.Append(char.ToUpperInvariant(clean[0]));
-                sb.Append(clean[1..]);
-            }
-        }
-        return sb.ToString();
-    }
+    private static string BuildSchemaRefName(string normalized) =>
+        string.Concat(normalized.Split([' ', '/'], StringSplitOptions.RemoveEmptyEntries).Select(CSharpNames.ToPascalCase));
 }
