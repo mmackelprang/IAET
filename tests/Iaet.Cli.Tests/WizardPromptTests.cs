@@ -231,4 +231,18 @@ public class WizardPromptTests
         output.Should().HaveLength(40);
         output.Should().Match(s => s.All(c => c == '─'));
     }
+
+    // ── End of input ───────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Prompts_EndInsteadOfAskingForever_WhenInputIsClosed()
+    {
+        using var output = new StringWriter();
+
+        var text = () => WizardPrompt.ReadString("Name", null, TextReader.Null, output);
+        var choice = () => WizardPrompt.ReadChoice("Pick", ["a", "b"], reader: TextReader.Null, writer: output);
+
+        text.Should().Throw<CliException>().WithMessage("*'Name'*");
+        choice.Should().Throw<CliException>().WithMessage("*'Pick'*");
+    }
 }

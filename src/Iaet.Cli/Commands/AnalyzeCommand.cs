@@ -82,10 +82,7 @@ internal static class AnalyzeCommand
         var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
         var config = await projectStore.LoadAsync(projectName).ConfigureAwait(false);
         if (config is null)
-        {
-            await Console.Error.WriteLineAsync($"Project '{projectName}' not found.").ConfigureAwait(false);
-            return;
-        }
+            throw new CliException($"Project '{projectName}' not found.");
 
         // Load data
         var catalog = scope.ServiceProvider.GetRequiredService<IEndpointCatalog>();
@@ -99,10 +96,7 @@ internal static class AnalyzeCommand
         Console.WriteLine($"  Streams:  {streams.Count}");
 
         if (requests.Count == 0)
-        {
-            Console.WriteLine("No requests found for this session. Nothing to correlate.");
-            return;
-        }
+            throw new CliException("No requests found for this session. Nothing to correlate.");
 
         // Run correlators
         Console.WriteLine("Running cross-endpoint correlator...");

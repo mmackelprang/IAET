@@ -351,7 +351,8 @@ def main():
     projects_root = '.iaet-projects'
 
     # Determine which projects to include
-    if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
+    single = len(sys.argv) > 1 and os.path.isdir(sys.argv[1])
+    if single:
         project_dirs = [sys.argv[1]]
     else:
         if not os.path.exists(projects_root):
@@ -370,6 +371,13 @@ def main():
             projects.append(load_project(d))
         except Exception as e:
             print(f"Warning: Could not load project {d}: {e}")
+
+    # Archived projects are hidden, unless one was asked for by name
+    if not single:
+        projects = [p for p in projects if p['status'] != 'archived']
+    if not projects:
+        print("No projects to show.")
+        sys.exit(1)
 
     # Build project selector HTML
     selector_html = ""
@@ -594,7 +602,7 @@ def main():
 </html>'''
 
     # Determine output path
-    if len(projects) == 1:
+    if single:
         out_dir = os.path.join(project_dirs[0], 'output')
     else:
         out_dir = projects_root

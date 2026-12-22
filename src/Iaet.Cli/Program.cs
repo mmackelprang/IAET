@@ -6,7 +6,9 @@ using Iaet.Capture;
 using Iaet.Cookies;
 using Iaet.Diagrams;
 using Iaet.Catalog;
+using Iaet.Cli;
 using Iaet.Cli.Commands;
+using Iaet.Core.Abstractions;
 using Iaet.Crawler;
 using Iaet.Export;
 using Iaet.Native;
@@ -71,4 +73,4 @@ var rootCommand = new RootCommand("IAET - Internal API Extraction Toolkit")
     DoctorCommand.Create(host.Services),
 };
 
-return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
+return await CliRunner.RunAsync(rootCommand, args, host.Services.GetRequiredService<IProjectStore>(), Console.Error).ConfigureAwait(false);

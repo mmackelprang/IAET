@@ -1,3 +1,6 @@
+// CA1303: CLI output strings are intentionally not localized.
+#pragma warning disable CA1303
+
 using System.CommandLine;
 using Iaet.Capture;
 using Iaet.Capture.Listeners;
@@ -48,6 +51,8 @@ internal static class CaptureCommand
             var captureSamples = parseResult.GetValue(captureSamplesOption);
             var captureDuration = parseResult.GetValue(captureDurationOption);
             var captureFrames = parseResult.GetValue(captureFramesOption);
+
+            CrawlCommand.CheckUrl(url);
 
             Console.WriteLine($"Starting capture session '{sessionName}' for {target}...");
             Console.WriteLine("Browser will open. Perform actions, then press Enter to stop.");
@@ -105,7 +110,8 @@ internal static class CaptureCommand
 
                 await session.StartAsync(url).ConfigureAwait(false);
                 Console.WriteLine($"Recording... Session ID: {session.SessionId}");
-                Console.ReadLine();
+                if (Console.ReadLine() is null)
+                    Console.WriteLine("Standard input is closed, so nobody can press Enter. Stopping now that the page has loaded.");
 
                 var count = 0;
                 await foreach (var request in session.GetCapturedRequestsAsync().ConfigureAwait(false))
@@ -143,7 +149,8 @@ internal static class CaptureCommand
             await db.Database.MigrateAsync().ConfigureAwait(false);
 
             // Validate recipe path
-            RecipeRunner.ValidateRecipe(recipePath);
+            try { RecipeRunner.ValidateRecipe(recipePath); }
+            catch (ArgumentException ex) { throw new CliException(ex.Message, ex); }
 
             var (command, args) = RecipeRunner.BuildCommand(recipePath, 9222);
             var env             = RecipeRunner.GetEnvironment(9222);

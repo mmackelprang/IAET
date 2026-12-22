@@ -135,3 +135,41 @@ class TestCookieStripping:
         assert stripped[0]['domain'] == '.google.com'
         assert stripped[0]['httpOnly'] is True
         assert stripped[0]['secure'] is True
+
+
+# ---------------------------------------------------------------------------
+# Which projects are shown, and where the file goes
+# ---------------------------------------------------------------------------
+
+class TestMain:
+    @staticmethod
+    def _archive(project_dir):
+        path = os.path.join(project_dir, 'project.json')
+        with open(path) as f:
+            config = json.load(f)
+        config['status'] = 'archived'
+        with open(path, 'w') as f:
+            json.dump(config, f)
+
+    def test_all_projects_hides_archived_and_writes_to_the_projects_folder(self, tmp_path, monkeypatch):
+        root = os.path.join(str(tmp_path), '.iaet-projects')
+        make_test_project(root, name='current-one')
+        self._archive(make_test_project(root, name='old-one'))
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, 'argv', ['generate-dashboard.py'])
+
+        generate_dashboard.main()
+
+        with open(os.path.join(root, 'dashboard.html'), encoding='utf-8') as f:
+            html = f.read()
+        assert 'current-one' in html
+        assert 'old-one' not in html
+
+    def test_archived_project_can_be_shown_by_name(self, tmp_path, monkeypatch):
+        project_dir = make_test_project(str(tmp_path), name='old-one')
+        self._archive(project_dir)
+        monkeypatch.setattr(sys, 'argv', ['generate-dashboard.py', project_dir])
+
+        generate_dashboard.main()
+
+        assert os.path.isfile(os.path.join(project_dir, 'output', 'dashboard.html'))
