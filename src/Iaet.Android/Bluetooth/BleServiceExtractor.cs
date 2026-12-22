@@ -37,6 +37,7 @@ public static partial class BleServiceExtractor
         var characteristics = new Dictionary<string, BleCharacteristicBuilder>(StringComparer.OrdinalIgnoreCase);
         var audioEffectUuids = new List<string>();
         var lines = javaSource.Split('\n');
+        var codeLines = StripComments(javaSource).Split('\n');
 
         // Pass 1: Find all UUIDs
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
@@ -57,14 +58,24 @@ public static partial class BleServiceExtractor
                 }
             }
 
-            foreach (Match match in ShortUuidPattern().Matches(line))
+            // Short UUIDs only count in code: jadx comments are full of offsets such as "B:22:0x0052"
+            foreach (Match match in ShortUuidPattern().Matches(codeLines[lineIdx]))
             {
                 // Only consider short UUIDs near BLE context
-                if (!HasBleContext(lines, lineIdx))
+                if (!HasBleContext(codeLines, lineIdx))
                     continue;
 
                 var shortHex = match.Groups[1].Value.ToUpperInvariant();
                 var fullUuid = $"0000{shortHex}-0000-1000-8000-00805f9b34fb";
+
+                // BLE code also has masks, flags and sizes, so require an assigned number or a line about UUIDs
+                if (BleSigLookup.LookupService(fullUuid) is null
+                    && BleSigLookup.LookupCharacteristic(fullUuid) is null
+                    && !codeLines[lineIdx].Contains("uuid", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 if (IsAudioEffectContext(lines, lineIdx))
                 {
                     if (!audioEffectUuids.Contains(fullUuid, StringComparer.OrdinalIgnoreCase))
@@ -135,6 +146,13 @@ public static partial class BleServiceExtractor
 
         return BuildResult(allServices, allCharacteristics, allAudioEffectUuids);
     }
+
+    /// <summary>Blanks out Java comments but keeps line breaks, so line numbers stay the same.</summary>
+    private static string StripComments(string javaSource) =>
+        CommentOrLiteralPattern().Replace(javaSource, m =>
+            m.Value.StartsWith("//", StringComparison.Ordinal) ? string.Empty
+            : m.Value.StartsWith("/*", StringComparison.Ordinal) ? new string('\n', m.Value.Count(c => c == '\n'))
+            : m.Value);
 
     private static void ClassifyUuid(
         string uuid,
@@ -405,7 +423,14 @@ public static partial class BleServiceExtractor
     [GeneratedRegex("""UUID\.fromString\("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"\)""", RegexOptions.IgnoreCase)]
     private static partial Regex UuidFromStringPattern();
 
-    [GeneratedRegex("""0x([0-9a-fA-F]{4})""")]
+    // Literals are matched first so that "https://..." is not taken for a comment
+    [GeneratedRegex(""""
+        "(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*[\s\S]*?(?:\*/|\z)
+        """", RegexOptions.IgnorePatternWhitespace)]
+    private static partial Regex CommentOrLiteralPattern();
+
+    // Exactly four digits, and not the right side of "bits & 0xFFFF"
+    [GeneratedRegex("""(?<!&\s*)\b0x([0-9a-fA-F]{4})(?![0-9a-fA-F_])""")]
     private static partial Regex ShortUuidPattern();
 
     [GeneratedRegex("""readCharacteristic""", RegexOptions.IgnoreCase)]

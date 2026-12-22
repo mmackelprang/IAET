@@ -50,6 +50,32 @@ public sealed class ApkAuthExtractorTests
     }
 
     [Fact]
+    public void Extract_ignores_constants_that_only_name_something()
+    {
+        var java = """
+            static final String KEY_MESSAGES = "messages";
+            static final String TOKENIZER_SIMPLE = "simple";
+            static final String KEY_ACCESS_TOKEN = "access_token";
+            static final String EXTRA_TOKEN = "androidx.core.extra.SESSION";
+            static final String SAVED_COMPONENTS_KEY = "androidx.lifecycle.BundlableSavedStateRegistry.key";
+            """;
+
+        ApkAuthExtractor.Extract(java, "Compat.java").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("apiKey", "demo")]
+    [InlineData("CLIENT_SECRET", "correct horse")]
+    [InlineData("clientId", "com-example-app")]
+    [InlineData("MAPS_KEY", "k-1")]
+    [InlineData("KEY_BLOB", "9f86d081884c7d659a2feaa0c55ad015")]
+    public void Extract_keeps_likely_credentials(string name, string value)
+    {
+        ApkAuthExtractor.Extract($"static final String {name} = \"{value}\";", "Config.java")
+            .Should().ContainSingle().Which.Key.Should().Be(name);
+    }
+
+    [Fact]
     public void Extract_handles_empty()
     {
         ApkAuthExtractor.Extract("", "empty.java").Should().BeEmpty();

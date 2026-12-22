@@ -176,6 +176,46 @@ public sealed class BleServiceExtractorTests
     }
 
     [Fact]
+    public void Extract_ignores_offsets_in_jadx_comments_and_masks_in_code()
+    {
+        var java = """
+            /* JADX WARN: Removed duplicated region for block: B:22:0x0052  */
+            public class DrawableManager {
+                // block: B:25:0x0058, block: B:31:0x2a37
+                String url = "http://x"; /* 0x0069
+                   0x006D */
+                BluetoothGatt gatt;
+                int flags = 0x00FF;
+                int offset = 0x00002A37;
+                int id = (int) (uuid.getMostSignificantBits() >> 32) & 0xFFFF;
+            }
+            """;
+
+        var result = BleServiceExtractor.Extract(java, "DrawableManager.java");
+
+        result.Services.Should().BeEmpty();
+        result.Characteristics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Extract_keeps_short_uuids_in_ble_code()
+    {
+        var java = """
+            public class ShortUuids {
+                String doc = "http://example.com"; int measurement = 0x2A37;
+                BluetoothGattService heart = find(0x180D);
+                UUID vendor = shortUuid(0xFFE1);
+            }
+            """;
+
+        var result = BleServiceExtractor.Extract(java, "ShortUuids.java");
+
+        result.Services.Should().ContainSingle(s => s.Uuid == "0000180D-0000-1000-8000-00805f9b34fb");
+        result.Characteristics.Select(c => c.Uuid).Should().BeEquivalentTo(
+            "00002A37-0000-1000-8000-00805f9b34fb", "0000FFE1-0000-1000-8000-00805f9b34fb");
+    }
+
+    [Fact]
     public void Extract_handles_empty_input()
     {
         var result = BleServiceExtractor.Extract("", "empty.java");

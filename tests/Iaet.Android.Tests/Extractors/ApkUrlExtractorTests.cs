@@ -93,6 +93,21 @@ public sealed class ApkUrlExtractorTests
     }
 
     [Fact]
+    public void Extract_ignores_xml_namespaces()
+    {
+        var java = """
+            String a = "http://schemas.android.com/apk/res/android";
+            String b = "http://www.w3.org/2001/XMLSchema";
+            String c = "http://xmlpull.org/v1/doc/features.html#process-namespaces";
+            String d = "http://apache.org/xml/features/disallow-doctype-decl";
+            String api = "http://schemas.example.com/v1/list";
+            """;
+
+        ApkUrlExtractor.Extract(java, "Xml.java").Select(u => u.Url)
+            .Should().Equal("http://schemas.example.com/v1/list");
+    }
+
+    [Fact]
     public void Extract_handles_empty_input()
     {
         ApkUrlExtractor.Extract("", "empty.java").Should().BeEmpty();

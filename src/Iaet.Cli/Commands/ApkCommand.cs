@@ -241,6 +241,22 @@ internal static class ApkCommand
                 Path.Combine(knowledgeDir, "network-security.json"),
                 JsonSerializer.Serialize(nsObj, JsonOptions)).ConfigureAwait(false);
 
+            // auth.json: where credentials are, not what they are. Knowledge files are shared, secrets are not.
+            var authObj = new
+            {
+                note = "Values are left out. Open the source line to see them.",
+                entries = authEntries.Select(a => new
+                {
+                    name = a.Key,
+                    type = a.PatternType,
+                    source = a.SourceFile,
+                    line = a.LineNumber,
+                }).ToList(),
+            };
+            await File.WriteAllTextAsync(
+                Path.Combine(knowledgeDir, "auth.json"),
+                JsonSerializer.Serialize(authObj, JsonOptions)).ConfigureAwait(false);
+
             // network-data-flows.json (when --trace-dataflow is enabled)
             if (traceDataflow && networkFlows.Count > 0)
             {
