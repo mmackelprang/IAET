@@ -3,8 +3,10 @@ using System.Globalization;
 using Iaet.Catalog;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Replay;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Polly;
 
 namespace Iaet.Cli.Commands;
 
@@ -75,7 +77,7 @@ internal static class ReplayCommand
             if (requests.Count == 0)
             {
                 Console.WriteLine("No requests found for session.");
-                return;
+                return 0;
             }
 
             // Group by normalized endpoint; take first request per group
@@ -97,40 +99,60 @@ internal static class ReplayCommand
                     i++;
                 }
 
-                return;
+                return 0;
             }
 
             var engine = scope.ServiceProvider.GetRequiredService<IReplayEngine>();
 
-            Console.WriteLine($"Replaying {representatives.Count} representative request(s)...");
-            Console.WriteLine();
-            Console.WriteLine($"{"#",-4} {"Method",-8} {"Status",-8} {"Diffs",-8} {"Ms",-8} {"URL"}");
-            Console.WriteLine(new string('-', 100));
-
-            var j = 1;
-            foreach (var req in representatives)
+            var options = scope.ServiceProvider.GetRequiredService<ReplayOptions>();
+            if (representatives.Count > options.RequestsPerMinute)
             {
-                ReplayResult result;
-                try
-                {
-                    result = await engine.ReplayAsync(req).ConfigureAwait(false);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    Console.WriteLine($"{j,-4} {"ERROR",-8} {"N/A",-8} {"N/A",-8} {"N/A",-8} {req.Url}  [{ex.Message}]");
-                    j++;
-                    continue;
-                }
-
-                var diffMark = result.Diffs.Count == 0 ? "OK" : result.Diffs.Count.ToString(CultureInfo.InvariantCulture);
-                Console.WriteLine($"{j,-4} {req.HttpMethod,-8} {result.ResponseStatus,-8} {diffMark,-8} {result.DurationMs,-8} {req.Url}");
-                j++;
+                Console.WriteLine($"Sending at most {options.RequestsPerMinute} requests per minute, so this waits between groups.");
             }
+
+            return await ReplayBatchAsync(engine, representatives, Console.Out).ConfigureAwait(false);
         });
 
         replayCmd.Add(runCmd);
         replayCmd.Add(batchCmd);
         return replayCmd;
+    }
+
+    /// <summary>Replays each request and prints one row for it. Returns 1 when any could not be replayed.</summary>
+    internal static async Task<int> ReplayBatchAsync(IReplayEngine engine, IReadOnlyList<CapturedRequest> requests, TextWriter output)
+    {
+        await output.WriteLineAsync($"Replaying {requests.Count} representative request(s)...").ConfigureAwait(false);
+        await output.WriteLineAsync().ConfigureAwait(false);
+        await output.WriteLineAsync($"{"#",-4} {"Method",-8} {"Status",-8} {"Diffs",-8} {"Ms",-8} {"URL"}").ConfigureAwait(false);
+        await output.WriteLineAsync(new string('-', 100)).ConfigureAwait(false);
+
+        var failed = 0;
+        for (var i = 0; i < requests.Count; i++)
+        {
+            var req = requests[i];
+            string row;
+            try
+            {
+                var result   = await engine.ReplayAsync(req).ConfigureAwait(false);
+                var diffMark = result.Diffs.Count == 0 ? "OK" : result.Diffs.Count.ToString(CultureInfo.InvariantCulture);
+                row = $"{i + 1,-4} {req.HttpMethod,-8} {result.ResponseStatus,-8} {diffMark,-8} {result.DurationMs,-8} {req.Url}";
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException or ExecutionRejectedException)
+            {
+                failed++;
+                row = $"{i + 1,-4} {"ERROR",-8} {"N/A",-8} {"N/A",-8} {"N/A",-8} {req.Url}  [{ex.Message}]";
+            }
+
+            await output.WriteLineAsync(row).ConfigureAwait(false);
+        }
+
+        if (failed == 0)
+        {
+            return 0;
+        }
+
+        await output.WriteLineAsync($"{failed} of {requests.Count} request(s) could not be replayed.").ConfigureAwait(false);
+        return 1;
     }
 
     private static string NormalizeEndpoint(string method, string url)

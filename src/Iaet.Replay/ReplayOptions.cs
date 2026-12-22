@@ -11,6 +11,12 @@ public sealed class ReplayOptions
     /// <summary>Maximum HTTP replays allowed per day.</summary>
     public int RequestsPerDay { get; set; } = 100;
 
+    /// <summary>
+    /// When <see langword="true"/> a request over the per-minute limit waits for the next minute
+    /// instead of failing. The per-day limit always fails.
+    /// </summary>
+    public bool WaitForRateLimit { get; set; }
+
     /// <summary>Per-request timeout in seconds.</summary>
     public int TimeoutSeconds { get; set; } = 30;
 
