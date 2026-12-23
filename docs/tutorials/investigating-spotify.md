@@ -1,6 +1,6 @@
 # Tutorial: Investigating the Spotify Web Player API
 
-This tutorial walks through a complete IAET investigation of the Spotify Web Player.
+This tutorial walks through a complete Prybar investigation of the Spotify Web Player.
 By the end you will have captured all HTTP traffic and WebSocket streams, viewed the
 endpoint catalog, inferred JSON schemas, and exported the results as both an OpenAPI
 specification and a Markdown report.
@@ -15,11 +15,11 @@ specification and a Markdown report.
 
 ---
 
-## Step 1 — Install IAET
+## Step 1 — Install Prybar
 
 ```bash
-dotnet tool install -g iaet
-iaet --version
+dotnet tool install -g prybar
+prybar --version
 # 0.1.0
 ```
 
@@ -27,12 +27,12 @@ iaet --version
 
 ## Step 2 — Start a Capture Session
 
-Open a capture session targeting the Spotify Web Player. IAET will launch a
+Open a capture session targeting the Spotify Web Player. Prybar will launch a
 Chromium instance with the Chrome DevTools Protocol (CDP) attached so that every
 HTTP request and WebSocket connection is intercepted and stored.
 
 ```bash
-iaet capture start \
+prybar capture start \
   --target "Spotify" \
   --url https://open.spotify.com \
   --session spotify-2026-03-26 \
@@ -63,7 +63,7 @@ Captured 312 requests.
 ## Step 3 — List Capture Sessions
 
 ```bash
-iaet catalog sessions
+prybar catalog sessions
 ```
 
 ```
@@ -79,7 +79,7 @@ Copy the session ID for use in subsequent commands.
 ## Step 4 — View Discovered Endpoints
 
 ```bash
-iaet catalog endpoints --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890
+prybar catalog endpoints --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
 ```
@@ -94,7 +94,7 @@ PUT /v1/me/player/play                             3        3/26/2026 14:06:01  
 PUT /v1/me/player/pause                            2        3/26/2026 14:07:10     3/26/2026 14:09:00
 ```
 
-IAET automatically normalizes path parameters — concrete track IDs like
+Prybar automatically normalizes path parameters — concrete track IDs like
 `/v1/tracks/4iV5W9uYEdYUVa79Axb7Rh` are collapsed to `/v1/tracks/{id}`.
 
 ---
@@ -105,7 +105,7 @@ Spotify uses a persistent WebSocket connection to push real-time state changes �
 track progress, playback events, and remote device updates — back to the browser.
 
 ```bash
-iaet streams list --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890
+prybar streams list --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
 ```
@@ -115,7 +115,7 @@ f7a3b291-cc12-4e56-9012-3456789abcde   WebSocket   wss://dealer.spotify.com/?acc
 ```
 
 ```bash
-iaet streams show --stream-id f7a3b291-cc12-4e56-9012-3456789abcde
+prybar streams show --stream-id f7a3b291-cc12-4e56-9012-3456789abcde
 ```
 
 ```
@@ -125,7 +125,7 @@ Frames   : 147
 Metadata : compression=permessage-deflate, subprotocol=
 ```
 
-The `access_token` query parameter is automatically redacted by IAET's header
+The `access_token` query parameter is automatically redacted by Prybar's header
 sanitizer so captured data is safe to share.
 
 ---
@@ -133,7 +133,7 @@ sanitizer so captured data is safe to share.
 ## Step 6 — Infer Schemas from Response Bodies
 
 ```bash
-iaet schema infer \
+prybar schema infer \
   --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
   --endpoint "GET /v1/me"
 ```
@@ -178,7 +178,7 @@ properties:
 Generate a full OpenAPI 3.1 YAML specification from the entire session:
 
 ```bash
-iaet export openapi \
+prybar export openapi \
   --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
   --output spotify-api.yaml
 ```
@@ -197,7 +197,7 @@ it into Postman to explore the discovered API interactively.
 Generate a human-readable Markdown report that summarizes all findings:
 
 ```bash
-iaet export report \
+prybar export report \
   --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
   --output spotify-report.md
 ```
@@ -217,7 +217,7 @@ The report contains:
 For a self-contained HTML version suitable for sharing with a team:
 
 ```bash
-iaet export html \
+prybar export html \
   --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
   --output spotify-report.html
 ```
@@ -227,10 +227,10 @@ iaet export html \
 ## What to Try Next
 
 - Export a Postman collection and run the requests in Postman:
-  `iaet export postman --session-id <id> --output spotify.postman_collection.json`
+  `prybar export postman --session-id <id> --output spotify.postman_collection.json`
 - Export a typed C# client to use the API in a .NET project:
-  `iaet export csharp --session-id <id> --output SpotifyClient.cs`
+  `prybar export csharp --session-id <id> --output SpotifyClient.cs`
 - Export a HAR file for use in browser DevTools or external analysis tools:
-  `iaet export har --session-id <id> --output spotify.har`
+  `prybar export har --session-id <id> --output spotify.har`
 - Write a `SpotifyAdapter` to enrich endpoint names with Spotify-domain knowledge
   (see [adapter-guide.md](../adapter-guide.md))

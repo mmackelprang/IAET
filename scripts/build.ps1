@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$Solution = Join-Path $RepoRoot 'Iaet.slnx'
+$Solution = Join-Path $RepoRoot 'Prybar.slnx'
 
 function Invoke-Clean {
     Write-Host "Cleaning..." -ForegroundColor Cyan
@@ -44,7 +44,7 @@ function Invoke-Pack {
 function Invoke-Publish {
     Invoke-Build
     Write-Host "Publishing..." -ForegroundColor Cyan
-    dotnet publish src/Iaet.Cli/Iaet.Cli.csproj --no-build -c Release -o (Join-Path $RepoRoot 'artifacts/cli')
+    dotnet publish src/Prybar.Cli/Prybar.Cli.csproj --no-build -c Release -o (Join-Path $RepoRoot 'artifacts/cli')
 }
 
 switch ($Target) {

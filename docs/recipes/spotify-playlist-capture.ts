@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 
-// Connect to IAET's browser instance
+// Connect to Prybar's browser instance
 const browser = await chromium.connectOverCDP(process.env.CDP_ENDPOINT || 'ws://127.0.0.1:9222');
 const context = browser.contexts()[0];
 const page = context.pages()[0];
@@ -18,7 +18,7 @@ await page.click('[data-testid="search-result"]:first-child');
 await page.waitForTimeout(3000);
 
 // Tag this interaction
-await page.evaluate(() => (window as any).__iaet_tag = 'playlist-view');
+await page.evaluate(() => (window as any).__prybar_tag = 'playlist-view');
 
 // Play a track
 await page.click('[data-testid="play-button"]');

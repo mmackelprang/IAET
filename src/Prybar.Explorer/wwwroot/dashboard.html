@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prybar Investigation Dashboard</title>
+<style>
+  :root {color-scheme:dark;--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#6366f1;--green:#22c55e;--amber:#f59e0b;}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+  .container{max-width:1200px;margin:0 auto;padding:24px}
+  h1{color:white;font-size:28px;margin-bottom:8px}
+  h2{color:var(--accent);font-size:20px;margin:24px 0 16px;border-bottom:1px solid var(--border);padding-bottom:8px}
+  h3{color:white;font-size:16px;margin:16px 0 12px}
+  .subtitle{color:var(--muted);margin-bottom:16px}
+  .header-row{display:flex;align-items:center;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+  .nav-bar{background:#0a3d62;color:#fff;padding:0 1.5rem;display:flex;align-items:center;height:52px}
+  .nav-brand{font-size:1.1rem;font-weight:700;color:#fff;text-decoration:none}
+  .nav-spacer{flex:1}
+  .nav-bar .selector{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.2);padding:6px 12px;border-radius:6px;font-size:14px;min-width:200px}
+  .nav-bar .selector option{background:var(--card);color:var(--text)}
+  .tab-tiles{display:flex;gap:8px;margin-bottom:24px;flex-wrap:wrap}
+  .tab-tile{font:inherit;color:inherit;background:var(--card);border-radius:8px;padding:12px 18px;cursor:pointer;border:2px solid transparent;transition:border-color .2s, background .2s;user-select:none;display:flex;flex-direction:column;align-items:center;min-width:110px}
+  .tab-tile:hover{border-color:var(--accent);background:#253350}
+  .tab-tile.active{border-color:var(--accent);background:rgba(99,102,241,.12)}
+  .tab-tile:focus-visible{outline:3px solid #fff;outline-offset:2px}
+  .tab-tile-label{font-size:13px;color:var(--muted);margin-bottom:4px}
+  .tab-tile.active .tab-tile-label{color:var(--accent)}
+  .tab-tile-value{font-size:22px;font-weight:bold;color:var(--text)}
+  .tab-tile.active .tab-tile-value{color:var(--accent)}
+  .tab-tile-dot{width:6px;height:6px;border-radius:50%;background:var(--muted);margin-top:2px}
+  .tab-tile.active .tab-tile-dot{background:var(--accent)}
+  .tab-content{display:none}.tab-content.active{display:block}
+  .diagram-card,.data-card{background:var(--card);border-radius:8px;padding:20px;margin-bottom:16px;overflow-x:auto}
+  pre.mermaid{color-scheme:light;background:white;border-radius:6px;padding:16px;margin:12px 0;color:#333}
+  details{margin-top:8px} summary{cursor:pointer;color:var(--muted);font-size:13px}
+  pre{background:#0d1117;border-radius:6px;padding:16px;overflow-x:auto;font-size:13px;margin-top:8px}
+  code{font-family:"Cascadia Code","Fira Code",Consolas,monospace}
+  .narrative{background:var(--card);border-radius:8px;padding:24px;overflow-x:auto;overflow-wrap:anywhere}
+  .narrative p{margin:8px 0} .narrative th,.narrative td{min-width:88px}
+  .narrative ul,.narrative ol{padding-left:20px} .narrative a{color:#a5b4fc}
+  .narrative h1,.narrative h2,.narrative h3{color:white;margin-top:20px}
+  .narrative table{width:100%;border-collapse:collapse;margin:12px 0}
+  .narrative th,.narrative td{padding:8px 12px;border:1px solid var(--border);text-align:left;font-size:13px}
+  .narrative th{background:var(--card);color:var(--accent)}
+  .narrative code{background:#0d1117;padding:2px 6px;border-radius:3px;font-size:12px}
+  .narrative blockquote{border-left:3px solid var(--accent);padding-left:12px;color:var(--muted);margin:12px 0}
+  .openapi{color-scheme:light;background:var(--card);border-radius:8px;padding:20px}
+  .steps-group{display:flex;flex-direction:column;gap:8px;margin-bottom:20px}
+  .step-card{background:var(--card);border-radius:8px;padding:14px 18px;border-left:3px solid var(--amber)}
+  .step-header{font-size:14px;margin-bottom:6px}
+  .step-header code{background:#0d1117;padding:2px 6px;border-radius:3px;font-size:12px}
+  .step-detail{font-size:13px;color:var(--muted)}
+  .step-detail code{background:#0d1117;padding:2px 6px;border-radius:3px;font-size:12px;color:var(--text)}
+  .badge-tooling{background:var(--accent);color:white;padding:2px 8px;border-radius:10px;font-size:11px;margin-left:8px}
+  .badge-human{background:var(--amber);color:#1e293b;padding:2px 8px;border-radius:10px;font-size:11px;margin-left:8px}
+  .swagger-btn{border:1px solid var(--border);padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px;background:var(--card);color:var(--muted)}
+  .swagger-btn.active-btn{background:var(--accent);color:white;border:none}
+  .status-bar{display:flex;align-items:center;gap:12px;margin-bottom:16px;padding:10px 16px;background:var(--card);border-radius:8px;border:1px solid var(--border)}
+  .status-badge{padding:4px 12px;border-radius:12px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.5px}
+  .status-new{background:#334155;color:#94a3b8}
+  .status-investigating{background:#1e3a5f;color:#60a5fa}
+  .status-complete{background:#14532d;color:#4ade80}
+  .status-archived{background:#3f3f46;color:#a1a1aa}
+  .status-select{background:var(--card);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:6px;font-size:12px;cursor:pointer}
+  .native-table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
+  .native-table th,.native-table td{padding:6px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top;overflow-wrap:anywhere}
+  .native-table th{color:var(--accent);font-weight:600}
+  .native-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+  .native-facts dt{color:var(--muted);font-size:12px} .native-facts dd{font-size:14px;overflow-wrap:anywhere}
+  .native-list{margin:8px 0 8px 20px;font-size:13px;overflow-wrap:anywhere}
+  .native-list code{white-space:pre-wrap}
+  .plain-text{white-space:pre-wrap;overflow-wrap:anywhere}
+  .native-names{font-size:12px;color:var(--text);overflow-wrap:anywhere;padding:6px 0 6px 16px}
+  .native-input{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px 12px;border-radius:6px;font-size:14px;width:100%;max-width:420px}
+  .native-btn{background:var(--card);color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer;margin-top:8px}
+  .native-btn:hover{border-color:var(--accent)}
+  .native-input:focus-visible,.native-btn:focus-visible,.native-link:focus-visible,.native-fn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .native-link{background:none;border:none;color:#a5b4fc;cursor:pointer;font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
+  .native-fn{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;width:100%;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);padding:8px 4px;cursor:pointer;text-align:left;font-size:13px}
+  .native-fn:hover{background:#253350}
+  .native-fn code{overflow-wrap:anywhere} .native-fn .addr{color:var(--muted)}
+  .native-tag{padding:1px 8px;border-radius:10px;font-size:11px;background:#334155;color:#cbd5e1;white-space:nowrap}
+  .native-tag.complete{background:#14532d;color:#4ade80} .native-tag.partial{background:#78350f;color:#fcd34d}
+  .native-detail{padding:8px 4px 16px;border-bottom:1px solid var(--border)}
+  .native-detail pre{max-height:480px;overflow:auto}
+  .native-note{color:var(--muted);font-size:13px;margin:4px 0;overflow-wrap:anywhere}
+  @media (max-width:600px){.container{padding:12px}.nav-bar{padding:0 12px;gap:8px}.nav-bar .selector{min-width:0;max-width:60%}.diagram-card,.data-card{padding:12px}}
+  .loading{color:var(--muted);padding:40px;text-align:center}
+  .error-msg{color:#f87171;padding:20px;background:rgba(248,113,113,.1);border-radius:8px;margin:16px 0}
+</style>
+</head>
+<body>
+<nav class="nav-bar">
+  <a class="nav-brand" href="/dashboard">Prybar Explorer</a>
+  <span class="nav-spacer"></span>
+  <select id="project-selector" class="selector" onchange="switchProject(this.value)">
+    <option value="">Loading projects...</option>
+  </select>
+</nav>
+<div class="container">
+  <div class="header-row">
+    <h1>Prybar Investigation Dashboard</h1>
+  </div>
+  <div id="project-area">
+    <div class="loading">Loading projects...</div>
+  </div>
+</div>
+<script>
+'use strict';
+// -- State --
+let projects = [];
+let currentProject = null;
+let fileCache = {};
+let contentCache = {};
+let swaggerInited = {};
+
+// -- Init --
+// These come from the internet and only make things look better. The page must show its data without them, so they are
+// not in the head, where a connection that hangs would hold up everything.
+const CDN = 'https://cdn.jsdelivr.net/';
+const LIBRARY_PATIENCE = 5000;
+const libraries = {
+  mermaid: loadLibrary('mermaid', 'npm/mermaid@11/dist/mermaid.min.js'),
+  marked: loadLibrary('marked', 'npm/marked/marked.min.js'),
+  DOMPurify: loadLibrary('DOMPurify', 'npm/dompurify@3/dist/purify.min.js'),
+  hljs: loadLibrary('hljs', 'gh/highlightjs/cdn-release@11/build/highlight.min.js', 'gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css')
+};
+libraries.mermaid.then(mermaid => { if (mermaid) mermaid.initialize({startOnLoad:false, theme:'default', securityLevel:'strict'}); });
+
+// Gives the library, or null when it cannot be loaded.
+function loadLibrary(name, script, style) {
+  if (style) document.head.append(h('link', {rel: 'stylesheet', href: CDN + style}));
+  return new Promise(resolve => {
+    setTimeout(() => resolve(null), LIBRARY_PATIENCE);
+    document.head.append(h('script', {src: CDN + script, onload: () => resolve(window[name] || null), onerror: () => resolve(null)}));
+  });
+}
+
+// Shows Markdown as text when it cannot be rendered safely. Without DOMPurify its HTML must never reach the page.
+async function renderMarkdown(text, options) {
+  const [marked, purify] = await Promise.all([libraries.marked, libraries.DOMPurify]);
+  if (marked && purify && purify.isSupported)
+    return purify.sanitize(marked.parse(text), {...options, RETURN_DOM_FRAGMENT: true});
+  return h('div', {}, h('p', {class: 'native-note'}, 'Shown as plain text, because the parts of this page that format it could not be loaded from the internet.'),
+    h('pre', {class: 'plain-text', tabindex: '0'}, text));
+}
+
+async function highlight(panel) {
+  const hljs = await libraries.hljs;
+  if (hljs) panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+}
+
+// -- Address: ?project=..&tab=.. keeps the place on reload and Back. The part after # belongs to the report's own links. --
+function placeInAddress() {
+  const query = new URLSearchParams(location.search);
+  return {project: query.get('project'), tab: query.get('tab')};
+}
+
+function rememberPlace(tab, replace) {
+  const place = placeInAddress();
+  if (place.project === currentProject.name && place.tab === tab) return;
+  const address = '?' + new URLSearchParams({project: currentProject.name, tab});
+  if (replace) history.replaceState(null, '', address);
+  else history.pushState(null, '', address);
+}
+
+window.addEventListener('popstate', () => {
+  const place = placeInAddress();
+  if (!currentProject || !projects.some(p => p.name === place.project)) return;
+  if (place.project !== currentProject.name) switchProject(place.project, place.tab, true);
+  else if (document.querySelector('.tab-tile.active')?.dataset.tab !== place.tab) showTab(place.tab, true);
+});
+
+document.addEventListener('DOMContentLoaded', loadProjects);
+
+async function loadProjects() {
+  try {
+    const res = await fetch('/api/projects');
+    if (!res.ok) throw new Error('Failed to load projects');
+    projects = await res.json();
+    renderProjectSelector();
+    const place = placeInAddress();
+    const known = projects.some(p => p.name === place.project);
+    if (projects.length > 0) switchProject(known ? place.project : projects[0].name, known ? place.tab : null, true);
+    else document.getElementById('project-area').innerHTML = '<p class="subtitle">No projects found. Create one with <code>prybar project create --name &lt;name&gt; --url &lt;url&gt;</code>.</p>';
+  } catch (e) {
+    document.getElementById('project-area').innerHTML = '<div class="error-msg">Failed to load projects: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+function renderProjectSelector() {
+  const sel = document.getElementById('project-selector');
+  sel.innerHTML = projects.map(p =>
+    '<option value="' + escapeHtml(p.name) + '">' + escapeHtml(p.displayName) + ' (' + escapeHtml(String(p.status)) + ')</option>'
+  ).join('');
+}
+
+async function switchProject(name, tab, fromAddress) {
+  const project = projects.find(p => p.name === name);
+  if (!project) return;
+  currentProject = project;
+
+  // Update selector
+  document.getElementById('project-selector').value = name;
+
+  // Load file listing
+  if (!fileCache[name]) {
+    try {
+      const res = await fetch('/api/projects/' + encodeURIComponent(name) + '/files');
+      if (res.ok) fileCache[name] = await res.json();
+      else fileCache[name] = {knowledge:[], output:[], diagrams:[]};
+    } catch (e) {
+      fileCache[name] = {knowledge:[], output:[], diagrams:[]};
+    }
+  }
+
+  // Another project may have been chosen in the meantime.
+  if (currentProject === project) renderProjectView(tab, fromAddress);
+}
+
+function tabTile(id, label, value, activeTab) {
+  const active = id === activeTab;
+  let inner = '<span class="tab-tile-label">' + escapeHtml(label) + '</span>';
+  if (value !== null && value !== undefined) {
+    inner += '<span class="tab-tile-value">' + escapeHtml(String(value)) + '</span>';
+  } else {
+    inner += '<span class="tab-tile-dot"></span>';
+  }
+  return '<button type="button" role="tab" id="tab-' + id + '" aria-controls="tc-' + id + '" aria-selected="' + active + '" tabindex="' + (active ? 0 : -1) +
+    '" class="tab-tile' + (active ? ' active' : '') + '" data-tab="' + id + '" onclick="showTab(\'' + id + '\')">' + inner + '</button>';
+}
+
+// The arrow keys move between the tabs; Enter or Space opens one, because some take a moment to load.
+function moveBetweenTabs(event) {
+  const tabs = [...event.currentTarget.querySelectorAll('[role=tab]')];
+  const at = tabs.indexOf(document.activeElement);
+  const to = {ArrowRight: at + 1, ArrowDown: at + 1, ArrowLeft: at - 1, ArrowUp: at - 1, Home: 0, End: tabs.length - 1}[event.key];
+  if (at < 0 || to === undefined || event.ctrlKey || event.altKey || event.metaKey) return;
+  event.preventDefault();
+  tabs[(to + tabs.length) % tabs.length].focus();
+}
+
+function renderProjectView(wantedTab, fromAddress) {
+  const p = currentProject;
+  // The panels are rebuilt below, so nothing loaded for an earlier view is on the page any more.
+  contentCache = {};
+  swaggerInited = {};
+  const files = fileCache[p.name] || {knowledge:[], output:[], diagrams:[]};
+
+  // Determine available tabs
+  const hasDiagrams = files.diagrams && files.diagrams.length > 0;
+  const hasNarrative = files.output && files.output.some(f => f && f.endsWith('.md') && f.includes('narrative'));
+  const hasKnowledge = files.knowledge && files.knowledge.length > 0;
+  const hasOpenapi = files.output && files.output.some(f => f && (f.endsWith('.yaml') || f.endsWith('.yml')));
+  const hasNative = hasNativeKnowledge(files);
+  const hasReport = files.output && files.output.includes(NATIVE_REPORT);
+  const hasPrompt = files.output && files.output.some(f => f && f.includes('client-prompt'));
+
+  // Status bar
+  const statusClass = {new:'status-new', investigating:'status-investigating', complete:'status-complete', archived:'status-archived',
+                       New:'status-new', Investigating:'status-investigating', Complete:'status-complete', Archived:'status-archived'}[String(p.status)] || 'status-new';
+
+  // Stats from knowledge files
+  const kCount = files.knowledge ? files.knowledge.length : 0;
+  const dCount = files.diagrams ? files.diagrams.length : 0;
+
+  const url = p.url || 'N/A';
+
+  let html = '';
+  // Status bar
+  html += '<div class="status-bar">';
+  html += '<span class="status-badge ' + statusClass + '">' + escapeHtml(String(p.status)) + '</span>';
+  html += '<select class="status-select" onchange="updateStatus(\'' + escapeHtml(p.name) + '\', this.value)">';
+  ['New','Investigating','Complete','Archived'].forEach(s => {
+    const selected = s.toLowerCase() === String(p.status).toLowerCase() ? ' selected' : '';
+    html += '<option value="' + s + '"' + selected + '>' + s + '</option>';
+  });
+  html += '</select>';
+  html += '</div>';
+
+  // Subtitle
+  html += '<p class="subtitle">' + escapeHtml(p.displayName) + ' &mdash; ' + escapeHtml(url) + '</p>';
+
+  // Default tab selection
+  const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : hasReport ? 'report' : hasNative ? 'native' : 'knowledge';
+
+  const tabs = [
+    hasDiagrams && ['diagrams', 'Diagrams', dCount],
+    hasNarrative && ['narrative', 'Narrative', null],
+    hasReport && ['report', 'Report', null],
+    hasNative && ['native', 'Native', null],
+    ['knowledge', 'Knowledge', kCount],
+    hasOpenapi && ['openapi', 'OpenAPI', null],
+    hasPrompt && ['prompt', 'Prompt', null],
+    ['nextsteps', 'Next Steps', 'R' + (p.currentRound || 0)]
+  ].filter(Boolean);
+  const openTab = tabs.some(t => t[0] === wantedTab) ? wantedTab : defaultTab;
+
+  html += '<div class="tab-tiles" role="tablist" aria-label="Parts of the investigation" onkeydown="moveBetweenTabs(event)">';
+  html += tabs.map(([id, label, value]) => tabTile(id, label, value, openTab)).join('') + '</div>';
+  html += tabs.map(([id]) => '<div id="tc-' + id + '" role="tabpanel" aria-labelledby="tab-' + id + '" tabindex="0" class="tab-content' + (id === openTab ? ' active' : '') +
+    '"><div class="loading">Loading...</div></div>').join('');
+
+  document.getElementById('project-area').innerHTML = html;
+
+  rememberPlace(openTab, fromAddress);
+  loadTab(openTab);
+}
+
+function showTab(name, fromAddress) {
+  const tabs = [...document.querySelectorAll('#project-area .tab-tile')];
+  if (!tabs.some(el => el.dataset.tab === name)) return;
+  for (const el of tabs) {
+    const active = el.dataset.tab === name;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-selected', String(active));
+    el.tabIndex = active ? 0 : -1;
+  }
+  rememberPlace(name, fromAddress);
+
+  // Update tab content
+  document.querySelectorAll('#project-area .tab-content').forEach(el => el.classList.remove('active'));
+  const panel = document.getElementById('tc-' + name);
+  if (panel) panel.classList.add('active');
+
+  // Lazy load
+  loadTab(name);
+}
+
+async function loadTab(name) {
+  const p = currentProject;
+  const files = fileCache[p.name] || {knowledge:[], output:[], diagrams:[]};
+  const cacheKey = p.name + ':' + name;
+
+  if (contentCache[cacheKey]) {
+    // Already loaded; just re-render mermaid if diagrams tab
+    if (name === 'diagrams') renderMermaid();
+    return;
+  }
+  contentCache[cacheKey] = true;
+
+  const panel = document.getElementById('tc-' + name);
+  if (!panel) return;
+
+  try {
+    if (name === 'diagrams') {
+      await loadDiagrams(p.name, files.diagrams || [], panel);
+    } else if (name === 'narrative') {
+      await loadMarkdownOutput(p.name, files.output, 'narrative', panel);
+    } else if (name === 'report') {
+      await loadNativeReport(p.name, panel);
+    } else if (name === 'native') {
+      await loadNative(p.name, panel);
+    } else if (name === 'knowledge') {
+      await loadKnowledge(p.name, files.knowledge || [], panel);
+    } else if (name === 'openapi') {
+      await loadOpenApi(p.name, files.output || [], panel);
+    } else if (name === 'prompt') {
+      const smartPrompt = (files.output || []).includes('smart-client-prompt.md');
+      await loadMarkdownOutput(p.name, files.output, smartPrompt ? 'smart-client-prompt' : 'client-prompt', panel);
+    } else if (name === 'nextsteps') {
+      await loadNextSteps(p.name, files, panel);
+    }
+  } catch (e) {
+    // Opening the tab again tries again.
+    delete contentCache[cacheKey];
+    panel.innerHTML = '<div class="error-msg">Failed to load ' + escapeHtml(name) + ': ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function loadDiagrams(projectName, diagramFiles, panel) {
+  if (!diagramFiles || diagramFiles.length === 0) {
+    panel.innerHTML = '<p class="subtitle">No diagrams generated yet.</p>';
+    return;
+  }
+
+  let html = '';
+  for (const file of diagramFiles) {
+    const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/diagrams/' + encodeURIComponent(file));
+    if (!res.ok) continue;
+    const content = await res.text();
+    const title = file.replace('.mmd', '').replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    html += '<div class="diagram-card"><h3>' + escapeHtml(title) + '</h3>';
+    html += '<pre class="mermaid">' + escapeHtml(content) + '</pre>';
+    html += '<details><summary>View Source (.mmd)</summary><pre><code>' + escapeHtml(content) + '</code></pre></details></div>';
+  }
+
+  panel.innerHTML = html || '<p class="subtitle">No diagrams available.</p>';
+  renderMermaid();
+}
+
+// Without the library, or for a diagram with an error, its source text stays on the page.
+async function renderMermaid() {
+  const mermaid = await libraries.mermaid;
+  const panel = document.querySelector('#tc-diagrams.active');
+  if (!panel) return;
+  if (!mermaid) {
+    if (!panel.querySelector('.offline-note'))
+      panel.prepend(h('p', {class: 'native-note offline-note'}, 'The diagrams are shown as source text, because the part of this page that draws them could not be loaded from the internet.'));
+    return;
+  }
+  const nodes = panel.querySelectorAll('pre.mermaid:not([data-processed])');
+  if (nodes.length) await mermaid.run({nodes: nodes, suppressErrors: true});
+}
+
+async function loadMarkdownOutput(projectName, outputFiles, prefix, panel) {
+  if (!outputFiles) { panel.innerHTML = '<p class="subtitle">No ' + prefix + ' generated yet.</p>'; return; }
+  const file = outputFiles.find(f => f && f.includes(prefix) && f.endsWith('.md'));
+  if (!file) { panel.innerHTML = '<p class="subtitle">No ' + prefix + ' generated yet.</p>'; return; }
+
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + encodeURIComponent(file));
+  if (!res.ok) { panel.innerHTML = '<p class="subtitle">Could not load ' + escapeHtml(prefix) + '.</p>'; return; }
+  const md = await res.text();
+  panel.replaceChildren(h('div', {class: 'narrative'}, await renderMarkdown(md)));
+  highlight(panel);
+}
+
+async function loadKnowledge(projectName, knowledgeFiles, panel) {
+  if (!knowledgeFiles || knowledgeFiles.length === 0) {
+    panel.innerHTML = '<p class="subtitle">No knowledge base yet.</p>';
+    return;
+  }
+
+  let html = '';
+  for (const file of knowledgeFiles) {
+    // These files can hold many megabytes of pseudocode, which would freeze the page.
+    if (NATIVE_FILES.includes(file)) {
+      html += '<div class="data-card"><h3>' + escapeHtml(file) + '</h3><p class="native-note">Shown in the Native tab. <a href="/api/projects/' +
+        encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file) + '" target="_blank" rel="noopener" style="color:#a5b4fc">Open the raw file</a></p></div>';
+      continue;
+    }
+    const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file));
+    if (!res.ok) continue;
+    const content = await res.text();
+    const title = file.replace('.json', '').replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+
+    // Try to pretty-print JSON
+    let formatted;
+    try { formatted = JSON.stringify(JSON.parse(content), null, 2); }
+    catch (e) { formatted = content; }
+
+    html += '<div class="data-card"><h3>' + escapeHtml(title) + '</h3>';
+    html += '<pre><code class="language-json">' + escapeHtml(formatted) + '</code></pre></div>';
+  }
+
+  panel.innerHTML = html || '<p class="subtitle">No knowledge files available.</p>';
+  highlight(panel);
+}
+
+// -- Native tab --
+// Names, texts and pseudocode come from the analyzed files and can hold anything. This code never builds HTML from
+// strings: h() sets text as text nodes and handlers with addEventListener.
+const NATIVE_FILES = ['native-binaries.json', 'app-inventory.json'];
+const NATIVE_REPORT = 'native-report.md';
+const NATIVE_PAGE = 100;
+
+function hasNativeKnowledge(files) {
+  return !!files.knowledge && files.knowledge.some(f => NATIVE_FILES.includes(f));
+}
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (value !== null && value !== undefined) el.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined) el.append(child instanceof Node ? child : String(child));
+  }
+  return el;
+}
+
+async function getNative(projectName, part, query) {
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/native' + part + (query ? '?' + new URLSearchParams(query) : ''));
+  if (!res.ok) throw new Error(res.status === 404 ? 'not found; the analysis may have changed, so reload the page' : 'the server answered ' + res.status);
+  return res.json();
+}
+
+// The report quotes texts from the analyzed files. Prybar escapes them, and this is the second barrier: only the elements
+// that the report itself uses remain, and links lead only to its own sections, so nothing can be loaded or opened.
+async function loadNativeReport(projectName, panel) {
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + NATIVE_REPORT);
+  if (!res.ok) throw new Error('the server answered ' + res.status);
+  const body = await renderMarkdown(await res.text(), {
+    ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a'],
+    ALLOWED_ATTR: ['href'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOWED_URI_REGEXP: /^#/});
+  // The ids get a prefix, so that no heading can take the id of another part of this page.
+  body.querySelectorAll('h2').forEach(el => { el.id = 'report-' + el.textContent.trim().toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-'); });
+  body.querySelectorAll('a[href]').forEach(el => el.setAttribute('href', '#report-' + el.getAttribute('href').slice(1)));
+  body.querySelectorAll('pre').forEach(el => { el.tabIndex = 0; });
+  panel.replaceChildren(h('div', {class: 'narrative'}, body));
+  // The browser looked for the section before the report was here.
+  if (location.hash.startsWith('#report-')) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+}
+
+function plural(count, noun) {
+  return count + ' ' + noun + (count === 1 ? '' : 's');
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + ' bytes';
+  return bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
+}
+
+// Shows matching items a page at a time, so the number of items does not matter for speed.
+function pagedList(items, options) {
+  const list = h(options.tag || 'div', {});
+  const note = h('p', {class: 'native-note', 'aria-live': 'polite'});
+  const more = h('button', {class: 'native-btn', type: 'button', onclick: () => { shown += NATIVE_PAGE; render(); }});
+  const search = options.match ? h('input', {class: 'native-input', type: 'search', placeholder: options.placeholder, 'aria-label': options.placeholder,
+    oninput: () => { shown = NATIVE_PAGE; list.replaceChildren(); render(); }}) : null;
+  let shown = NATIVE_PAGE;
+  function render() {
+    const query = search ? search.value.trim().toLowerCase() : '';
+    const found = query ? items.filter(i => options.match(i).toLowerCase().includes(query)) : items;
+    // Rows already on the page stay, with whatever is open in them.
+    const have = list.childElementCount;
+    list.append(...found.slice(have, shown).map(options.row));
+    const visible = Math.min(shown, found.length);
+    note.textContent = found.length === 0 ? (query ? 'Nothing matches.' : 'None.')
+      : visible < found.length || query ? 'Showing ' + visible + ' of ' + found.length + (query ? ' matches.' : '.') : '';
+    more.textContent = 'Show ' + Math.min(NATIVE_PAGE, found.length - visible) + ' more';
+    more.style.display = visible < found.length ? '' : 'none';
+  }
+  render();
+  return h('div', {}, search, note, options.wrap ? options.wrap(list) : list, more);
+}
+
+async function loadNative(projectName, panel) {
+  const data = await getNative(projectName, '');
+  const parts = [h('p', {class: 'subtitle'}, 'Read from the files without running them. Names, texts and code come from the files and can be wrong or misleading.')];
+  for (const problem of data.problems) parts.push(h('div', {class: 'error-msg'}, problem));
+  if (data.unfinished) parts.push(h('div', {class: 'error-msg'}, 'Incomplete: ' + data.unfinished + ' Run prybar native analyze again.'));
+
+  const detail = h('div', {});
+  const select = h('select', {class: 'native-input', 'aria-label': 'Analyzed file', onchange: () => show(select.value)},
+    data.binaries.map(b => h('option', {value: b.path}, b.name)));
+  let latest = 0;
+  async function show(path, scroll) {
+    const request = ++latest;
+    select.value = path;
+    detail.replaceChildren(h('div', {class: 'loading'}, 'Loading...'));
+    if (scroll) select.scrollIntoView({block: 'start'});
+    let content;
+    try {
+      content = nativeBinary(projectName, await getNative(projectName, '/binary', {path}));
+    } catch (e) {
+      content = h('div', {class: 'error-msg'}, 'Failed to load this file: ' + e.message);
+    }
+    if (request === latest) detail.replaceChildren(content);
+  }
+
+  if (data.inventory) parts.push(nativeInventory(data.inventory, new Map(data.binaries.map(b => [b.path.toLowerCase(), b.problem])), path => show(path, true)));
+  if (data.unknowns.length) {
+    parts.push(h('div', {class: 'data-card'}, h('h3', {}, 'Open questions (' + data.unknowns.length + ')'),
+      pagedList(data.unknowns, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; },
+        row: u => h('li', {}, u.question, u.suggestedAction ? h('div', {class: 'native-note'}, 'Next step: ' + u.suggestedAction) : null)})));
+  }
+  if (data.binaries.length) {
+    parts.push(h('h2', {}, 'Analyzed files (' + data.binaries.length + ')'), select, detail);
+  } else {
+    parts.push(h('p', {class: 'subtitle'}, 'No native file was analyzed, so there are no functions to show.' + (data.inventory ? ' The reasons are listed with the files.' : '')));
+  }
+  panel.replaceChildren(...parts);
+  if (data.binaries.length) await show(data.binaries[0].path);
+}
+
+function nativeInventory(app, problems, open) {
+  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', java: null, script: null, other: 'other', unreadable: 'not opened'};
+  const row = f => h('tr', {},
+    h('td', {}, f.analyzedAs ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
+    h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
+      [f.kind in kinds ? kinds[f.kind] : f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
+    h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
+    h('td', {}, f.analyzedAs ? (problems.get(f.analyzedAs.toLowerCase()) ? 'only in part: ' + problems.get(f.analyzedAs.toLowerCase()) : 'yes') + (f.fromEarlierRun ? ', in an earlier run' : '') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
+  const reasons = Object.entries(app.notAnalyzed);
+  return h('div', {class: 'data-card'},
+    h('h3', {}, 'Application files (' + app.totalFiles + ')'),
+    h('p', {class: 'native-note'}, app.folder),
+    h('p', {class: 'native-note'}, app.mainSelection),
+    app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + ' and is not analyzed.') : null,
+    reasons.length ? h('details', {}, h('summary', {}, plural(reasons.reduce((n, r) => n + r[1], 0), 'file') + ' not analyzed, by reason'),
+      h('ul', {class: 'native-list'}, reasons.map(([reason, count]) => h('li', {}, count + ': ' + reason)))) : null,
+    pagedList(app.files, {tag: 'tbody', row, match: app.files.length > 10 ? f => f.path : null, placeholder: 'Find a file',
+      wrap: body => h('table', {class: 'native-table'}, h('thead', {}, h('tr', {}, ['File', 'What it is', 'Size', 'Analyzed'].map(t => h('th', {}, t)))), body)}),
+    app.filesNotListed ? h('p', {class: 'native-note'}, plural(app.filesNotListed, 'more file') + ' only counted, not listed.') : null);
+}
+
+function nativeBinary(projectName, b) {
+  const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
+  const functionCount = b.functionTotal > b.functions.length ? b.functions.length + ' of ' + b.functionTotal : b.functions.length;
+  const importCount = b.imports.reduce((n, g) => n + g.names.length, 0);
+  return h('div', {},
+    h('div', {class: 'data-card', style: 'margin-top:16px'}, h('h3', {}, b.name),
+      h('dl', {class: 'native-facts'},
+        fact('Format', b.format), fact('Architecture', b.architecture + (b.bitness ? ', ' + b.bitness + '-bit' : '')), fact('Size', formatSize(b.sizeBytes)),
+        fact('Decompiler', b.engine || 'none ran'), fact('Functions', functionCount), fact('Exports', b.exports.length), fact('Imports', importCount)),
+      h('p', {class: 'native-note'}, 'SHA-256 ' + b.sha256),
+      b.libraries.length ? h('p', {class: 'native-note'}, 'Seems to use or contain (inferred): ' + b.libraries.map(l => l.library + (l.version ? ' ' + l.version : '') + ' (' + l.confidence + ' confidence)').join(', ')) : null,
+      b.limitations.length ? h('div', {}, h('h3', {}, 'Limitations'), h('ul', {class: 'native-list'}, b.limitations.map(l => h('li', {}, l)))) : null),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + functionCount + ')'),
+      b.functionTotal > b.functions.length ? h('p', {class: 'native-note'}, 'The decompiler found ' + b.functionTotal + ' functions. Only a part of them was stored.') : null,
+      h('p', {class: 'native-note'}, b.functions.length ? 'Recovered by ' + b.engine + '. Exported functions and those with readable texts come first. Select one to read its code.'
+        : 'No functions were recovered. See the limitations and open questions.'),
+      b.functions.length ? pagedList(b.functions, {row: f => nativeFunction(projectName, b.path, f), match: f => f.name + ' ' + f.address, placeholder: 'Find a function by name or address'}) : null),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Exported functions (' + b.exports.length + ')'),
+      b.exports.length ? pagedList(b.exports, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: e => e.name, placeholder: 'Find an export',
+        row: e => h('li', {}, h('code', {}, e.name), e.forwardsTo ? ' (passed on to ' + e.forwardsTo + ')' : null)}) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
+    h('div', {class: 'data-card'}, h('h3', {}, 'Imports by library (' + importCount + ')'),
+      b.imports.length ? b.imports.map(g => h('details', {}, h('summary', {}, (g.library || 'library not recorded') + ' (' + g.names.length + ')' + (g.purpose ? ': usually for ' + g.purpose : '')),
+        h('div', {class: 'native-names'}, h('code', {}, g.names.join(', ') || 'No names recorded for this library.')))) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
+    b.urls.length ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + b.urls.length + ')'),
+      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.'),
+      pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))})) : null);
+}
+
+function nativeFunction(projectName, path, f) {
+  const detail = h('div', {class: 'native-detail', style: 'display:none'});
+  let loaded = false;
+  const button = h('button', {class: 'native-fn', type: 'button', 'aria-expanded': 'false', onclick: async () => {
+    const open = detail.style.display === 'none';
+    detail.style.display = open ? '' : 'none';
+    button.setAttribute('aria-expanded', String(open));
+    if (!open || loaded) return;
+    loaded = true;
+    detail.replaceChildren(h('p', {class: 'native-note'}, 'Loading...'));
+    try {
+      const d = await getNative(projectName, '/function', {path, address: f.address});
+      const line = (label, names) => h('p', {class: 'native-note'}, label + ': ' + (names === null || names === undefined ? 'not stored, ask with prybar native function' : names.join(', ') || 'none found'));
+      detail.replaceChildren(
+        d.status && d.status !== 'complete' ? h('p', {class: 'native-note'}, 'The decompiler finished this function only in part, so the code does not show everything it does.') : '',
+        d.strings.length ? h('div', {}, h('p', {class: 'native-note'}, 'Texts it refers to:'), h('ul', {class: 'native-list'}, d.strings.map(s => h('li', {}, h('code', {}, s))))) : '',
+        line('Called by', d.callers), line('Calls', d.callees),
+        d.pseudocode ? h('pre', {tabindex: '0'}, h('code', {}, d.pseudocode)) : h('p', {class: 'native-note'}, 'No pseudocode is stored. Run prybar native analyze again with --decompile.'));
+    } catch (e) {
+      loaded = false;
+      detail.replaceChildren(h('div', {class: 'error-msg'}, 'Failed to load this function: ' + e.message));
+    }
+  }}, h('code', {}, f.name), h('span', {class: 'addr'}, f.address),
+    f.status ? h('span', {class: 'native-tag ' + (f.status === 'complete' || f.status === 'partial' ? f.status : '')}, f.status) : null,
+    f.exported ? h('span', {class: 'native-tag'}, 'exported') : null,
+    f.part ? h('span', {class: 'native-tag'}, 'part of another function') : null);
+  return h('div', {}, button, detail);
+}
+
+async function loadOpenApi(projectName, outputFiles, panel) {
+  const yamlFile = outputFiles.find(f => f && (f.endsWith('.yaml') || f.endsWith('.yml')));
+  if (!yamlFile) { panel.innerHTML = '<p class="subtitle">No OpenAPI spec generated yet.</p>'; return; }
+
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + encodeURIComponent(yamlFile));
+  if (!res.ok) { panel.innerHTML = '<p class="subtitle">Could not load OpenAPI spec.</p>'; return; }
+  const yamlContent = await res.text();
+
+  const swaggerId = 'swagger-ui-' + projectName.replace(/[^a-zA-Z0-9]/g, '_');
+  const yamlId = 'yaml-view-' + projectName.replace(/[^a-zA-Z0-9]/g, '_');
+
+  let html = '<div style="margin-bottom:16px;display:flex;gap:8px;">';
+  html += '<button class="swagger-btn active-btn" onclick="toggleSwagger(\'yaml\',\'' + escapeHtml(projectName) + '\')">YAML Source</button>';
+  html += '<button class="swagger-btn" onclick="toggleSwagger(\'swagger\',\'' + escapeHtml(projectName) + '\')">Swagger UI</button>';
+  html += '</div>';
+  html += '<div id="' + swaggerId + '" style="display:none;background:white;border-radius:8px;min-height:400px;"></div>';
+  html += '<div id="' + yamlId + '" class="openapi"><pre><code class="language-yaml">' + escapeHtml(yamlContent) + '</code></pre></div>';
+
+  panel.innerHTML = html;
+  highlight(panel);
+}
+
+async function toggleSwagger(mode, projectName) {
+  const safe = projectName.replace(/[^a-zA-Z0-9]/g, '_');
+  const yamlEl = document.getElementById('yaml-view-' + safe);
+  const swagEl = document.getElementById('swagger-ui-' + safe);
+  const btns = swagEl.parentElement.querySelectorAll('.swagger-btn');
+
+  if (mode === 'swagger') {
+    yamlEl.style.display = 'none';
+    swagEl.style.display = 'block';
+    btns[0].classList.remove('active-btn');
+    btns[1].classList.add('active-btn');
+    if (!swaggerInited[projectName]) {
+      const yamlText = yamlEl.querySelector('code').textContent;
+      swaggerInited[projectName] = true;
+      // Loaded only now, because Swagger UI takes over the links and the scrolling of the whole page.
+      const [SwaggerUIBundle, jsyaml] = await Promise.all([
+        loadLibrary('SwaggerUIBundle', 'npm/swagger-ui-dist@5/swagger-ui-bundle.js', 'npm/swagger-ui-dist@5/swagger-ui.css'),
+        loadLibrary('jsyaml', 'npm/js-yaml@4/dist/js-yaml.min.js')]);
+      if (!SwaggerUIBundle || !jsyaml) {
+        swagEl.replaceChildren(h('p', {style: 'padding:20px;color:#333'}, 'Swagger UI could not be loaded from the internet. "YAML Source" shows the same content.'));
+        return;
+      }
+      try {
+        SwaggerUIBundle({
+          spec: jsyaml.load(yamlText),
+          domNode: swagEl,
+          presets: [SwaggerUIBundle.presets.apis],
+          layout: 'BaseLayout',
+          defaultModelsExpandDepth: 1,
+          docExpansion: 'list'
+        });
+      } catch (e) {
+        swagEl.innerHTML = '<p style="padding:20px;color:red;">Failed to parse OpenAPI spec: ' + escapeHtml(e.message) + '</p>';
+      }
+    }
+  } else {
+    yamlEl.style.display = 'block';
+    swagEl.style.display = 'none';
+    btns[1].classList.remove('active-btn');
+    btns[0].classList.add('active-btn');
+  }
+}
+
+async function loadNextSteps(projectName, files, panel) {
+  // Build next steps from knowledge data
+  let steps = [];
+  let allText = '';
+
+  // Try to load endpoints and other knowledge for analysis
+  if (files.knowledge) {
+    for (const file of files.knowledge) {
+      // Version numbers in binaries look like IP addresses, and the files can be very large.
+      if (NATIVE_FILES.includes(file)) continue;
+      try {
+        const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/knowledge/' + encodeURIComponent(file));
+        if (res.ok) allText += await res.text();
+      } catch (e) { /* skip */ }
+    }
+  }
+
+  // Try to load output files for text analysis
+  if (files.output) {
+    for (const file of files.output) {
+      if (file && (file.endsWith('.yaml') || file.endsWith('.md'))) {
+        try {
+          const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + encodeURIComponent(file));
+          if (res.ok) allText += await res.text();
+        } catch (e) { /* skip */ }
+      }
+    }
+  }
+
+  // Find IP addresses
+  const ipPattern = /\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g;
+  const ips = new Set();
+  let match;
+  while ((match = ipPattern.exec(allText)) !== null) {
+    const ip = match[1];
+    if (!ip.startsWith('0.') && !ip.startsWith('127.')) ips.add(ip);
+  }
+  if (ips.size > 0) {
+    steps.push({category:'Resolve IP Addresses', type:'tooling',
+      item:'Look up the host names of ' + ips.size + ' IP address(es)',
+      detail:'No prybar command does this yet. Use <code>nslookup &lt;address&gt;</code> and add the names to the findings.'});
+  }
+
+  if (allText.includes('non-JSON') || allText.toLowerCase().includes('protobuf')) {
+    // Only suggest protojson decoder if schemas show Field0/Field1 (not yet resolved)
+    if (allText.includes('Field0') || allText.includes('field names are inferred from position')) {
+      steps.push({category:'Protocol Decoding', type:'tooling',
+        item:'Run Deep Field Resolver for better protojson field names',
+        detail:'Use <code>prybar export smart-client-prompt --project ' + escapeHtml(projectName) + '</code> to trigger recursive analysis with value patterns and endpoint context.'});
+    }
+  }
+
+  // Only suggest client prompt if one doesn't exist yet
+  const hasClientPrompt = files.output && files.output.some(f => f && f.includes('client-prompt'));
+  if (!hasClientPrompt) {
+    steps.push({category:'Output Generation', type:'tooling',
+      item:'Generate API client prompt',
+      detail:'Run: <code>prybar export smart-client-prompt --project ' + escapeHtml(projectName) + '</code>'});
+  }
+
+  if (hasNativeKnowledge(files) && !(files.output && files.output.includes('native-report.md'))) {
+    steps.push({category:'Output Generation', type:'tooling',
+      item:'Write a readable report about the native code',
+      detail:'Run: <code>prybar export native-report --project ' + escapeHtml(projectName) + '</code>'});
+  }
+
+  // Only suggest correlation if correlations.json doesn't exist
+  const hasCorrelations = files.knowledge && files.knowledge.some(f => f && f.includes('correlation'));
+  if (!hasCorrelations && files.knowledge && files.knowledge.some(f => f && f.includes('endpoints'))) {
+    steps.push({category:'Analysis', type:'tooling',
+      item:'Run cross-endpoint value correlation',
+      detail:'Run: <code>prybar analyze correlate --project ' + escapeHtml(projectName) + ' --session-id &lt;guid&gt;</code>'});
+  }
+
+  // Render
+  let html = '<h2>Further Investigation / Next Steps</h2>';
+  if (steps.length === 0) {
+    html += '<p class="subtitle">No next steps identified.</p>';
+  } else {
+    let currentCat = '';
+    for (const step of steps) {
+      if (step.category !== currentCat) {
+        if (currentCat) html += '</div>';
+        currentCat = step.category;
+        html += '<h3>' + escapeHtml(currentCat) + '</h3><div class="steps-group">';
+      }
+      const badgeClass = step.type === 'tooling' ? 'badge-tooling' : 'badge-human';
+      const badgeText = step.type === 'tooling' ? 'Tooling' : 'Human';
+      html += '<div class="step-card"><div class="step-header">' + step.item + ' <span class="' + badgeClass + '">' + badgeText + '</span></div>';
+      html += '<div class="step-detail">' + step.detail + '</div></div>';
+    }
+    if (currentCat) html += '</div>';
+  }
+
+  panel.innerHTML = html;
+}
+
+async function updateStatus(projectName, newStatus) {
+  try {
+    const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/status', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({status: newStatus})
+    });
+    if (!res.ok) {
+      const err = await res.text();
+      alert('Failed to update status: ' + err);
+      return;
+    }
+    // Refresh project list
+    const listRes = await fetch('/api/projects');
+    if (listRes.ok) {
+      projects = await listRes.json();
+      // An archived project is no longer listed; keep it here until the page is reloaded, so it can be changed back.
+      if (!projects.some(p => p.name === projectName)) projects.push({...currentProject, status: newStatus});
+      renderProjectSelector();
+      document.getElementById('project-selector').value = projectName;
+      currentProject = projects.find(p => p.name === projectName) || currentProject;
+      // Update status badge
+      const badge = document.querySelector('.status-badge');
+      if (badge) {
+        badge.textContent = newStatus;
+        badge.className = 'status-badge status-' + newStatus.toLowerCase();
+      }
+    }
+  } catch (e) {
+    alert('Failed to update status: ' + e.message);
+  }
+}
+
+function escapeHtml(text) {
+  if (!text) return '';
+  const div = document.createElement('div');
+  div.appendChild(document.createTextNode(text));
+  return div.innerHTML;
+}
+</script>
+</body>
+</html>

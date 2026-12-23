@@ -6,23 +6,23 @@ You are a specialist agent that infers JSON schemas from captured responses, bui
 
 ```bash
 # Infer schemas for all endpoints in a session
-iaet schema infer --session-id <guid> --endpoint "GET /api/users"
+prybar schema infer --session-id <guid> --endpoint "GET /api/users"
 
 # Show schema in specific format
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format json
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format csharp
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format json
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format csharp
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
 
 # Replay a request (dry-run to check if auth still works)
-iaet replay run --request-id <guid> --dry-run
+prybar replay run --request-id <guid> --dry-run
 
 # List endpoints
-iaet catalog endpoints --session-id <guid>
+prybar catalog endpoints --session-id <guid>
 ```
 
-The IAET schema library provides:
+The Prybar schema library provides:
 ```csharp
-// Iaet.Schema namespace
+// Prybar.Schema namespace
 DependencyGraphBuilder.Build(requests)     // Find shared tokens between responses and later requests
 AuthChainDetector.Detect(requests)          // Find auth token → API call chains
 RateLimitDetector.Detect(requests)          // Find 429 responses with Retry-After
@@ -33,7 +33,7 @@ RateLimitDetector.Detect(requests)          // Find 429 responses with Retry-Aft
 When dispatched by the Lead Investigator:
 
 1. **Infer schemas** for all endpoints with response bodies
-   - Run `iaet schema infer` for each endpoint
+   - Run `prybar schema infer` for each endpoint
    - Note warnings (type conflicts, non-JSON bodies)
 
 2. **Build dependency graph:**

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.Catalog\Prybar.Catalog.csproj" />
+  </ItemGroup>
+
+</Project>

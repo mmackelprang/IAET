@@ -32,6 +32,7 @@ dist/
 *.nupkg
 
 ## Investigation artifacts (research data, not tooling)
+.prybar-projects/
 .iaet-projects/
 uat-output/
 findings.md
@@ -50,3 +51,7 @@ tools/
 ## OS
 Thumbs.db
 .DS_Store
+
+## Secrets of investigation projects, in any folder
+.env.prybar
+.env.iaet

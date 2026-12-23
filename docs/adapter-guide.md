@@ -3,7 +3,7 @@
 ## What Are Adapters?
 
 `IApiAdapter` is the extension point that lets you attach **target-specific knowledge**
-to the generic IAET capture pipeline. When IAET normalizes a raw `CapturedRequest`
+to the generic Prybar capture pipeline. When Prybar normalizes a raw `CapturedRequest`
 into an `EndpointGroup`, it calls every registered adapter in turn. The first adapter
 whose `CanHandle` returns `true` gets to enrich the endpoint with an `EndpointDescriptor`
 that carries a human-readable operation name, parameter metadata, and authentication type.
@@ -31,7 +31,7 @@ context is worth the effort.
 ## Interface
 
 ```csharp
-// Iaet.Core.Abstractions.IApiAdapter
+// Prybar.Core.Abstractions.IApiAdapter
 public interface IApiAdapter
 {
     /// <summary>Returns true if this adapter can enrich the given request.</summary>
@@ -52,17 +52,17 @@ public interface IApiAdapter
 ### 1. Create a Class Library
 
 ```bash
-dotnet new classlib -n Iaet.Adapters.Spotify -o src/Iaet.Adapters.Spotify
-dotnet add src/Iaet.Adapters.Spotify reference src/Iaet.Core
+dotnet new classlib -n Prybar.Adapters.Spotify -o src/Prybar.Adapters.Spotify
+dotnet add src/Prybar.Adapters.Spotify reference src/Prybar.Core
 ```
 
 ### 2. Implement `IApiAdapter`
 
 ```csharp
-using Iaet.Core.Abstractions;
-using Iaet.Core.Models;
+using Prybar.Core.Abstractions;
+using Prybar.Core.Models;
 
-namespace Iaet.Adapters.Spotify;
+namespace Prybar.Adapters.Spotify;
 
 public sealed class SpotifyAdapter : IApiAdapter
 {
@@ -138,10 +138,10 @@ public sealed class SpotifyAdapter : IApiAdapter
 ### 3. Register with DI
 
 In your application's `Program.cs` (or wherever you configure services), register
-the adapter **after** `AddIaetCatalog`:
+the adapter **after** `AddPrybarCatalog`:
 
 ```csharp
-services.AddIaetCatalog($"DataSource={dbPath}");
+services.AddPrybarCatalog($"DataSource={dbPath}");
 services.AddSingleton<IApiAdapter, SpotifyAdapter>();
 ```
 
@@ -164,6 +164,6 @@ for a given request wins.
 
 ## See Also
 
-- `IApiAdapter` definition: `src/Iaet.Core/Abstractions/IApiAdapter.cs`
-- `EndpointDescriptor` model: `src/Iaet.Core/Models/EndpointDescriptor.cs`
+- `IApiAdapter` definition: `src/Prybar.Core/Abstractions/IApiAdapter.cs`
+- `EndpointDescriptor` model: `src/Prybar.Core/Models/EndpointDescriptor.cs`
 - Spotify tutorial: `docs/tutorials/investigating-spotify.md`

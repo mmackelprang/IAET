@@ -11,10 +11,10 @@
 
   <!-- NuGet packaging defaults -->
   <PropertyGroup>
-    <Authors>IAET Contributors</Authors>
+    <Authors>Prybar Contributors</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/mmackelprang/IAET</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/mmackelprang/IAET</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/mmackelprang/Prybar</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/mmackelprang/Prybar</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
