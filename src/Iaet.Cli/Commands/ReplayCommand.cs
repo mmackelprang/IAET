@@ -147,7 +147,9 @@ internal static class ReplayCommand
                 var diffMark = result.Diffs.Count == 0 ? "OK" : result.Diffs.Count.ToString(CultureInfo.InvariantCulture);
                 row = $"{i + 1,-4} {req.HttpMethod,-8} {result.ResponseStatus,-8} {diffMark,-8} {result.DurationMs,-8} {req.Url}";
             }
-            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException or ExecutionRejectedException)
+            // The last three: a captured method, header or URL that HttpClient does not accept
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException
+                or ExecutionRejectedException or FormatException or ArgumentException or NotSupportedException)
             {
                 failed++;
                 row = $"{i + 1,-4} {"ERROR",-8} {"N/A",-8} {"N/A",-8} {"N/A",-8} {req.Url}  [{ex.Message}]";

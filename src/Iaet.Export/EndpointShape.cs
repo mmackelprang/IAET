@@ -19,6 +19,9 @@ internal sealed partial record EndpointShape
 
     public required IReadOnlyList<string> QueryParameters { get; init; }
 
+    /// <summary>What the shape leaves out.</summary>
+    public required IReadOnlyList<string> Warnings { get; init; }
+
     public BodyShape? RequestBody { get; init; }
 
     public required IReadOnlyList<ResponseShape> Responses { get; init; }
@@ -49,17 +52,17 @@ internal sealed partial record EndpointShape
             return $"{{{name}}}";
         });
 
+        var query = observed.SelectMany(r => ParametersOf(QueryOf(r.Url))).ToList();
+        var form = observed.Where(r => !string.IsNullOrEmpty(r.RequestBody) && IsForm(MediaTypeOf(r.RequestHeaders, r.RequestBody!)))
+            .SelectMany(r => FormFieldsOf(r.RequestBody!)).ToList();
         var schemaStatuses = SchemaSources(observed).Select(r => r.ResponseStatus).ToHashSet();
 
         return new EndpointShape
         {
             Path = path,
             PathParameters = names,
-            QueryParameters = observed
-                .SelectMany(r => FormFieldNames(QueryOf(r.Url)))
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .ToList(),
+            QueryParameters = Listed(query).Order(StringComparer.Ordinal).ToList(),
+            Warnings = [.. LeftOut(query, "query parameter"), .. LeftOut(form, "form field")],
             RequestBody = RequestBodyOf(observed),
             Responses = observed
                 .Where(r => r.ResponseStatus is >= 100 and <= 599)
@@ -89,26 +92,35 @@ internal sealed partial record EndpointShape
             .Select(g => new MediaShape(
                 g.Key,
                 g.Any(r => IsJson(g.Key, r.RequestBody!)),
-                string.Equals(g.Key, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase)
-                    ? g.SelectMany(r => FormBodyFieldNames(r.RequestBody!)).Distinct(StringComparer.Ordinal).ToList()
-                    : []))
+                IsForm(g.Key) ? Listed(g.SelectMany(r => FormFieldsOf(r.RequestBody!))).ToList() : []))
             .ToList();
 
         return new BodyShape(media, withBody.Count == observed.Count);
     }
 
+    private static bool IsForm(string mediaType) =>
+        string.Equals(mediaType, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Field names of a form body. A body that has anything else than <c>name=value</c> pairs is not a form, whatever
-    /// its header says, and its parts can be captured values. So it has none.
+    /// Fields of a form body. A body that has anything else than <c>name=value</c> pairs, or names with characters
+    /// that a form encodes, is not a form, whatever its header says. Its parts can be captured values, so it has none.
     /// </summary>
-    private static List<string> FormBodyFieldNames(string body)
+    private static IEnumerable<Parameter> FormFieldsOf(string body)
     {
         var parts = body.Split('&', StringSplitOptions.RemoveEmptyEntries);
-        var names = FormFieldNames(body).ToList();
-        return !LooksLikeJson(body) && Array.TrueForAll(parts, p => p.Contains('=', StringComparison.Ordinal))
-            && names.Count == parts.Count(p => p.Split('=', 2)[1].Trim('=').Length > 0)
-            ? names
-            : [];
+        return !LooksLikeJson(body) && Array.TrueForAll(parts, p => EncodedPairPattern().IsMatch(p)) ? ParametersOf(body) : [];
+    }
+
+    private static IEnumerable<string> Listed(IEnumerable<Parameter> parameters) =>
+        parameters.Where(p => p.IsListed).Select(p => p.Name).Distinct(StringComparer.Ordinal);
+
+    /// <summary>Says how many names are not listed. The names themselves can be captured values.</summary>
+    private static List<string> LeftOut(List<Parameter> parameters, string kind)
+    {
+        var count = parameters.Select(p => p.Name).Except(Listed(parameters), StringComparer.Ordinal).Count();
+        return count == 0
+            ? []
+            : [$"{count} {kind} {(count == 1 ? "name" : "names")} left out: without a value, or not like a name, so possibly captured data."];
     }
 
     private static string QueryOf(string url)
@@ -121,15 +133,17 @@ internal sealed partial record EndpointShape
     }
 
     /// <summary>
-    /// Names from a query string or form body. A part without a value is skipped, because it can be a
-    /// bare token rather than a name. So is one whose name has characters that names do not have.
+    /// Parameters of a query string or form body. One without a value is not listed, because it can be a
+    /// bare token rather than a name. Neither is one whose name has characters that names do not have.
     /// </summary>
-    private static IEnumerable<string> FormFieldNames(string encoded) =>
+    private static IEnumerable<Parameter> ParametersOf(string encoded) =>
         encoded.Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Select(part => part.Split('=', 2))
-            .Where(pair => pair.Length == 2 && pair[1].Trim('=').Length > 0)
-            .Select(pair => Uri.UnescapeDataString(pair[0].Replace('+', ' ')))
-            .Where(name => FieldNamePattern().IsMatch(name));
+            .Select(pair => (Name: Uri.UnescapeDataString(pair[0].Replace('+', ' ')), HasValue: pair.Length == 2 && pair[1].Trim('=').Length > 0))
+            .Where(p => p.Name.Length > 0)
+            .Select(p => new Parameter(p.Name, p.HasValue && FieldNamePattern().IsMatch(p.Name)));
+
+    private readonly record struct Parameter(string Name, bool IsListed);
 
     private static string MediaTypeOf(Dictionary<string, string> headers, string body)
     {
@@ -168,6 +182,9 @@ internal sealed partial record EndpointShape
     // A letter first, then no spaces, quotes, colons, braces or "@", and no long number: those are values
     [GeneratedRegex(@"^(?!.*[0-9]{6})[\p{L}_$][\p{L}\p{N}_$.\-\[\]]{0,63}\z")]
     private static partial Regex FieldNamePattern();
+
+    [GeneratedRegex(@"^[^\s""'<>{}=]*=")]
+    private static partial Regex EncodedPairPattern();
 
     [GeneratedRegex(@"\{[^{}/]*\}")]
     private static partial Regex PathParameterPattern();

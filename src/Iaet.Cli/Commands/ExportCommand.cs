@@ -166,24 +166,28 @@ internal static class ExportCommand
     /// Whether bluetooth.json shows that the target uses BLE. An empty analysis does not, and neither do findings with
     /// low confidence: the prompt must not ask for a BLE client because of a number that looks like a UUID.
     /// </summary>
-    internal static async Task<bool> HasBleEvidenceAsync(string path)
+    /// <returns>Whether it does, and the number of findings with low confidence.</returns>
+    internal static async Task<(bool HasEvidence, int LowConfidence)> FindBleEvidenceAsync(string path)
     {
         if (!File.Exists(path))
-            return false;
+            return (false, 0);
 
         using var knowledge = await JsonFile.ReadAsync<JsonDocument>(path).ConfigureAwait(false);
         if (knowledge is null || knowledge.RootElement.ValueKind != JsonValueKind.Object)
-            return false;
+            return (false, 0);
 
         // The two values are counts and copies of what is in the others
-        return knowledge.RootElement.EnumerateObject()
+        var sections = knowledge.RootElement.EnumerateObject()
             .Where(p => p.Name is not ("correlation" or "analyzedValues"))
-            .Any(p => p.Value.ValueKind switch
+            .ToList();
+        var hasEvidence = sections.Exists(p => p.Value.ValueKind switch
             {
                 JsonValueKind.Array => p.Value.EnumerateArray().Any(e => !IsLowConfidence(e)),
                 JsonValueKind.Object => p.Value.EnumerateObject().Any(),
                 _ => false,
             });
+        return (hasEvidence, sections.Where(p => p.Value.ValueKind == JsonValueKind.Array)
+            .Sum(p => p.Value.EnumerateArray().Count(IsLowConfidence)));
     }
 
     private static bool IsLowConfidence(JsonElement entry) =>
@@ -228,7 +232,8 @@ internal static class ExportCommand
             }
 
             // Detect what knowledge is available
-            var hasBluetooth = await HasBleEvidenceAsync(Path.Combine(knowledgeDir, "bluetooth.json")).ConfigureAwait(false);
+            var blePath = Path.Combine(knowledgeDir, "bluetooth.json");
+            var (hasBluetooth, unsureBle) = await FindBleEvidenceAsync(blePath).ConfigureAwait(false);
             var hasEndpoints = File.Exists(Path.Combine(knowledgeDir, "endpoints.json"));
             var hasProtocols = File.Exists(Path.Combine(knowledgeDir, "protocols.json"));
             var hasDependencies = File.Exists(Path.Combine(knowledgeDir, "dependencies.json"));
@@ -236,6 +241,14 @@ internal static class ExportCommand
             var hasProtoSummary = File.Exists(Path.Combine(knowledgeDir, "protocol-summary.md"));
             var hasNetworkAnalysis = File.Exists(Path.Combine(knowledgeDir, "network-analysis.json"));
             var hasOpenApi = File.Exists(Path.Combine(outputDir, "api.yaml"));
+
+            var leftOut = !hasBluetooth && unsureBle > 0
+                ? $"Left out {unsureBle} Bluetooth finding(s) with low confidence. Check them in {blePath} and correct \"confidence\" where they are right."
+                : null;
+            if (!hasBluetooth && !hasEndpoints && !hasOpenApi && leftOut is not null)
+                throw new CliException($"Nothing to write a prompt from. {leftOut}");
+            if (leftOut is not null)
+                Console.WriteLine(leftOut);
 
             if (!hasBluetooth && !hasEndpoints && !hasOpenApi)
                 throw new CliException("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, or import captures).");

@@ -60,6 +60,26 @@ public class CommandOutputTests
         (await ReplayCommand.ReplayBatchAsync(engine, [requests[0]], output)).Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(typeof(FormatException))]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(NotSupportedException))]
+    public async Task Replay_batch_reports_a_request_that_cannot_be_built(Type exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        var requests = Enumerable.Range(0, 2).Select(i => MakeRequest($"https://example.com/{i}")).ToList();
+        var engine = Substitute.For<IReplayEngine>();
+        engine.ReplayAsync(requests[0], Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ReplayResult>((Exception)Activator.CreateInstance(exception, "bad method")!));
+        engine.ReplayAsync(requests[1], Arg.Any<CancellationToken>()).Returns(new ReplayResult(200, null, [], 1));
+        await using var output = new StringWriter();
+
+        (await ReplayCommand.ReplayBatchAsync(engine, requests, output)).Should().Be(1);
+
+        output.ToString().Should().Contain("[bad method]").And.Contain("https://example.com/1")
+            .And.Contain("1 of 2 request(s) could not be replayed.");
+    }
+
     private static CapturedRequest MakeRequest(string url) => new()
     {
         Id = Guid.NewGuid(),

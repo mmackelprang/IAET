@@ -39,6 +39,8 @@ public static partial class BleServiceExtractor
         var lines = javaSource.Split('\n');
         var codeLines = StripComments(javaSource).Split('\n');
 
+        var mentionsGatt = Array.Exists(codeLines, l => GattMentionPattern().IsMatch(l));
+
         // Pass 1: Find all UUIDs
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
@@ -69,7 +71,7 @@ public static partial class BleServiceExtractor
 
                 var shortHex = match.Groups[1].Value.ToUpperInvariant();
                 var fullUuid = $"0000{shortHex}-0000-1000-8000-00805f9b34fb";
-                if (RateShortUuid(fullUuid, Convert.ToInt32(shortHex, 16), codeLines[lineIdx]) is not { } confidence)
+                if (RateShortUuid(fullUuid, Convert.ToInt32(shortHex, 16), codeLines[lineIdx], mentionsGatt) is not { } confidence)
                     continue;
 
                 if (IsAudioEffectContext(lines, lineIdx))
@@ -152,12 +154,16 @@ public static partial class BleServiceExtractor
 
     /// <summary>
     /// Rates a four-digit hex number in BLE code as a UUID. BLE code also has masks, flags and sizes, so a number
-    /// that nothing marks as a UUID is kept with low confidence. Returns <see langword="null"/> for what cannot be one.
+    /// that nothing marks as a UUID is kept with low confidence. So is every number in a file that never mentions GATT,
+    /// a service or a characteristic. Returns <see langword="null"/> for what cannot be a UUID.
     /// </summary>
-    private static ConfidenceLevel? RateShortUuid(string fullUuid, int value, string codeLine)
+    private static ConfidenceLevel? RateShortUuid(string fullUuid, int value, string codeLine, bool mentionsGatt)
     {
         if (value is 0 or 0xFFFF)
             return null; // Never assigned; used as a mask or "none"
+
+        if (!mentionsGatt && value >= 0x100)
+            return ConfidenceLevel.Low;
 
         if (BleSigLookup.LookupService(fullUuid) is not null || BleSigLookup.LookupCharacteristic(fullUuid) is not null)
             return ConfidenceLevel.High;
@@ -476,6 +482,10 @@ public static partial class BleServiceExtractor
     // Exactly four digits, not a mask as in "bits & 0xFFF0", and not the version half of new UUID(... | 0x1000L, ...)
     [GeneratedRegex("""(?<![&^]\s*|\|\s*(?=0x1000))\b0x([0-9a-fA-F]{4})(?![0-9a-fA-F_])(?![lL]?\s*&(?!&))""")]
     private static partial Regex ShortUuidPattern();
+
+    // "service" alone is not enough: every Android app has services of another kind
+    [GeneratedRegex("""gatt|characteristic|service_?(?:data_?)?uuid|uuid_?service|\bgetService\(|\b[A-Z0-9_]*SERVICE[A-Z0-9_]*\s*=[^=;]*0x""", RegexOptions.IgnoreCase)]
+    private static partial Regex GattMentionPattern();
 
     [GeneratedRegex("""readCharacteristic""", RegexOptions.IgnoreCase)]
     private static partial Regex ReadCharacteristicPattern();

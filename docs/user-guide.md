@@ -204,7 +204,7 @@ iaet schema show --session-id <guid> --endpoint "GET /api/users" --format openap
 
 Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), IAET detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
 
-An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Capture samples of different length to settle it. `export openapi` writes all schema warnings as `x-iaet-warnings`, and `export csharp` as comments. Object keys that are data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them.
+An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Samples of different length do not settle it, because protojson leaves out unset fields at the end. Compare the samples instead: in protojson each position keeps its meaning, in a list it does not. `export openapi` writes all schema warnings as `x-iaet-warnings`, `export csharp` as comments, and `export client-prompt` and `export report` next to the type. Object keys that look like data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them, and a warning says how many there were. If their values have different types, the schema names no type. `export openapi` and `export csharp` also say how many query parameter or form field names they left out because these had no value or looked like captured data.
 
 **Cross-endpoint correlation:**
 
@@ -349,6 +349,8 @@ If these files already exist, new results are merged into them. These rules appl
 - Entries and fields added by a person or an agent are never removed.
 - In a matched entry, such as an endpoint with the same signature, existing values stay and only missing ones are filled in.
 - Single values, such as `versionName`, follow the analysis until someone changes them. The file keeps the last analysis results under `analyzedValues` to tell the difference. A corrected value stays, and the command prints which other value it found. Values in files from before this rule are treated as corrected.
+- The `confidence` of an entry in `bluetooth.json` or `auth.json` is raised when a later analysis is more certain, and the `line` in `auth.json` follows the source. Both stay as they are once someone changes them.
+- Entries in `auth.json` that the analysis found before but no longer finds get `"notFound": true`. The mark goes away when the entry is found again.
 - The `hciLog` and `correlation` sections of `bluetooth.json` are results of the last HCI log and are replaced by the next one. Only extra fields added to them stay.
 
 To start over, delete the file first.
@@ -873,10 +875,10 @@ iaet apk ble       --project <name>
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). It leaves out their values. Check entries with `confidence` `low` in the source: they can be ordinary constants. Constants that only name something, such as `KEY_USER = "user"`, are not listed, but the command prints how many there were. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). Entries with `"notFound": true` are no longer there. It leaves out their values. Check entries with `confidence` `low` in the source: they can be ordinary constants. Constants that only name something, such as `KEY_USER = "user"`, are not listed, but the command prints how many there were. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
 
 **`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
-- Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID. Diagrams and `export smart-client-prompt` do not count these as BLE
+- Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID, or one in a file that never mentions GATT, a service or a characteristic. Diagrams and `export smart-client-prompt` do not count these as BLE. If there is nothing better, `export smart-client-prompt` prints how many it left out
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
 - L2CAP dynamic channel protocol frames (from HCI log)

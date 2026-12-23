@@ -175,6 +175,46 @@ public class ApiArtifactTests
         yaml.Should().Contain("'application/x-www-form-urlencoded':").And.NotContain("HUNTER2").And.NotContain("pw");
     }
 
+    [Theory]
+    [InlineData("user=bob&0=1&pass=x")]
+    [InlineData("user=bob smith&a:b=1&pass=x")]
+    [InlineData("user=bob&%2B15550100=1&pass=x")]
+    [InlineData("user=bob&my+HUNTER2=1&pass=x")]
+    [InlineData("user=bob&HUNTER2=&pass=x")]
+    public async Task FormWithAnOddName_KeepsTheOthersAndCountsIt(string body)
+    {
+        var ctx = await LoadAsync(Request("POST", "/login", body, contentType: "application/x-www-form-urlencoded"));
+
+        var yaml = Normalize(OpenApiGenerator.Generate(ctx));
+        yaml.Should().Contain("'user':").And.Contain("'pass':").And.NotContain("HUNTER2").And.NotContain("5550100");
+        yaml.Should().Contain("      x-iaet-warnings:\n        - '1 form field name left out:");
+        CSharpClientGenerator.Generate(ctx).Should().Contain("    // Warning: 1 form field name left out:");
+    }
+
+    [Fact]
+    public async Task QueryNamesThatAreLeftOut_AreCounted()
+    {
+        var ctx = await LoadAsync(
+            Request("GET", "/p?0=1&a:b=2&filter(x)=3&ok=4&a/b=5&id1234567=6"), Request("GET", "/p?0=2&ok"), Request("GET", "/q?ok=1"));
+
+        var yaml = OpenApiGenerator.Generate(ctx);
+        yaml.Should().Contain("name: 'ok'").And.Contain("5 query parameter names left out:").And.NotContain("1234567");
+        yaml.Split("left out").Should().HaveCount(2, "/q has nothing to report");
+        CSharpClientGenerator.Generate(ctx).Should().Contain("5 query parameter names left out:").And.NotContain("1234567");
+    }
+
+    [Fact]
+    public async Task PromptAndReport_DoNotStateAnAmbiguousReadingAsFact()
+    {
+        var ctx = await LoadAsync(Request("GET", "/tags", response: """["a","b"]"""), Request("GET", "/ok", response: """{"a":1}"""));
+
+        foreach (var text in (string[])[ClientPromptGenerator.Generate(ctx), MarkdownReportGenerator.Generate(ctx)])
+        {
+            text.Should().Contain("The body can be a list, or fields identified by position").And.NotContain("Deserialize the body as");
+            text.Split("The body can be").Should().HaveCount(2);
+        }
+    }
+
     [Fact]
     public async Task OpenApi_KeysThatAreData_AreNotWritten()
     {

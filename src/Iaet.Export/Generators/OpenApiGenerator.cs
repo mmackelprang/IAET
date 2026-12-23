@@ -81,6 +81,7 @@ public static class OpenApiGenerator
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"    {HttpMethodToYamlKey(signature.Method)}:");
                 sb.AppendLine("      summary: ''");
+                AppendWarnings(sb, shape.Warnings, "      ");
                 AppendParameters(sb, shape);
                 AppendRequestBody(sb, shape.RequestBody, ctx.RequestSchemasByEndpoint.GetValueOrDefault(signature.Normalized));
                 AppendResponses(sb, shape.Responses, schemaNames.GetValueOrDefault(signature.Normalized));
@@ -231,11 +232,16 @@ public static class OpenApiGenerator
                 sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}{trimmed}");
         }
 
-        if (schema.Warnings.Count == 0)
+        AppendWarnings(sb, schema.Warnings, indent);
+    }
+
+    private static void AppendWarnings(StringBuilder sb, IReadOnlyList<string> warnings, string indent)
+    {
+        if (warnings.Count == 0)
             return;
 
         sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}x-iaet-warnings:");
-        foreach (var warning in schema.Warnings)
+        foreach (var warning in warnings)
             sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}  - {Quote(warning)}");
     }
 

@@ -174,6 +174,8 @@ public static partial class CSharpClientGenerator
 
         if (media.Count > 1)
             sb.AppendLine(CultureInfo.InvariantCulture, $"    // Bodies were sent as {CSharpNames.ToComment(string.Join(", ", media.Select(m => m.MediaType)))}");
+        foreach (var warning in shape.Warnings)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"    // Warning: {warning}");
         if (!string.IsNullOrWhiteSpace(requestSchema?.OpenApiFragment))
         {
             foreach (var warning in requestSchema.Warnings)

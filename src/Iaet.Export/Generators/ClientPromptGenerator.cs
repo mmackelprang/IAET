@@ -130,6 +130,13 @@ public static class ClientPromptGenerator
             {
                 if (!string.IsNullOrWhiteSpace(schema.CSharpRecord))
                 {
+                    if (schema.Warnings.Count > 0)
+                    {
+                        sb.AppendLine("- **Not certain about the response type:**");
+                        foreach (var warning in schema.Warnings)
+                            sb.AppendLine(CultureInfo.InvariantCulture, $"  - {CSharpNames.ToComment(warning)}");
+                    }
+
                     sb.AppendLine("- **Inferred response type:**");
                     sb.AppendLine("```csharp");
                     sb.AppendLine(schema.CSharpRecord);

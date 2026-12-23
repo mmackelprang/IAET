@@ -450,6 +450,24 @@ public sealed class BleServiceExtractorTests
         result.Characteristics.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("int mask = 0xFF00;", ConfidenceLevel.Low)]
+    [InlineData("int poly = 0xFFFE;", ConfidenceLevel.Low)]
+    [InlineData("char c = 0x2A2A;", ConfidenceLevel.Low)]
+    [InlineData("int n = 0x180D;", ConfidenceLevel.Low)]
+    [InlineData("Object s = context.getSystemService(\"power\"); int n = 0xFFE0;", ConfidenceLevel.Low)]
+    [InlineData("static final int UART_SERVICE = 0xFFE0;", ConfidenceLevel.Medium)]
+    [InlineData("static final int RX_CHARACTERISTIC = 0xFFE1;", ConfidenceLevel.Medium)]
+    [InlineData("int n = 0xFFE1;\nUUID serviceUuid;", ConfidenceLevel.Medium)]
+    [InlineData("int n = 0x180D;\nBluetoothGatt gatt;", ConfidenceLevel.High)]
+    public void Extract_needs_a_mention_of_gatt_for_more_than_low_confidence(string code, ConfidenceLevel expected)
+    {
+        var result = BleServiceExtractor.Extract("UUID id = UUID.fromString(text);\n" + code, "a.java");
+
+        result.Services.Select(s => s.Confidence).Concat(result.Characteristics.Select(c => c.Confidence))
+            .Should().ContainSingle().Which.Should().Be(expected);
+    }
+
     [Fact]
     public void Extract_keeps_the_best_confidence_of_several_places()
     {
