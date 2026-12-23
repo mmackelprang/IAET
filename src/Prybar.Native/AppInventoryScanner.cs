@@ -178,7 +178,7 @@ public static class AppInventoryScanner
     }
 
     /// <summary>Opening such a name can reach a device instead of the file, and wait for it forever.</summary>
-    private static bool IsDeviceName(string name)
+    internal static bool IsDeviceName(string name)
     {
         if (!OperatingSystem.IsWindows())
             return false;

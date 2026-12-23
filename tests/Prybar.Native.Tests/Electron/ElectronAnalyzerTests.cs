@@ -14,9 +14,10 @@ public sealed class ElectronAnalyzerTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     /// <summary>An archive with a file table that is given as text.</summary>
-    private static byte[] Archive(string table, string data = "")
+    private static byte[] Archive(string table, string data = "") => Archive(Encoding.UTF8.GetBytes(table), data);
+
+    private static byte[] Archive(byte[] json, string data)
     {
-        var json = Encoding.UTF8.GetBytes(table);
         var padded = (json.Length + 3) / 4 * 4;
         var bytes = new byte[16 + padded + data.Length];
         BinaryPrimitives.WriteInt32LittleEndian(bytes, 4);
@@ -85,25 +86,50 @@ public sealed class ElectronAnalyzerTests : IDisposable
             .Should().Match<AsarContent>(c => c.Entries.Count == 3 && c.Skipped.Count == 0);
     }
 
-    [Fact]
-    public void Deep_folders_end_at_the_limit()
+    [Theory]
+    [InlineData(130)]
+    [InlineData(50_000)]
+    public void Folders_that_are_too_deep_cost_only_themselves(int depth)
     {
-        static string Nested(int depth) => "{\"files\":" + string.Concat(Enumerable.Repeat("{\"d\":{\"files\":", depth)) + "{}" + string.Concat(Enumerable.Repeat("}}", depth)) + "}";
+        static string Nested(int depth) => string.Concat(Enumerable.Repeat("{\"files\":{\"d\":", depth)) + "{\"files\":{}}" + string.Concat(Enumerable.Repeat("}}", depth));
 
         Read(Nested(AsarReader.MaxDepth)).Skipped.Should().BeEmpty();
-        Read(Nested(AsarReader.MaxDepth + 1)).Skipped.Should().ContainKey(AsarReader.TooDeep);
-        FluentActions.Invoking(() => Read(Nested(50_000))).Should().Throw<InvalidDataException>();
+        var content = Read("{\"files\":{\"deep\":" + Nested(depth) + ",\"a.js\":{\"size\":1,\"offset\":\"0\"}}}");
+
+        content.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { [AsarReader.TooDeep] = 1 });
+        content.Entries.Should().ContainSingle().Which.Path.Should().Be("a.js");
     }
 
     [Fact]
-    public void Entries_end_at_the_limit()
+    public void Names_that_are_no_text_cost_only_themselves()
     {
-        var table = "{\"files\":{" + string.Join(',', Enumerable.Range(0, AsarReader.MaxEntries + 5).Select(i => $"\"{i}\":{{\"size\":0,\"offset\":\"0\"}}")) + "}}";
+        var table = Encoding.UTF8.GetBytes("""{"files":{"\ud800.js":{"size":1,"offset":"0"},"?.js":{"size":1,"offset":"0"},"x":{"\ud800":1,"size":1,"offset":"\udfff"},"a.js":{"size":1,"offset":"0"}}}""");
+        table[Array.IndexOf(table, (byte)'?')] = 0xFF;
+
+        var content = AsarReader.Read(new MemoryStream(Archive(table, "0123456789")));
+
+        content.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { [AsarReader.UnsafeName] = 2, [AsarReader.Damaged] = 1 });
+        content.Entries.Should().ContainSingle().Which.Path.Should().Be("a.js");
+    }
+
+    [Fact]
+    public void Files_inside_a_link_are_not_read()
+    {
+        var content = Read("""{"files":{"b":{"files":{"a.js":{"size":1,"offset":"0"}},"link":"c"},"a.js":{"size":1,"offset":"0"}}}""");
+
+        content.Entries.Should().ContainSingle().Which.Path.Should().Be("a.js");
+        content.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { [AsarReader.Link] = 1 });
+    }
+
+    [Fact]
+    public void Entries_end_at_the_limit_and_all_others_are_counted()
+    {
+        var table = "{\"files\":{" + string.Join(',', Enumerable.Range(0, AsarReader.MaxEntries + 5).Select(i => $"\"{i}\":{{\"size\":0,\"offset\":\"0\"}}")) + ",\"d\":{\"files\":{\"a\":{},\"b\":{}}}}}";
 
         var content = Read(table);
 
         content.Entries.Should().HaveCount(AsarReader.MaxEntries);
-        content.Skipped.Should().ContainKey(AsarReader.TooMany);
+        content.Skipped.Should().BeEquivalentTo(new Dictionary<string, int> { [AsarReader.TooMany] = 8 });
     }
 
     [Fact]

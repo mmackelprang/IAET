@@ -2,6 +2,7 @@ using System.Text.Json;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Native;
+using Prybar.Native.DotNet;
 
 namespace Prybar.Cli.Commands;
 
@@ -72,6 +73,8 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
         if (merged.Count > 0 || stored.Count > 0 || notReached.Count > 0 || left.Count > 0)
             await WriteAsync(path, new { analyzedAt = DateTimeOffset.UtcNow, notReached, binaries = merged }, ct).ConfigureAwait(false);
         Stored = merged.Count;
+        if (app is not null && isFinished)
+            DotNetAnalyzer.RemoveUnusedSource(projectDirectory, merged);
         if (app is not null)
             await WriteAsync(Path.Combine(_knowledge, NativeKnowledge.InventoryFile), app.ToInventory(isFinished), ct).ConfigureAwait(false);
 

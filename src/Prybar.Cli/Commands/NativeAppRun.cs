@@ -79,7 +79,7 @@ internal sealed class NativeAppRun
         {
             ct.ThrowIfCancellationRequested();
             var copy = Path.Combine(destination, copyName);
-            run._copies[copy] = run._files.IndexOf(file);
+            run._copies[copy] = run._files.FindIndex(f => f.Path == file.Path);
             try
             {
                 if (file.Kind == AppFileKind.ElectronFolder)
@@ -90,7 +90,9 @@ internal sealed class NativeAppRun
                 File.SetAttributes(copy, FileAttributes.Normal);
                 copies.Add(copy);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+#pragma warning disable CA1031 // One file must not stop the run; the reason is recorded.
+            catch (Exception ex) when (ex is not OperationCanceledException)
+#pragma warning restore CA1031
             {
                 run.RecordFailure(copy, ex);
                 run._copyFailures.Add($"{file.Path} could not be copied: {ex.Message}");
@@ -207,7 +209,7 @@ internal sealed class NativeAppRun
             using var stream = File.OpenRead(path);
             return Convert.ToHexStringLower(SHA256.HashData(stream));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return null;
         }

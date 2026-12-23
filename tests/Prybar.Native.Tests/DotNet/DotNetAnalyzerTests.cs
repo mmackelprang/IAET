@@ -1,3 +1,7 @@
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using Prybar.Core.Models;
@@ -37,14 +41,14 @@ public sealed class DotNetAnalyzerTests : IDisposable
     };
 
     private const string Source = """
-        namespace Shop;
-        class Client { void Go() { _http.GetFromJsonAsync<Item>($"/api/items/{id}"); } }
+        using System.Net.Http;
+        class Client { HttpClient _http; void Go() { _http.GetFromJsonAsync<Item>($"/api/items/{id}"); } }
         """;
 
     [Fact]
     public async Task Reads_types_calls_and_source_and_does_not_decompile_twice()
     {
-        var ilspy = new FakeIlspy { OnDecompile = (_, output) => { File.WriteAllText(Path.Combine(output, "Client.cs"), Source); File.WriteAllText(Path.Combine(output, "Shop.csproj"), "<Project/>"); } };
+        var ilspy = new FakeIlspy { OnDecompile = (_, output) => { File.WriteAllText(Path.Combine(output, "Client.cs"), Source); } };
         var options = await OptionsAsync(ilspy);
 
         var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, options);
@@ -172,19 +176,213 @@ public sealed class DotNetAnalyzerTests : IDisposable
     }
 
     [Fact]
-    public void Calls_are_found_with_their_method()
+    public void Calls_are_found_with_their_method_and_say_what_is_filled_in()
     {
         const string Code = """
+            using System.Net.Http;
+            private readonly HttpClient _http;
+            void Go(HttpClient client) {
             client.PostAsJsonAsync("api/login", x);
             new HttpRequestMessage(HttpMethod.Delete, "https://a.vendor.com/x");
-            [Get("/users/{id}")]
-            cache.Get("key");
-            Log("https://b.vendor.com/y");
+            this._http.GetStringAsync("/users/" + id + "/orders");
+            _http.PutAsync($"/a/{id}/{names["x"]}/{n:D3}?q={{1}}", null);
+            _http.GetAsync("status");
+            Log("https://b.vendor.com/y or later");
+            Log($"https://c.vendor.com/{names["x"]}/z");
             """;
 
-        CSharpHttpExtractor.Extract(Code, "a.cs").Where(u => u.HttpMethod is not null).Select(u => $"{u.HttpMethod} {u.Url} {u.LineNumber}")
-            .Should().Equal("POST api/login 1", "DELETE https://a.vendor.com/x 2", "GET /users/{id} 3");
-        CSharpHttpExtractor.Extract(Code, "a.cs").Should().Contain(u => u.Url == "https://b.vendor.com/y" && u.HttpMethod == null);
+        var found = CSharpHttpExtractor.Extract(Code, "a.cs").ToList();
+
+        found.Where(u => u.HttpMethod is not null).Select(u => $"{u.HttpMethod} {u.Url} {u.LineNumber}").Should().Equal(
+            "POST api/login 4", "DELETE https://a.vendor.com/x 5", "GET /users/{…} 6", "PUT /a/{id}/{…}/{…}?q={1} 7", "GET status 8");
+        found.Where(u => u.HttpMethod is null).Select(u => u.Url).Should().Equal("https://a.vendor.com/x", "https://b.vendor.com/y", "https://c.vendor.com/{…}/z");
+    }
+
+    [Fact]
+    public void Methods_of_other_classes_are_no_http_calls()
+    {
+        const string Code = """
+            using System.IO;
+            using System.Net.Http;
+            HttpClient shared = x;
+            Cache shared = y;
+            XNamespace.Get("http://schemas.vendor.com/ns");
+            File.Delete("/tmp/shop/lock");
+            Directory.Delete("cache/images", recursive: true);
+            cache.Get("image/png");
+            cache.GetString("Strings/Title");
+            shared.GetAsync("both/kinds");
+            cache.GetAsync("/cache/key");
+            other.shared.GetAsync("a/b");
+            [Get("/no/refit")]
+            [HttpGet("no/server")]
+            """;
+
+        CSharpHttpExtractor.Extract(Code, "a.cs").Select(u => (u.HttpMethod, u.Url, u.Confidence)).Should().Equal(
+            (null, "http://schemas.vendor.com/ns", ConfidenceLevel.High), (null, "/cache/key", ConfidenceLevel.Low));
+        CSharpHttpExtractor.Extract("HttpClient c;\nc.GetAsync(\"a/b\");", "a.cs").Should().BeEmpty("this is another class with the name");
+        CSharpHttpExtractor.Extract("using Refit;\n[Get(\"/items/{id}\")]", "a.cs").Should().ContainSingle().Which.HttpMethod.Should().Be("GET");
+        CSharpHttpExtractor.Extract("using Microsoft.AspNetCore.Mvc;\n[HttpPost(\"items\")]", "a.cs").Should().ContainSingle().Which.HttpMethod.Should().Be("POST");
+    }
+
+    [Fact]
+    public void A_long_address_or_line_is_not_cut_inside_a_credential()
+    {
+        const string Key = "AKIAIOSFODNN7EXAMPLE";
+        var call = CSharpHttpExtractor.Extract($"Log(\"https://a.vendor.com/{new string('a', 1960)}?key={Key}{Key}\");", "a.cs").Single();
+        call.Url.Should().EndWith("?{…}");
+
+        for (var before = 100; before < 160; before++)
+            CSharpHttpExtractor.Extract($"{new string('x', before)} Log(\"{Key}\", \"https://a.vendor.com/b\");", "a.cs").Single().Context.Should().Match(c => c.Contains(Key) || !c.Contains("AKIA"));
+    }
+
+    [Fact]
+    public async Task A_resource_with_the_name_of_a_source_file_is_no_source()
+    {
+        var ilspy = new FakeIlspy
+        {
+            OnDecompile = (_, output) =>
+            {
+                File.WriteAllText(Path.Combine(output, "Client.cs"), Source);
+                File.WriteAllText(Path.Combine(output, "Fake.cs"), "\"https://invented.vendor.com/x\"");
+                File.WriteAllText(Path.Combine(output, "Shop.csproj"), """<Project><ItemGroup><Compile Remove="Fake.cs" /><EmbeddedResource Include="Fake.cs" LogicalName="Fake.cs" /></ItemGroup></Project>""");
+            },
+        };
+
+        var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, await OptionsAsync(ilspy));
+
+        info.SourceFileCount.Should().Be(1);
+        info.Urls.Should().NotContain(u => u.SourceFile == "Fake.cs");
+    }
+
+    /// <summary>An assembly that refers to others by these names.</summary>
+    private static byte[] AssemblyWith(params string[] references)
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(0, metadata.GetOrAddString("m.dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
+        metadata.AddAssembly(metadata.GetOrAddString("m"), new Version(1, 0), default, default, 0, AssemblyHashAlgorithm.None);
+        metadata.AddTypeDefinition(default, default, metadata.GetOrAddString("<Module>"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        foreach (var name in references)
+            metadata.AddAssemblyReference(metadata.GetOrAddString(name), new Version(1, 0), default, default, 0, default);
+        var image = new BlobBuilder();
+        new ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), new MetadataRootBuilder(metadata), new BlobBuilder()).Serialize(image);
+        return image.ToArray();
+    }
+
+    public static TheoryData<string, bool> References => new()
+    {
+        { "System.Text.Json", false },
+        { "../outside", true },
+        { @"\\server\share\lib", true },
+        { new string('A', 600) + "/../../outside", true },
+        { new string('A', 600), true },
+    };
+
+    [Theory]
+    [MemberData(nameof(References))]
+    public async Task A_reference_that_can_be_a_path_keeps_ilspy_away(string reference, bool isRefused)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        var path = Path.Combine(_dir, "native", "app-binaries", "Shop.dll");
+        await File.WriteAllBytesAsync(path, AssemblyWith("System.Runtime", reference));
+        var ilspy = new FakeIlspy { OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "A.cs"), "x") };
+
+        var info = await DotNetAnalyzer.AnalyzeAsync(path, Rel, await OptionsAsync(ilspy));
+
+        ilspy.Runs.Should().HaveCount(isRefused ? 1 : 2);
+        info.Unknowns.Should().HaveCount(isRefused ? 1 : 0);
+        info.Limitations.Should().NotContain(l => l.Contains("damaged"));
+    }
+
+    [Fact]
+    public async Task Too_many_references_to_check_keep_ilspy_away()
+    {
+        AssemblyFacts.Read(AssemblyWith([.. Enumerable.Range(0, AssemblyFacts.MaxReferences + 1).Select(i => "r" + i)])).MayLeadElsewhere.Should().BeTrue();
+
+        // A clean file must not lead ILSpy to one that is not.
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "app")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(folder, "other.dll"), AssemblyWith("../outside"));
+        var ilspy = new FakeIlspy { OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "A.cs"), "x") };
+        var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, await OptionsAsync(ilspy) with { ReferenceDirectory = folder });
+        ilspy.Runs[^1].Should().NotContain("-r").And.NotContain(a => a.Contains("app-binaries"));
+        info.Limitations.Should().Contain(l => l.Contains("did not look at the other files"));
+    }
+
+    private static NativeBinaryInfo Program => new() { Path = "native/app-binaries/shop.exe", Sha256 = new string('a', 64), Format = BinaryFormat.Pe, Limitations = ["old"], Imports = [new NativeSymbol { Name = "k" }] };
+
+    [Fact]
+    public async Task Bundled_assemblies_can_have_the_names_of_each_other()
+    {
+        var library = typeof(DotNetAnalyzerTests).Assembly.Location;
+        var ilspy = new FakeIlspy
+        {
+            OnUnpack = output =>
+            {
+                File.Copy(library, Path.Combine(output, "Foo.dll"));
+                File.Copy(library, Path.Combine(output, "Foo.dll.dll"));
+                File.WriteAllText(Path.Combine(output, "Foo.deps.json"), "{}");
+                File.WriteAllBytes(Path.Combine(output, "Bad.dll"), AssemblyWith("../outside"));
+            },
+            OnDecompile = (assembly, output) =>
+            {
+                Directory.EnumerateFiles(Path.GetDirectoryName(assembly)!).Select(Path.GetFileName).Should().BeEquivalentTo("Foo.dll", "Foo.dll.dll");
+                File.WriteAllText(Path.Combine(output, "Client.cs"), Source);
+            },
+        };
+
+        var info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, await OptionsAsync(ilspy));
+
+        info.SourceFileCount.Should().Be(2);
+        info.Unknowns.Should().BeEmpty();
+        info.Limitations.Should().ContainSingle(l => l.StartsWith("Bad.dll: "));
+        File.Exists(Path.Combine(_dir, info.SourceFolder!, "Foo.dll", "Client.cs")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_program_that_cannot_be_unpacked_keeps_its_native_results()
+    {
+        var ilspy = new FakeIlspy { OnUnpack = _ => throw new IOException("disk full") };
+
+        var info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, await OptionsAsync(ilspy));
+
+        info.Imports.Should().ContainSingle().Which.Name.Should().Be("k");
+        info.Unknowns.Should().ContainSingle().Which.Question.Should().Contain("disk full");
+    }
+
+    [Fact]
+    public void Source_that_no_result_names_is_removed()
+    {
+        string Make(string name)
+        {
+            var folder = Path.Combine(_dir, "native", "source", name);
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(Path.Combine(folder, "a.cs"), [1]);
+            return folder;
+        }
+        var used = Make("Shop.dll/0123456789abcdef-9.1.0");
+        var bundle = Make("shop.exe/0123456789abcdef-9.1.0/source/Shop");
+        var notes = Make("Shop.dll/my notes");
+        var old = Make("Shop.dll/1123456789abcdef-9.1.0");
+        var gone = Make("Gone.dll/0123456789abcdef-9.1.0");
+
+        DotNetAnalyzer.RemoveUnusedSource(_dir, [Program with { SourceFolder = "native/source/Shop.dll/0123456789abcdef-9.1.0" }, Program with { SourceFolder = "native/source/shop.exe/0123456789abcdef-9.1.0/source" }]);
+
+        new[] { used, bundle, notes }.Should().OnlyContain(f => File.Exists(Path.Combine(f, "a.cs")));
+        Directory.Exists(old).Should().BeFalse();
+        Directory.Exists(Path.GetDirectoryName(gone)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void An_address_that_is_called_counts_once()
+    {
+        var addresses = new FoundAddresses();
+        var calls = Enumerable.Range(0, 1500).Select(i => new ExtractedUrl { Url = $"/api/{i}", HttpMethod = "GET" }).ToList();
+        addresses.Add(calls.Take(700).Select(c => c with { HttpMethod = null }));
+        addresses.Add(calls);
+        addresses.Add(calls.Select(c => c with { HttpMethod = null }));
+
+        addresses.Total.Should().Be(1500);
+        addresses.Best().Should().HaveCount(1500).And.OnlyContain(u => u.HttpMethod == "GET");
     }
 
     [Theory]
@@ -193,11 +391,16 @@ public sealed class DotNetAnalyzerTests : IDisposable
     [InlineData("HttpMethod.Get, \"\\\\")]
     [InlineData("\"http://")]
     [InlineData("[Get(\"")]
-    [InlineData(".Get(\"/a\");")]
+    [InlineData("c.GetAsync(\"/a\");")]
+    [InlineData("c.GetAsync($\"{")]
+    [InlineData("HttpClient c,")]
+    [InlineData("a.")]
+    [InlineData("a<")]
+    [InlineData("\"http://abc")]
     public void Time_grows_with_the_length_of_a_line(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
-        LinearTime.Check(part, text => _ = CSharpHttpExtractor.Extract(text, "a.cs").ToList());
+        LinearTime.Check(part, text => _ = CSharpHttpExtractor.Extract("using System.Net.Http;" + text, "a.cs").ToList());
     }
 }
 
@@ -210,17 +413,20 @@ internal sealed class FakeIlspy : IIlspyRunner
     public Action<string>? OnUnpack { get; init; }
     public IlspyRunResult? Result { get; set; }
 
-    public Task<IlspyRunResult> RunAsync(IReadOnlyList<string> arguments, string? outputDirectory, TimeSpan timeout, CancellationToken ct = default)
+    public async Task<IlspyRunResult> RunAsync(IReadOnlyList<string> arguments, string? outputDirectory, TimeSpan timeout, CancellationToken ct = default)
     {
         Runs.Add(arguments);
         if (Result is not null)
-            return Task.FromResult(Result);
+            return Result;
         if (arguments.Contains("--version"))
-            return Task.FromResult(new IlspyRunResult(0, "ilspycmd: 9.1.0.1\nICSharpCode.Decompiler: 9.1.0.1\n", ""));
+            return new IlspyRunResult(0, "ilspycmd: 9.1.0.1\nICSharpCode.Decompiler: 9.1.0.1\n", "");
         if (arguments.Contains("-d"))
             OnUnpack?.Invoke(outputDirectory!);
         else
+        {
+            await File.WriteAllTextAsync(Path.Combine(outputDirectory!, "Shop.csproj"), "<Project />", ct);
             OnDecompile?.Invoke(arguments[^1], outputDirectory!);
-        return Task.FromResult(new IlspyRunResult(0, "", ""));
+        }
+        return new IlspyRunResult(0, "", "");
     }
 }

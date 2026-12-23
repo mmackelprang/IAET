@@ -56,7 +56,7 @@ and texts are still read, and the missing source is a limitation and an open que
 |---|---|
 | Types, P/Invoke declarations, texts, archive entries, addresses in JavaScript | observation |
 | C# source and addresses found only there | derivation |
-| HTTP method and path of a call | inference: read from the text of the call |
+| HTTP method and path of a call | inference: read from the text of the call. In C#, only when the same file declares the receiver as `HttpClient` |
 | What could not be read | unknown |
 
 ## Limits
@@ -79,6 +79,10 @@ Everything over a limit is counted in the limitations.
   even on another computer, so such an assembly is not given to ILSpy.
 - ILSpy skips bundle entries that point outside its output folder. This was checked with 9.1.0, so older major versions
   are not used to unpack.
+- ILSpy also follows the references of the files that it finds. So it gets the file in a folder of its own, and may look in the
+  application folder only when no file there has such a reference. In an unpacked program these files are deleted first.
+- A name in a table that is too long to be checked, or a table with more than 10,000 references, counts as unsafe.
+- A resource can be called `Client.cs`. The project file that ILSpy writes tells resources from source.
 - Only `.cs` files are kept. A project file from a hostile assembly could run commands when it is built.
 - The scripts are matched line by line, and minified code is one long line, so no work may depend on line length twice.
 

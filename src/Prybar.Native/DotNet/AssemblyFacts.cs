@@ -19,6 +19,9 @@ internal sealed class AssemblyFacts
     private const int MaxNameBytes = 512;
     private const int MaxNesting = 16;
 
+    /// <summary>Far more than a real program refers to.</summary>
+    internal const int MaxReferences = 10_000;
+
     /// <summary>Limits the work on tables that name far more rows than a real program has.</summary>
     private const int MaxRows = 1_000_000;
 
@@ -37,8 +40,49 @@ internal sealed class AssemblyFacts
     /// <summary>Why the metadata could not be read to its end; null when it was.</summary>
     public string? Damage { get; private set; }
 
-    /// <summary>A referenced assembly has a name that a program looking for its file could take for a path.</summary>
-    public bool HasPathAsReference { get; private set; }
+    /// <summary>
+    /// A name that a program looking for a referenced file could take for a path, or names that could not all be
+    /// checked. ILSpy may not read such a file.
+    /// </summary>
+    public bool MayLeadElsewhere { get; private set; }
+
+    /// <summary>The same check for a file that another one can refer to. False for a file without .NET metadata.</summary>
+    public static bool CanLeadElsewhere(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
+            return IsDotNet(pe) && LeadsElsewhere(new Tables(pe));
+        }
+#pragma warning disable CA1031 // What cannot be read cannot be checked.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return true;
+        }
+    }
+
+    private static bool IsDotNet(PEReader pe)
+    {
+        try
+        {
+            return pe.HasMetadata;
+        }
+        catch (BadImageFormatException)
+        {
+            return false; // Not a program file at all, which is true for ILSpy too.
+        }
+    }
+
+    private static bool LeadsElsewhere(Tables tables)
+    {
+        var reader = tables.Reader;
+        return reader.AssemblyReferences.Count > MaxReferences || reader.AssemblyFiles.Count > MaxReferences
+            || reader.AssemblyReferences.Select(reader.GetAssemblyReference).Any(r => tables.IsNoPlainName(r.Name) || tables.IsNoPlainName(r.Culture))
+            || reader.AssemblyFiles.Any(f => tables.IsNoPlainName(reader.GetAssemblyFile(f).Name))
+            || (reader.IsAssembly && tables.IsNoPlainName(reader.GetAssemblyDefinition().Name));
+    }
 
     public static AssemblyFacts Read(byte[] image)
     {
@@ -63,9 +107,8 @@ internal sealed class AssemblyFacts
     {
         var reader = tables.Reader;
         // First, because it decides whether another tool may read the file.
-        HasPathAsReference = true;
-        HasPathAsReference = reader.AssemblyReferences.Take(MaxRows).Any(r => tables.Name(reader.GetAssemblyReference(r).Name).AsSpan().ContainsAny("/\\:"))
-            || (reader.IsAssembly && tables.Name(reader.GetAssemblyDefinition().Name).AsSpan().ContainsAny("/\\:"));
+        MayLeadElsewhere = true;
+        MayLeadElsewhere = LeadsElsewhere(tables);
 
         foreach (var handle in reader.TypeDefinitions.Take(MaxRows))
         {
@@ -130,13 +173,26 @@ internal sealed class AssemblyFacts
 
         public MetadataReader Reader { get; }
 
+        private ReadOnlySpan<byte> Start(StringHandle handle)
+        {
+            var rest = _metadata.AsSpan()[(_names + Reader.GetHeapOffset(handle)).._namesEnd];
+            return rest[..Math.Min(rest.Length, MaxNameBytes)];
+        }
+
+        /// <summary>True also for a name that is too long to be checked. A network path has these characters too.</summary>
+        public bool IsNoPlainName(StringHandle handle)
+        {
+            if (handle.IsNil)
+                return false;
+            var name = Start(handle);
+            return name.IndexOf((byte)0) is var end && (end < 0 || name[..end].ContainsAny("/\\:"u8));
+        }
+
         public string Name(StringHandle handle)
         {
             if (handle.IsNil)
                 return string.Empty;
-            var start = _names + Reader.GetHeapOffset(handle);
-            var rest = _metadata.AsSpan()[start.._namesEnd];
-            var shown = rest[..Math.Min(rest.Length, MaxNameBytes)];
+            var shown = Start(handle);
             return shown.IndexOf((byte)0) is var end and >= 0 ? Encoding.UTF8.GetString(shown[..end]) : Encoding.UTF8.GetString(shown) + "...";
         }
 

@@ -21,11 +21,14 @@ public static class ElectronFolder
         ArgumentNullException.ThrowIfNull(package);
         var folder = package[..(package.LastIndexOf('/') + 1)];
         return files
-            .Where(f => f.Path.StartsWith(folder, StringComparison.Ordinal) && f.Kind is not AppFileKind.Unreadable && ElectronAnalyzer.IsScript(f.Path)
+            .Where(f => f.Path.StartsWith(folder, StringComparison.Ordinal) && HasScript(f)
                 && !IsInPackage(f, package))
             .OrderBy(f => f.Path, StringComparer.Ordinal)
             .ToList();
     }
+
+    /// <summary>The content decides: a program or library with the name of a script has an analyzer of its own.</summary>
+    private static bool HasScript(AppFile file) => file.Kind is AppFileKind.Script or AppFileKind.Other && ElectronAnalyzer.IsScript(file.Path);
 
     /// <summary>True for a script of a third-party package, which is not read.</summary>
     public static bool IsInPackage(AppFile file, string package)
@@ -33,7 +36,7 @@ public static class ElectronFolder
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(package);
         var folder = package[..(package.LastIndexOf('/') + 1)];
-        return file.Path.StartsWith(folder, StringComparison.Ordinal) && ElectronAnalyzer.IsScript(file.Path) && ElectronAnalyzer.IsPackage(file.Path[folder.Length..]);
+        return file.Path.StartsWith(folder, StringComparison.Ordinal) && HasScript(file) && ElectronAnalyzer.IsPackage(file.Path[folder.Length..]);
     }
 
     /// <summary>Writes the archive. The same files always give the same bytes.</summary>

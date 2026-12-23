@@ -25,7 +25,7 @@ internal static class AsarReader
     public const string Damaged = "a wrong place, size or type";
     public const string Overlapping = "a place that overlaps another file";
     public const string Duplicate = "the path of another file";
-    public const string TooDeep = "too many folders above it";
+    public const string TooDeep = "too many folders above it (counted once for a whole folder)";
     public const string TooMany = "over the limit of entries";
 
     internal const int MaxHeader = 64 * 1024 * 1024;
@@ -52,16 +52,15 @@ internal static class AsarReader
         archive.ReadExactly(json);
         try
         {
-            // Each folder is two levels of JSON.
-            using var table = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = (2 * MaxDepth) + 10 });
-            return new Reading(8 + (long)headerSize, archive.Length).Read(table.RootElement);
+            return new Reading(8 + (long)headerSize, archive.Length).Read(json);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            throw new InvalidDataException("The file table is not valid JSON, or has too many folders in each other.", ex);
+            throw new InvalidDataException("The file table is not valid JSON.", ex);
         }
     }
 
+    /// <summary>Reads the table in one pass, so that one bad entry costs only itself and depth costs no stack.</summary>
     private sealed class Reading(long dataStart, long archiveLength)
     {
         private readonly List<AsarEntry> _entries = [];
@@ -70,63 +69,163 @@ internal static class AsarReader
         private int _files;
         private int _seen;
 
-        public AsarContent Read(JsonElement root)
+        /// <summary>An entry whose object is being read, and the entries that were found before it.</summary>
+        private sealed class Entry(string? path, int found, bool isOver)
         {
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Object)
+            public string? Path { get; } = path;
+            public int Found { get; } = found;
+            public bool IsOver { get; } = isOver;
+            public bool HasFiles { get; set; }
+            public bool HasBadFiles { get; set; }
+            public bool IsLink { get; set; }
+            public bool IsUnpacked { get; set; }
+            public int Size { get; set; } = -1;
+            public long Offset { get; set; } = -1;
+        }
+
+        public AsarContent Read(byte[] json)
+        {
+            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = int.MaxValue });
+            var root = new Entry(string.Empty, 0, false);
+            // Folders whose list of files is open. The one on top holds the next name.
+            var folders = new Stack<Entry>();
+            var current = reader.Read() && reader.TokenType == JsonTokenType.StartObject ? root : null;
+            while (current is not null || folders.Count > 0)
+            {
+                reader.Read();
+                if (current is not null)
+                {
+                    if (reader.TokenType == JsonTokenType.EndObject)
+                    {
+                        if (current != root)
+                            Finish(current);
+                        current = null;
+                    }
+                    else if (ReadProperty(ref reader, current))
+                    {
+                        folders.Push(current);
+                        current = null;
+                    }
+                }
+                else if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    current = folders.Pop();
+                }
+                else
+                {
+                    current = StartEntry(ref reader, folders);
+                }
+            }
+            // Behind the end there may only be space.
+            while (reader.Read())
+            {
+            }
+            if (!root.HasFiles)
                 throw new InvalidDataException("The file table has no list of files.");
-            ReadFolder(files, string.Empty, 0);
             return new AsarContent(WithoutOverlaps(), _skipped, _files);
         }
 
-        private void ReadFolder(JsonElement files, string prefix, int depth)
+        /// <summary>Starts at the name of an entry. Null when the entry has no object or is passed over as a whole.</summary>
+        private Entry? StartEntry(ref Utf8JsonReader reader, Stack<Entry> folders)
         {
-            foreach (var item in files.EnumerateObject())
+            var name = Text(ref reader);
+            reader.Read();
+            var isOver = ++_seen > MaxEntries;
+            var prefix = folders.Count == 1 ? string.Empty : folders.Peek().Path + "/";
+            if (!isOver && reader.TokenType == JsonTokenType.StartObject && folders.Count <= MaxDepth && name is not null && IsPlainName(name) && prefix.Length + name.Length <= MaxPath)
+                return new Entry(prefix + name, _entries.Count, false);
+            // Entries over the limit are only counted, but each of them.
+            if (isOver && reader.TokenType == JsonTokenType.StartObject && folders.Count <= MaxDepth)
+                return new Entry(null, _entries.Count, true);
+            var isObject = reader.TokenType == JsonTokenType.StartObject;
+            reader.Skip();
+            _files++;
+            Skip(isOver ? TooMany : name is null || !IsPlainName(name) || prefix.Length + name.Length > MaxPath ? UnsafeName : isObject ? TooDeep : Damaged);
+            return null;
+        }
+
+        /// <summary>Starts at the name of a property. True when the list of files of a folder was opened.</summary>
+        private static bool ReadProperty(ref Utf8JsonReader reader, Entry entry)
+        {
+            var name = Text(ref reader);
+            reader.Read();
+            switch (name)
             {
-                if (++_seen > MaxEntries)
-                {
-                    Skip(TooMany);
-                    return;
-                }
-                var isFolder = item.Value.ValueKind == JsonValueKind.Object && item.Value.TryGetProperty("files", out _);
-                if (!isFolder)
-                    _files++;
-                if (!IsPlainName(item.Name) || prefix.Length + item.Name.Length > MaxPath)
-                    Skip(UnsafeName);
-                else if (item.Value.ValueKind != JsonValueKind.Object)
-                    Skip(Damaged);
-                else if (item.Value.TryGetProperty("link", out _))
-                    Skip(Link);
-                else if (isFolder && depth >= MaxDepth)
-                    Skip(TooDeep);
-                else if (isFolder && item.Value.GetProperty("files") is { ValueKind: JsonValueKind.Object } children)
-                    ReadFolder(children, prefix + item.Name + "/", depth + 1);
-                else
-                    ReadFile(item.Value, prefix + item.Name);
+                case "files" when reader.TokenType == JsonTokenType.StartObject:
+                    entry.HasFiles = true;
+                    return true;
+                case "files":
+                    entry.HasBadFiles = true;
+                    break;
+                case "link":
+                    entry.IsLink = true;
+                    break;
+                case "unpacked":
+                    entry.IsUnpacked = reader.TokenType == JsonTokenType.True;
+                    break;
+                case "size":
+                    entry.Size = reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var size) ? size : -1;
+                    break;
+                // The place is a text, because it can be too large for a number in JavaScript.
+                case "offset":
+                    entry.Offset = reader.TokenType == JsonTokenType.String && long.TryParse(Text(ref reader), NumberStyles.None, CultureInfo.InvariantCulture, out var offset) ? offset : -1;
+                    break;
+            }
+            reader.Skip();
+            return false;
+        }
+
+        private void Finish(Entry entry)
+        {
+            if (!entry.HasFiles)
+                _files++;
+            if (entry.IsOver)
+            {
+                Skip(TooMany);
+            }
+            else if (entry.IsLink)
+            {
+                // What the link says it holds is somewhere else.
+                foreach (var inside in _entries.Skip(entry.Found))
+                    _paths.Remove(inside.Path);
+                _entries.RemoveRange(entry.Found, _entries.Count - entry.Found);
+                Skip(Link);
+            }
+            else if (entry.HasFiles)
+            {
+                return;
+            }
+            else if (entry.IsUnpacked)
+            {
+                // Native modules lie there too. The inventory lists all of these files on their own.
+                if (ElectronAnalyzer.IsScript(entry.Path!) && !ElectronAnalyzer.IsPackage(entry.Path!))
+                    Skip(OutsideArchive);
+            }
+            else if (entry.HasBadFiles || entry.Size < 0 || entry.Offset < 0 || entry.Offset > archiveLength - dataStart - entry.Size)
+            {
+                Skip(Damaged);
+            }
+            else if (!_paths.Add(entry.Path!))
+            {
+                Skip(Duplicate);
+            }
+            else
+            {
+                _entries.Add(new AsarEntry(entry.Path!, dataStart + entry.Offset, entry.Size));
             }
         }
 
-        private void ReadFile(JsonElement entry, string path)
+        /// <summary>Null for a text that is not valid Unicode.</summary>
+        private static string? Text(ref Utf8JsonReader reader)
         {
-            if (entry.TryGetProperty("unpacked", out var unpacked) && unpacked.ValueKind == JsonValueKind.True)
+            try
             {
-                // Native modules lie there too. The inventory lists all of these files on their own.
-                if (ElectronAnalyzer.IsScript(path) && !ElectronAnalyzer.IsPackage(path))
-                    Skip(OutsideArchive);
-                return;
+                return reader.GetString();
             }
-            // The place is a text, because it can be too large for a number in JavaScript.
-            if (!entry.TryGetProperty("size", out var sizeValue) || sizeValue.ValueKind != JsonValueKind.Number || !sizeValue.TryGetInt32(out var size) || size < 0
-                || !entry.TryGetProperty("offset", out var offsetValue) || offsetValue.ValueKind != JsonValueKind.String
-                || !long.TryParse(offsetValue.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var offset)
-                || offset > archiveLength - dataStart - size)
+            catch (InvalidOperationException)
             {
-                Skip(Damaged);
-                return;
+                return null;
             }
-            if (!_paths.Add(path))
-                Skip(Duplicate);
-            else
-                _entries.Add(new AsarEntry(path, dataStart + offset, size));
         }
 
         /// <summary>Files with the same content can share one place. A place that only partly overlaps is made up.</summary>

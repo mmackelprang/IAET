@@ -1,4 +1,8 @@
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Native.Extractors;
@@ -11,6 +15,9 @@ public sealed record DotNetOptions
     public IlspyTool? Ilspy { get; init; }
     public string NoToolReason { get; init; } = "ilspycmd was not found";
 
+    /// <summary>What the user can do to get the source, when that is not to install ilspycmd.</summary>
+    public string? NextStep { get; init; }
+
     /// <summary>For one ilspycmd process.</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
     public bool UseCache { get; init; } = true;
@@ -18,13 +25,34 @@ public sealed record DotNetOptions
 
     /// <summary>Where the file was copied from: ILSpy looks up types of other assemblies there.</summary>
     public string? ReferenceDirectory { get; init; }
+
+    /// <summary>Keeps its answers, so one object serves all files of a run.</summary>
+    internal ReferenceFolders Folders { get; init; } = new();
+}
+
+/// <summary>
+/// Says whether ILSpy may look for referenced assemblies in a folder. It follows the references of the files that it finds
+/// there too, so one file with a path as a reference makes the whole folder unsafe.
+/// </summary>
+internal sealed class ReferenceFolders
+{
+    private readonly Dictionary<string, bool> _known = new(StringComparer.Ordinal);
+
+    public bool IsSafe(string folder)
+    {
+        if (!_known.TryGetValue(folder, out var isSafe))
+            _known[folder] = isSafe = !Directory.EnumerateFiles(folder).Where(IsProgramFile).Any(f => File.GetAttributes(f).HasFlag(FileAttributes.ReparsePoint) || AssemblyFacts.CanLeadElsewhere(f));
+        return isSafe;
+    }
+
+    public static bool IsProgramFile(string path) => Path.GetExtension(path).ToUpperInvariant() is ".DLL" or ".EXE" or ".WINMD";
 }
 
 /// <summary>
 /// Analyzes .NET files. Types, P/Invoke declarations and texts are read from the metadata. The C# source comes from
 /// ilspycmd and stays in the project, in a folder named after the content of the file, which is also the cache.
 /// </summary>
-public static class DotNetAnalyzer
+public static partial class DotNetAnalyzer
 {
     public const string MetadataProvider = "dotnet-metadata";
     public const string IlspyProvider = "ilspycmd";
@@ -60,16 +88,69 @@ public static class DotNetAnalyzer
             Format = BinaryFormat.Pe,
             Architecture = ".NET",
         };
-        return await new Run(path, info, options).AnalyzeFileAsync(image, ct).ConfigureAwait(false);
+        try
+        {
+            return await new Run(path, info, options).AnalyzeFileAsync(image, ct).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A problem with the source must not lose the facts.
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+#pragma warning restore CA1031
+        {
+            return new Run(path, info, options).WithoutSource(image, ex);
+        }
     }
 
     /// <summary>Adds what the .NET files inside a single-file program show to the results of its native part.</summary>
-    public static Task<NativeBinaryInfo> AddBundleAsync(string path, NativeBinaryInfo native, DotNetOptions options, CancellationToken ct = default)
+    public static async Task<NativeBinaryInfo> AddBundleAsync(string path, NativeBinaryInfo native, DotNetOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(options);
-        return new Run(path, native, options).AnalyzeBundleAsync(ct);
+        try
+        {
+            return await new Run(path, native, options).AnalyzeBundleAsync(ct).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A problem with the .NET part must not lose the native one.
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+#pragma warning restore CA1031
+        {
+            return new Run(path, native, options).WithoutSource(null, ex);
+        }
     }
+
+    /// <summary>Deletes the source of files that changed or are gone. Only folders that Prybar named itself are touched.</summary>
+    public static void RemoveUnusedSource(string projectDirectory, IEnumerable<NativeBinaryInfo> binaries)
+    {
+        var root = Path.Combine(projectDirectory, SourceFolder);
+        if (!Directory.Exists(root))
+            return;
+        var used = binaries.Select(b => b.SourceFolder).OfType<string>().Select(f => string.Join('/', f.Split('/').Take(4))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var file in Directory.EnumerateDirectories(root, "*", options).ToList())
+        {
+            foreach (var folder in Directory.EnumerateDirectories(file, "*", options).Where(d => OwnFolder().IsMatch(Path.GetFileName(d))).ToList())
+            {
+                if (!used.Contains($"{SourceFolder}{Path.GetFileName(file)}/{Path.GetFileName(folder)}"))
+                    TryDelete(folder, recursive: true);
+            }
+            if (!Directory.EnumerateFileSystemEntries(file).Any())
+                TryDelete(file, recursive: false);
+        }
+    }
+
+    private static void TryDelete(string folder, bool recursive)
+    {
+        try
+        {
+            Directory.Delete(folder, recursive);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // In use; the next run tries again.
+        }
+    }
+
+    [GeneratedRegex(@"^[0-9a-f]{16}-[0-9]", RegexOptions.CultureInvariant)]
+    private static partial Regex OwnFolder();
 
     private sealed class Run(string path, NativeBinaryInfo info, DotNetOptions options)
     {
@@ -91,6 +172,19 @@ public static class DotNetAnalyzer
         private string FileFolder => $"{SourceFolder}{_name}/";
         private string ContentPrefix => info.Sha256[..16] + "-";
 
+        /// <summary>For an error that nothing else caught.</summary>
+        public NativeBinaryInfo WithoutSource(byte[]? image, Exception error)
+        {
+            if (image is not null)
+                AddFacts(image, null);
+            return Finish(null, Describe(error), image is null ? NoBundle : NoSource);
+        }
+
+        private static string Describe(Exception error) => $"{error.GetType().Name}: {error.Message.TrimEnd('.')}";
+
+        private const string NoSource = "The C# source was not made";
+        private const string NoBundle = "The .NET code packed inside was not read";
+
         public async Task<NativeBinaryInfo> AnalyzeFileAsync(byte[] image, CancellationToken ct)
         {
             var isSafe = AddFacts(image, null);
@@ -99,37 +193,48 @@ public static class DotNetAnalyzer
             if (folder is null || !options.UseCache)
                 (folder, problem) = await MakeAsync(folder, isSafe ? null : UnsafeReference, DecompileFileAsync, ct).ConfigureAwait(false);
             if (folder is not null)
-                await ReadSourceAsync(folder, ct).ConfigureAwait(false);
-            return Finish(folder, problem, "The C# source was not made");
+                await ReadSourceAsync(folder, InProject(folder), ct).ConfigureAwait(false);
+            return Finish(folder, problem, NoSource);
         }
 
         public async Task<NativeBinaryInfo> AnalyzeBundleAsync(CancellationToken ct)
         {
-            var folder = FindSource();
+            // Assemblies and source are apart, because one can have the name of the other.
+            var folder = FindSource(d => Directory.Exists(Path.Combine(d, Assemblies)));
             string? problem = null;
             if (folder is null || !options.UseCache)
                 (folder, problem) = await MakeAsync(folder, options.Ilspy is { CanUnpack: false } old ? $"ilspycmd {old.Version} is too old to unpack it (9 or later is needed)" : null, UnpackAsync, ct).ConfigureAwait(false);
             if (folder is not null)
             {
                 var root = InProject(folder);
-                foreach (var assembly in Directory.EnumerateFiles(root, "*.dll", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
+                foreach (var assembly in Directory.EnumerateFiles(Path.Combine(root, Assemblies), "*.dll", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
                 {
                     var name = Path.GetFileNameWithoutExtension(assembly);
                     if (!AddFacts(await File.ReadAllBytesAsync(assembly, ct).ConfigureAwait(false), name))
                         AddLimitation($"{name}.dll: {UnsafeReference}, so its C# source was not made.");
-                    else if (!Directory.Exists(Path.Combine(root, name)))
+                    else if (!Directory.Exists(Path.Combine(root, Source, SourceName(name))))
                         AddLimitation($"{name}.dll: ilspycmd could not decompile it when the program was unpacked (--no-cache tries again).");
                 }
                 var rest = Path.Combine(root, LeftOutFile);
                 if (File.Exists(rest))
                     AddLimitation(await File.ReadAllTextAsync(rest, ct).ConfigureAwait(false));
-                await ReadSourceAsync(folder, ct).ConfigureAwait(false);
+                folder += "/" + Source;
+                Directory.CreateDirectory(InProject(folder));
+                await ReadSourceAsync(folder, InProject(folder), ct).ConfigureAwait(false);
             }
-            return Finish(folder, problem, "The .NET code packed inside was not read");
+            return Finish(folder, problem, NoBundle);
         }
 
+        private const string Assemblies = "assemblies";
+        private const string Source = "source";
+
+        /// <summary>A folder name that Windows accepts, for the source of an assembly.</summary>
+        private static string SourceName(string assembly) =>
+            assembly.Length > 0 && assembly.TrimEnd('.', ' ') == assembly && !AppInventoryScanner.IsDeviceName(assembly) ? assembly
+            : $"{assembly.TrimEnd('.', ' ')}_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(assembly)))[..8]}".Insert(0, "_");
+
         private const string LeftOutFile = "left-out.txt";
-        private const string UnsafeReference = "it refers to an assembly by a name with a path, which could lead ILSpy to a file elsewhere";
+        private const string UnsafeReference = "a name in its list of referenced files holds a path or could not be checked, which could lead ILSpy to a file elsewhere";
 
         /// <summary>Reads the metadata and returns whether ILSpy may read the file.</summary>
         private bool AddFacts(byte[] image, string? inBundle)
@@ -157,7 +262,7 @@ public static class DotNetAnalyzer
             }
             _evidence.Add(NewEvidence(EvidenceKind.Observation, MetadataProvider, inBundle is null ? "metadata tables and text heap" : $"metadata of {inBundle}.dll inside the file",
                 facts.Damage is null ? ConfidenceLevel.High : ConfidenceLevel.Medium, limits));
-            return !facts.HasPathAsReference;
+            return !facts.MayLeadElsewhere;
         }
 
         // ------------------------------------------------------------------ Source
@@ -165,13 +270,13 @@ public static class DotNetAnalyzer
         private string InProject(string relative) => Path.GetFullPath(Path.Combine(options.ProjectDirectory, relative));
 
         /// <summary>A folder that an earlier run made for the same bytes. The one of the installed version comes first.</summary>
-        private string? FindSource()
+        private string? FindSource(Func<string, bool>? isComplete = null)
         {
             var parent = InProject(FileFolder);
             if (!Directory.Exists(parent))
                 return null;
             var current = ContentPrefix + options.Ilspy?.Version;
-            return Directory.EnumerateDirectories(parent, ContentPrefix + "*").Select(d => Path.GetFileName(d))
+            return Directory.EnumerateDirectories(parent, ContentPrefix + "*").Where(d => isComplete?.Invoke(d) != false).Select(d => Path.GetFileName(d))
                 .OrderBy(d => d == current ? 0 : 1).ThenByDescending(d => d, StringComparer.Ordinal)
                 .Select(d => FileFolder + d).FirstOrDefault();
         }
@@ -182,11 +287,24 @@ public static class DotNetAnalyzer
             var problem = refusal ?? (options.Ilspy is null ? options.NoToolReason : null);
             if (problem is not null)
                 return (earlier, problem);
-            var tool = options.Ilspy!;
+            try
+            {
+                return await MakeWithToolAsync(options.Ilspy!, earlier, fill, ct).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Without source the facts still count, and the reason is recorded.
+            catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+#pragma warning restore CA1031
+            {
+                return (earlier, Describe(ex));
+            }
+        }
+
+        private async Task<(string? Folder, string? Problem)> MakeWithToolAsync(IlspyTool tool, string? earlier, Func<IlspyTool, string, string, CancellationToken, Task<string?>> fill, CancellationToken ct)
+        {
             using var work = new RunDirectory(InProject("native/work"));
             var made = Path.Combine(work.FullPath, "source");
             Directory.CreateDirectory(made);
-            problem = await fill(tool, work.FullPath, made, ct).ConfigureAwait(false);
+            var problem = await fill(tool, work.FullPath, made, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (problem is not null)
                 return (earlier, problem);
@@ -216,8 +334,22 @@ public static class DotNetAnalyzer
             }
         }
 
-        private Task<string?> DecompileFileAsync(IlspyTool tool, string work, string target, CancellationToken ct) =>
-            DecompileAsync(tool, path, options.ReferenceDirectory, Path.Combine(work, "raw"), target, ct);
+        private Task<string?> DecompileFileAsync(IlspyTool tool, string work, string target, CancellationToken ct)
+        {
+            // ILSpy also looks next to the file, where the copies of other files are, so it gets a folder of its own.
+            var own = Path.Combine(work, "input", _name);
+            Directory.CreateDirectory(Path.GetDirectoryName(own)!);
+            File.Copy(path, own);
+            var references = options.ReferenceDirectory;
+            if (references is not null && !options.Folders.IsSafe(references))
+            {
+                references = null;
+                _isWithoutReferences = true;
+            }
+            return DecompileAsync(tool, own, references, Path.Combine(work, "raw"), target, ct);
+        }
+
+        private bool _isWithoutReferences;
 
         /// <summary>Returns what went wrong, or null.</summary>
         private async Task<string?> DecompileAsync(IlspyTool tool, string assembly, string? references, string raw, string target, CancellationToken ct)
@@ -231,7 +363,10 @@ public static class DotNetAnalyzer
                 return problem;
 
             // Resources and the project file stay behind: building a project from a hostile file can run commands.
-            var files = Directory.EnumerateFiles(raw, "*.cs", SearchOption.AllDirectories).ToList();
+            // A resource can have the name of a source file, and only the project file tells them apart.
+            if (ReadResources(raw) is not { } resources)
+                return "ilspycmd wrote no project file that can be read, so its source files cannot be told from the resources";
+            var files = Directory.EnumerateFiles(raw, "*.cs", SearchOption.AllDirectories).Where(f => !resources.Contains(Path.GetFullPath(f))).ToList();
             foreach (var file in files)
             {
                 ct.ThrowIfCancellationRequested();
@@ -240,6 +375,31 @@ public static class DotNetAnalyzer
                 File.Move(file, destination);
             }
             return files.Count > 0 ? null : "ilspycmd wrote no C# files";
+        }
+
+        /// <summary>The files that the project file lists as anything but source; null without a readable project file.</summary>
+        private static HashSet<string>? ReadResources(string raw)
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var projects = Directory.EnumerateFiles(raw, "*.csproj").ToList();
+            foreach (var project in projects)
+            {
+                try
+                {
+                    foreach (var item in XDocument.Load(project).Descendants().Where(e => e.Name.LocalName is not ("Compile" or "Reference" or "PackageReference")))
+                    {
+                        if (item.Attribute("Include")?.Value is not { Length: > 0 } name || name.Contains('\0', StringComparison.Ordinal))
+                            continue;
+                        found.Add(Path.GetFullPath(Path.Combine(raw, name.Replace('\\', '/'))));
+                        found.Add(Path.GetFullPath(Path.Combine(raw, Uri.UnescapeDataString(name).Replace('\\', '/').Replace("\0", string.Empty, StringComparison.Ordinal))));
+                    }
+                }
+                catch (XmlException)
+                {
+                    return null;
+                }
+            }
+            return projects.Count == 0 ? null : found;
         }
 
         private async Task<string?> RunAsync(IlspyTool tool, IReadOnlyList<string> arguments, string output, CancellationToken ct)
@@ -267,27 +427,38 @@ public static class DotNetAnalyzer
             if (assemblies.Count == 0)
                 return "ilspycmd found no assembly of the application in it";
 
+            Directory.CreateDirectory(Path.Combine(target, Assemblies));
+            Directory.CreateDirectory(Path.Combine(target, Source));
+            var all = Directory.EnumerateFiles(dump, "*.dll", SearchOption.AllDirectories).Count();
+            // ILSpy looks for references here, and a list of dependencies can name paths too.
+            var isUnsafe = Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) || (ReferenceFolders.IsProgramFile(f) && AssemblyFacts.CanLeadElsewhere(f)))
+                .ToHashSet(StringComparer.Ordinal);
+
             var kept = 0;
             string? firstProblem = null;
-            foreach (var assembly in assemblies.DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Take(MaxBundleAssemblies))
+            var chosen = assemblies.DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Take(MaxBundleAssemblies).ToList();
+            foreach (var assembly in chosen)
+                File.Copy(assembly, Path.Combine(target, Assemblies, Path.GetFileNameWithoutExtension(assembly) + ".dll"));
+            foreach (var file in isUnsafe)
+                File.Delete(file);
+            for (var i = 0; i < chosen.Count; i++)
             {
-                var name = Path.GetFileNameWithoutExtension(assembly);
-                var copy = Path.Combine(target, name + ".dll");
-                File.Copy(assembly, copy);
-                if (AssemblyFacts.Read(await File.ReadAllBytesAsync(copy, ct).ConfigureAwait(false)).HasPathAsReference)
+                if (isUnsafe.Contains(chosen[i]))
                     continue;
-                var made = Path.Combine(work, "made", name);
-                var failed = await DecompileAsync(tool, assembly, dump, Path.Combine(work, "raw", name), made, ct).ConfigureAwait(false);
+                var number = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var made = Path.Combine(work, "made", number);
+                Directory.CreateDirectory(made);
+                var failed = await DecompileAsync(tool, chosen[i], dump, Path.Combine(work, "raw", number), made, ct).ConfigureAwait(false);
                 firstProblem ??= failed;
                 if (failed is not null)
                     continue;
-                Directory.Move(made, Path.Combine(target, name));
+                Directory.Move(made, Path.Combine(target, Source, SourceName(Path.GetFileNameWithoutExtension(chosen[i]))));
                 kept++;
             }
             if (kept == 0 && firstProblem is not null)
                 return firstProblem;
-            var all = Directory.EnumerateFiles(dump, "*.dll", SearchOption.AllDirectories).Count();
-            var read = Directory.EnumerateFiles(target, "*.dll").Count();
+            var read = chosen.Count;
             if (all > read)
                 await File.WriteAllTextAsync(Path.Combine(target, LeftOutFile), $"{all - read} of the {all} libraries packed inside were not read: parts of .NET, native libraries, or over the limit of {MaxBundleAssemblies}.", ct).ConfigureAwait(false);
             return null;
@@ -301,11 +472,11 @@ public static class DotNetAnalyzer
             return AppFileClassifier.Classify(stream, Path.GetFileName(file)).Kind == AppFileKind.DotNet;
         }
 
-        private async Task ReadSourceAsync(string folder, CancellationToken ct)
+        private async Task ReadSourceAsync(string folder, string root, CancellationToken ct)
         {
-            var root = InProject(folder);
             long total = 0;
             var calls = _addresses.Calls;
+            var paths = 0;
             foreach (var file in new DirectoryInfo(root).EnumerateFiles("*.cs", SearchOption.AllDirectories).OrderBy(f => f.FullName, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested();
@@ -318,7 +489,9 @@ public static class DotNetAnalyzer
                 var source = await File.ReadAllTextAsync(file.FullName, ct).ConfigureAwait(false);
                 if (source.Contains("ICSharpCode.Decompiler.DecompilerException", StringComparison.Ordinal))
                     _incompleteFiles++;
-                _addresses.Add(CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/')));
+                var found = CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/')).ToList();
+                paths += found.Count(u => u.HttpMethod is null && u.Url.StartsWith('/'));
+                _addresses.Add(found);
             }
 
             List<string> limits = ["Decompiled source is a reconstruction: comments and some names are lost, and it need not compile."];
@@ -326,13 +499,20 @@ public static class DotNetAnalyzer
                 limits.Add($"ILSpy could not decompile a part of {_incompleteFiles} of {_sourceFiles} source files; they say where.");
             if (_unreadFiles > 0)
                 limits.Add($"{_unreadFiles} of {_sourceFiles} source files were too large to be searched for addresses.");
+            if (_isWithoutReferences)
+                limits.Add("ILSpy did not look at the other files of the application, because one of them refers to a file by a path or could not be checked. The source is less exact.");
             _limitations.AddRange(limits);
-            _evidence.Add(NewEvidence(EvidenceKind.Derivation, IlspyProvider, $"ilspycmd {folder[(folder.LastIndexOf('-') + 1)..]}, {_sourceFiles} C# files",
+            _evidence.Add(NewEvidence(EvidenceKind.Derivation, IlspyProvider, $"ilspycmd {folder.Split('/')[3][ContentPrefix.Length..]}, {_sourceFiles} C# files",
                 _incompleteFiles > 0 ? ConfidenceLevel.Medium : ConfidenceLevel.High, limits));
+            if (paths > 0)
+            {
+                _evidence.Add(NewEvidence(EvidenceKind.Inference, CallProvider, $"{paths} paths in calls that look like HTTP calls", ConfidenceLevel.Low,
+                    ["What the call is made on is not known, so these need not be addresses and have no HTTP method"]));
+            }
             if (_addresses.Calls > calls)
             {
                 _evidence.Add(NewEvidence(EvidenceKind.Inference, CallProvider, $"{_addresses.Calls - calls} calls and routes in the C# source", ConfidenceLevel.Medium,
-                    ["The HTTP method is taken from the name of the called method or attribute", "A path without a server belongs to a base address that is set elsewhere", "Static only: not observed at run time"]));
+                    ["The receiver is declared as an HTTP client in the same file, and the HTTP method is taken from the name of the called method or attribute", "A path without a server belongs to a base address that is set elsewhere", "Static only: not observed at run time"]));
             }
         }
 
@@ -360,7 +540,7 @@ public static class DotNetAnalyzer
 
         private NativeBinaryInfo Finish(string? folder, string? problem, string what)
         {
-            var hints = problem is null ? string.Empty : options.Ilspy is null ? $" {IlspyLocator.InstallHint}." : string.Empty;
+            var hints = problem is null ? string.Empty : options.Ilspy is null ? $" {options.NextStep ?? IlspyLocator.InstallHint + "."}" : string.Empty;
             if (folder is null)
             {
                 AddLimitation($"{what}: {problem}.{hints}");
@@ -370,7 +550,7 @@ public static class DotNetAnalyzer
                     Question = $"What does the .NET code of {_name} do? {what}: {Hide(problem!)}.",
                     Source = IlspyProvider,
                     Context = info.Path,
-                    SuggestedAction = options.Ilspy is null ? $"{IlspyLocator.InstallHint}. Then run `prybar native analyze --app` again." : "Open the file in ILSpy, or run `prybar native analyze --app` again with a higher --ilspy-timeout.",
+                    SuggestedAction = options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run `prybar native analyze --app` again." : "Open the file in ILSpy, or run `prybar native analyze --app` again with a higher --ilspy-timeout.",
                 });
                 _evidence.Add(NewEvidence(EvidenceKind.Unknown, IlspyProvider, "C# source", ConfidenceLevel.Low, [Hide($"{what}: {problem}.")]));
             }

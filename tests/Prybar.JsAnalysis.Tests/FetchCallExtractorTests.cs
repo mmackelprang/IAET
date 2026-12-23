@@ -39,6 +39,36 @@ public sealed class FetchCallExtractorTests
     }
 
     [Theory]
+    [InlineData("""fetch("/a/1"),axios({method:"POST"})""", "GET /a/1")]
+    [InlineData("""fetch("/a/1",t)""", " /a/1")]
+    [InlineData("""fetch("/a/1",{...t})""", " /a/1")]
+    [InlineData("""fetch("/a/1",{method:t})""", " /a/1")]
+    [InlineData("""fetch("/a/1",{method})""", " /a/1")]
+    [InlineData("""fetch("/a/1",{method:"POST"}.x)""", " /a/1")]
+    [InlineData("""fetch("/a/1",{method:"SING"})""", " /a/1")]
+    [InlineData("""fetch("/a/1",{headers:{method:"PUT"},body:"} method:'PUT'"})""", "GET /a/1")]
+    [InlineData("""fetch("/a/1",{headers:h({a:1}),"method":'delete'})""", "DELETE /a/1")]
+    [InlineData("fetch(\"/a/1\", {\n  // method: \"PUT\"\n  method: \"POST\",\n})", "POST /a/1")]
+    [InlineData("""fetch("/a/"+id+"/b",{method:"PUT"})""", "PUT /a/{…}")]
+    [InlineData("""window.fetch("/a/1")""", "GET /a/1")]
+    [InlineData("""prefetch("/a/1");store.fetch("/a/2")""", null)]
+    [InlineData("""indexedDB.open("a","/b/c")""", null)]
+    [InlineData("""x.open("post","/b/"+c)""", "POST /b/{…}")]
+    public void The_method_comes_from_the_call_itself_or_is_unknown(string js, string? expected) =>
+        FetchCallExtractor.Extract(js, "a.js").Select(c => $"{c.HttpMethod} {c.Url}").Should().Equal(expected is null ? [] : [expected]);
+
+    [Fact]
+    public void Context_is_not_cut_inside_a_credential()
+    {
+        const string Key = "AKIAIOSFODNN7EXAMPLE";
+        for (var before = 60; before < 120; before++)
+            UrlExtractor.Extract($"{new string('x', before)}(\"{Key}\",\"https://a.test/b\")", "a.js").Single().Context.Should().Match(c => c.Contains(Key) || !c.Contains("AKIA"));
+    }
+
+    [Theory]
+    [InlineData("fetch(\"/a/1\",{a:\"")]
+    [InlineData("fetch(\"/a/1\",{a:(")]
+    [InlineData("fetch(\"/a/1\"/*")]
     [InlineData("fetch(\"/a/1\",{method:\"POST\"});")]
     [InlineData("x(\"https://a.test/b\");")]
     [InlineData("fetch(")]

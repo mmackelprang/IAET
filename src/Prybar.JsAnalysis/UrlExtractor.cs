@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 
 namespace Prybar.JsAnalysis;
 
@@ -42,7 +43,7 @@ public static partial class UrlExtractor
                     Url = url,
                     SourceFile = sourceFile,
                     LineNumber = lineIdx + 1,
-                    Context = context ??= StartOf(line),
+                    Context = context ??= ShortText.Of(line, 120),
                     Confidence = url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
                         ? ConfidenceLevel.High
                         : ConfidenceLevel.Medium,
@@ -51,12 +52,6 @@ public static partial class UrlExtractor
         }
 
         return results;
-    }
-
-    private static string StartOf(string line)
-    {
-        var trimmed = line.AsSpan().Trim();
-        return trimmed[..Math.Min(trimmed.Length, 120)].ToString();
     }
 
     private static bool IsIgnoredUrl(string url)

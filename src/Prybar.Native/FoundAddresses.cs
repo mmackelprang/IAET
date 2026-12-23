@@ -16,6 +16,8 @@ internal sealed class FoundAddresses
 
     private readonly Dictionary<(string? Method, string Url), ExtractedUrl> _found = [];
 
+    private readonly HashSet<string> _called = new(StringComparer.Ordinal);
+
     public int Total => _found.Count;
     public int Calls => _found.Keys.Count(k => k.Method is not null);
 
@@ -27,8 +29,17 @@ internal sealed class FoundAddresses
         foreach (var url in urls)
         {
             var known = url with { Confidence = Rate(url) };
+            // The address of a call is not counted a second time.
             if (url.HttpMethod is not null)
+            {
                 _found.Remove((null, url.Url));
+                if (!IsFull)
+                    _called.Add(url.Url);
+            }
+            else if (_called.Contains(url.Url))
+            {
+                continue;
+            }
             else if (_found.TryGetValue((null, url.Url), out var before) && before.LineNumber is null && url.LineNumber is not null)
                 _found[(null, url.Url)] = known;
             if (!IsFull)
@@ -38,9 +49,7 @@ internal sealed class FoundAddresses
 
     public IReadOnlyList<ExtractedUrl> Best()
     {
-        var called = _found.Keys.Where(k => k.Method is not null).Select(k => k.Url).ToHashSet(StringComparer.Ordinal);
         return _found.Values
-            .Where(u => u.HttpMethod is not null || !called.Contains(u.Url))
             .OrderBy(u => u.HttpMethod is null ? 1 : 0)
             .ThenBy(u => (int)Order(u.Confidence))
             .Take(MaxStored)

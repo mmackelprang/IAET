@@ -847,7 +847,8 @@ public sealed class NativeAppCommandTests : IDisposable
             if (Fails)
                 return new IlspyRunResult(70, "", "cannot read it");
             Decompiled++;
-            await File.WriteAllTextAsync(Path.Combine(outputDirectory!, "Client.cs"), "http.PostAsync(\"/api/orders?token=FakeQuery99\", x);\n", ct);
+            await File.WriteAllTextAsync(Path.Combine(outputDirectory!, "Client.cs"), "using System.Net.Http; HttpClient http; http.PostAsync(\"/api/orders?token=FakeQuery99\", x);\n", ct);
+            await File.WriteAllTextAsync(Path.Combine(outputDirectory!, "Shop.csproj"), "<Project />", ct);
             return new IlspyRunResult(0, "", "");
         }
     }
@@ -919,7 +920,8 @@ public sealed class NativeAppCommandTests : IDisposable
         var knowledge = (await LoadAsync())!;
         knowledge.Inventory!.Files.ToDictionary(f => f.Path, f => f.AnalyzedBy).Should().Contain("shop", "static analysis").And.Contain("Shop.dll", "dotnet-metadata");
         knowledge.Binaries.Single(b => b.Kind == AppFileKind.DotNet).Types.Should().NotBeEmpty();
-        knowledge.OpenUnknowns.Should().Contain(u => u.Source == DotNetAnalyzer.IlspyProvider);
+        knowledge.OpenUnknowns.Should().Contain(u => u.Source == DotNetAnalyzer.IlspyProvider && u.SuggestedAction!.Contains("without --engine none") && !u.SuggestedAction.Contains("install"));
+        knowledge.Binaries.SelectMany(b => b.Limitations).Should().NotContain(l => l.Contains("dotnet tool install"));
         _ilspy.Decompiled.Should().Be(0);
     }
 
@@ -978,5 +980,41 @@ public sealed class NativeAppCommandTests : IDisposable
         Put("resources/app/main.js", "changed"u8.ToArray());
         await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
         (await LoadAsync())!.Binaries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_program_with_the_name_of_a_script_is_analyzed_as_a_program()
+    {
+        await CreateProjectAsync();
+        Put("chrome_100_percent.pak", [1]);
+        Put("resources/app/package.json", "{}"u8.ToArray());
+        Put("resources/app/main.js", "fetch(\"/api/a\")"u8.ToArray());
+        Put("resources/app/own.js", Elf("https://own.vendor.com/a"));
+        Put("resources/app/node_modules/x/native.js", Elf("https://native.vendor.com/a"));
+
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Should().HaveCount(3);
+        knowledge.Inventory!.Files.Where(f => f.Kind == AppFileKind.Native).Should().HaveCount(2).And.OnlyContain(f => f.AnalyzedBy == "static analysis" && f.NotAnalyzedReason == null);
+    }
+
+    [Fact]
+    public async Task Source_of_a_changed_file_is_replaced()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+        File.Delete(Path.Combine(App, "shop"));
+        await RunMixedAsync();
+        var folder = Path.Combine(Project, "native", "source", "Shop.dll");
+        var first = Directory.EnumerateDirectories(folder).Single();
+
+        Put("Shop.dll", await File.ReadAllBytesAsync(typeof(NativeKnowledge).Assembly.Location));
+        await RunMixedAsync();
+        Directory.EnumerateDirectories(folder).Should().ContainSingle().Which.Should().NotBe(first);
+
+        File.Delete(Path.Combine(App, "Shop.dll"));
+        await RunMixedAsync();
+        Directory.Exists(folder).Should().BeFalse();
     }
 }

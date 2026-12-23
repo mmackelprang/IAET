@@ -205,11 +205,15 @@ internal static class NativeCommand
                     var rel = InProject(path);
                     Print($"Analyzing {rel}{(abi is null ? string.Empty : $" [{abi}]")}...");
                     NativeBinaryInfo info;
+                    var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                     try
                     {
                         info = app is null
                             ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false)
                             : await AppFileAnalyzer.AnalyzeAsync(path, rel, app.FileOf(path), options, dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }, ct).ConfigureAwait(false);
+                        var analyzed = info;
+                        info = copies.Describe(EarlierResults.Keep(before, info));
+                        engineFailed |= app is null && EngineFailed(options.Engine, analyzed);
                     }
 #pragma warning disable CA1031 // One damaged file must not lose the results of the others; the reason is recorded.
                     catch (Exception ex) when (app is not null && ex is not OperationCanceledException)
@@ -221,11 +225,8 @@ internal static class NativeCommand
                     }
                     // Ctrl+C also stops the decompiler, and what it left is not a result.
                     ct.ThrowIfCancellationRequested();
-                    engineFailed |= app is null && EngineFailed(options.Engine, info);
-                    var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                     if (before is not null && before.Sha256 != info.Sha256)
                         Print("  the file changed since the last analysis, so its earlier results are replaced");
-                    info = copies.Describe(EarlierResults.Keep(before, info));
                     app?.RecordResult(path, rel, AppFileAnalyzer.AnalyzerOf(info));
                     if (info.Kind == AppFileKind.Native)
                         Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Prybar.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
@@ -304,7 +305,7 @@ internal static class NativeCommand
         if (engine == NativeEngine.None)
         {
             Console.WriteLine("ILSpy: not used, because of --engine none (types, P/Invoke and texts of .NET files only)");
-            return (options with { NoToolReason = "no external tool was used, because of --engine none" }, null);
+            return (options with { NoToolReason = "no external tool was used, because of --engine none", NextStep = "Run `prybar native analyze --app` again without --engine none." }, null);
         }
         if (path is null && replacement is null && IlspyLocator.EnvironmentWarning() is { } warning)
             await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
