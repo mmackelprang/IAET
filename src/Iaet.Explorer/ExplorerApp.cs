@@ -67,6 +67,7 @@ public static class ExplorerApp
         builder.Services.AddIaetExport();
         builder.Services.AddIaetProjects(projectsRoot);
         builder.Services.AddIaetSecrets(projectsRoot);
+        builder.Services.AddSingleton<LearnedSecrets>();
         builder.Services.AddScoped<RedactedCatalog>();
 
         var app = builder.Build();

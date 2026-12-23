@@ -5,6 +5,7 @@ using FluentAssertions;
 using Iaet.Catalog;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Tests.Probes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -43,8 +44,8 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         {
             ["project.json"] = """{"name":"shop","displayName":"Shop FakeStoredValue","targetType":"web","entryPoints":[{"url":"https://ann:FakeUserInfo@shop.test/","label":"Main"}],"status":"new"}""",
             [".env.iaet"] = "PW=FakeStoredValue\n",
-            ["knowledge/endpoints.json"] = """{"endpoints":[{"signature":"POST /login","example":{"password":"FakeKnown"}}]}""",
-            ["output/report.md"] = "- `X-Auth-Token: FakeOld1`\n",
+            ["knowledge/endpoints.json"] = """{"endpoints":[{"signature":"POST /login","example":{"password":"FakeKnown"},"seen":"FakeLearned123456"}]}""",
+            ["output/report.md"] = "- `X-Auth-Token: FakeOld1`\n- GET /u/FakeLearned123456/orders\n",
             ["output/collection.json"] = """{"header":[{"key":"Authorization","value":"FakeOld2"}]}""",
             ["output/diagrams/a.mmd"] = "A->>B: GET /?token=FakeDiagram",
         })
@@ -78,12 +79,12 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
     {
         var signatures = JsonDocument.Parse(await TextAsync(HttpMethod.Get, $"/api/sessions/{SessionId}/endpoints")).RootElement.EnumerateArray()
             .Select(g => Uri.EscapeDataString(g.GetProperty("signature").GetProperty("normalized").GetString()!)).ToList();
-        signatures.Should().HaveCount(3);
+        signatures.Should().HaveCountGreaterThan(CredentialProbes.All.Count - 5, "nearly every probe is an endpoint of its own");
         var values = new Dictionary<string, IReadOnlyList<string>>
         {
             ["id"] = [SessionId.ToString()],
             ["sig"] = signatures,
-            ["requestId"] = [.. _catalog.Requests.Select(r => r.Id.ToString())],
+            ["requestId"] = [.. _catalog.Requests.Take(3).Select(r => r.Id.ToString())],
             ["format"] = ["report", "html", "openapi", "postman", "csharp", "har"],
             ["name"] = ["shop"],
             ["file"] = ["endpoints.json", "report.md", "collection.json", "a.mmd"],
@@ -111,7 +112,9 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
                     continue;
                 response.StatusCode.Should().Be(HttpStatusCode.OK, because: address);
                 found++;
-                (await response.Content.ReadAsStringAsync()).Should().NotContain("Fake", because: address)
+                var text = await response.Content.ReadAsStringAsync();
+                CredentialProbes.FoundIn(text).Should().BeEmpty(because: address);
+                text.Should().NotContain("Fake", because: address)
                     .And.NotContain(Convert.ToBase64String(TextFrame), because: address)
                     .And.NotContain(Convert.ToBase64String(BinaryFrame), because: address);
                 response.Content.Headers.ToString().Should().NotContain("Fake", because: address);
@@ -139,7 +142,15 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         var result = await TextAsync(HttpMethod.Post, $"/api/replay/{_catalog.Requests[0].Id}");
 
         _target!.Sent.Should().Contain("api_key=FakeQuery").And.Contain("Bearer FakeBearer").And.Contain("FakePassword");
-        result.Should().Contain("$.access_token").And.Contain("$.count").And.Contain("[REDACTED]").And.NotContain("Fake");
+        using var json = JsonDocument.Parse(result);
+        json.RootElement.GetProperty("diffs").EnumerateArray().Select(d => $"{d.GetProperty("path")}: {d.GetProperty("expected")} -> {d.GetProperty("actual")}").Should().BeEquivalentTo(
+            "$.count: 1 -> 2",
+            "$.access_token: [REDACTED] (changed) -> [REDACTED] (changed)",
+            "$.value: [REDACTED] (changed) -> [REDACTED] (changed)",
+            "$.cookies.lang: [REDACTED] (changed) -> [REDACTED] (changed)",
+            "$.tok.value: [REDACTED] (changed) -> [REDACTED] (changed)",
+            "$.o:  -> {\"REDACTED_SECRET\":1}");
+        result.Should().NotContain("Fake");
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string address)
@@ -167,7 +178,7 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Sent += $"{request.RequestUri} {request.Headers} {(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false))}\n";
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"FakeNewToken","count":2}""") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"FakeNewToken","count":2,"name":"password","value":"FakeNew1","cookies":{"lang":"FakeNew2"},"tok":{"name":"csrf","value":"FakeNew3"},"o":{"FakeStoredValue":1}}""") };
         }
     }
 
@@ -176,14 +187,15 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         public IReadOnlyList<CapturedRequest> Requests { get; } =
         [
             Request("POST", "https://shop.test/login?api_key=FakeQuery", """{"user":"ann","password":"FakePassword"}""",
-                """{"access_token":"FakeLearned123456","count":1}"""),
+                """{"access_token":"FakeLearned123456","count":1,"name":"password","value":"FakeOld3","cookies":{"lang":"FakeOld4"},"tok":{"name":"csrf","value":"FakeOld5"}}"""),
             Request("GET", "https://shop.test/u/FakeLearned123456/orders", null, """{"total":7,"by":"FakeLearned123456","note":"FakeStoredValue"}"""),
             Request("GET", "https://shop.test/list", null, """[["https://shop.test/?token=FakeSample",1],["https://shop.test/?token=FakeSample",2]]"""),
+            .. CredentialProbes.All.Select(p => p.Request with { SessionId = SessionId }),
         ];
 
         private static CapturedRequest Request(string method, string url, string? body, string response) => new()
         {
-            Id = Guid.NewGuid(),
+            Id = new Guid(-url.Length, 0, 0, new byte[8]),
             SessionId = SessionId,
             Timestamp = DateTimeOffset.UnixEpoch,
             HttpMethod = method,

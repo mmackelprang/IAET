@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
+using Iaet.Catalog;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Core.Utilities;
@@ -12,37 +14,46 @@ namespace Iaet.Export;
 /// Hides credentials in captured traffic and in files made from it, before they leave IAET. The catalog keeps the real
 /// values, because replay needs them.
 /// <para>
-/// A value is hidden when it is stored with <c>iaet secrets set</c>, when its name says that it is a secret, when it has
-/// a known form such as a JWT, or when it was hidden for one of these reasons elsewhere in the same session. Names,
-/// structure and JSON types stay. A secret without a telling name or form is not found, and personal data is not
-/// looked for.
+/// A value is hidden when it is stored with <c>iaet secrets set</c>, when its name says that it is a secret
+/// (<see cref="SecretNames"/>), when it has a known form (<see cref="KnownForms"/>), or when it was hidden for one of
+/// these reasons elsewhere in the same session. Names, structure and JSON types stay.
+/// </para>
+/// <para>
+/// The format of a text is decided first, and then each part is read once by the reader of that format. A part that is
+/// itself a document, such as JSON in a parameter of a URL, goes one level deeper. After <see cref="MaxDepth"/> levels it
+/// is hidden, which bounds time and stack for hostile input.
 /// </para>
 /// </summary>
 public sealed partial class TrafficRedactor
 {
+    internal const int MaxDepth = 8;
+
     private const string Mark = "[REDACTED]";
 
-    /// <summary>For URLs, where brackets are not allowed. <see cref="SecretRedactor"/> leaves it alone, as the name of a value.</summary>
+    /// <summary>For URLs, names and schemas, where brackets have a meaning.</summary>
     internal const string UrlMark = "REDACTED_SECRET";
 
     private const string HeaderMark = "<REDACTED>";
 
     private readonly IReadOnlyCollection<KeyValuePair<string, string>> _stored;
-    private readonly KnownSecrets _known;
-    private readonly HashSet<string>? _found;
+    private readonly HashSet<string> _learned;
+    private readonly Lazy<KnownSecrets> _known;
+
+    /// <summary>Whether this instance collects secrets, and its results are thrown away.</summary>
+    private readonly bool _isLearning;
 
     /// <param name="storedSecrets">Names and values of secrets that are removed wherever they are.</param>
     public TrafficRedactor(IEnumerable<KeyValuePair<string, string>>? storedSecrets = null)
+        : this([.. storedSecrets ?? []], [], isLearning: false)
     {
-        _stored = [.. storedSecrets ?? []];
-        _known = new KnownSecrets(_stored);
     }
 
-    private TrafficRedactor(IReadOnlyCollection<KeyValuePair<string, string>> stored, KnownSecrets known, HashSet<string>? found)
+    private TrafficRedactor(IReadOnlyCollection<KeyValuePair<string, string>> stored, HashSet<string> learned, bool isLearning)
     {
         _stored = stored;
-        _known = known;
-        _found = found;
+        _learned = learned;
+        _isLearning = isLearning;
+        _known = new Lazy<KnownSecrets>(() => isLearning ? KnownSecrets.None : new KnownSecrets(stored, learned));
     }
 
     /// <summary>
@@ -56,13 +67,23 @@ public sealed partial class TrafficRedactor
         if (secrets is not null && Directory.Exists(root))
         {
             foreach (var project in Directory.EnumerateDirectories(root).Order(StringComparer.Ordinal))
-                stored.AddRange(await secrets.ListAsync(Path.GetFileName(project), ct).ConfigureAwait(false));
+            {
+                foreach (var secret in await secrets.ListAsync(Path.GetFileName(project), ct).ConfigureAwait(false))
+                {
+                    stored.Add(secret);
+                    // Someone who writes the file by hand can put quotes around a value.
+                    if (secret.Value is ['"', .., '"'] or ['\'', .., '\''] && secret.Value.Length > 2)
+                        stored.Add(new(secret.Key, secret.Value[1..^1]));
+                }
+            }
         }
         return new TrafficRedactor(stored);
     }
 
-    /// <summary>Stored secrets that are too short to be looked for.</summary>
+    /// <summary>Stored secrets that are not looked for, because they are too short or only the address of a server.</summary>
     public int IgnoredSecrets => _stored.Count(s => !KnownSecrets.IsLongEnough(s.Value));
+
+    public bool HasStoredSecrets => _stored.Count > 0;
 
     /// <summary>How many places of a finished document show that a value was hidden.</summary>
     public static int CountHidden(string document) => AnyMark().Count(document);
@@ -76,13 +97,38 @@ public sealed partial class TrafficRedactor
         ArgumentNullException.ThrowIfNull(requests);
         ArgumentNullException.ThrowIfNull(streams);
 
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        var learner = new TrafficRedactor(_stored, _known, found);
+        var learned = new HashSet<string>(_learned, StringComparer.Ordinal);
+        var learner = new TrafficRedactor(_stored, learned, isLearning: true);
         Parallel.ForEach(requests, request => learner.Redact(request)); // A session can have a hundred megabytes.
         foreach (var stream in streams)
             learner.Redact(stream);
-        return new TrafficRedactor(_stored, new KnownSecrets(_stored.Concat(found.Select(v => KeyValuePair.Create("", v)))), found: null);
+        return new TrafficRedactor(_stored, learned, isLearning: false);
     }
+
+    /// <summary>The same for all sessions of a catalog, for files that do not say which session they are from.</summary>
+    public async Task<TrafficRedactor> WithSecretsOfAsync(IEndpointCatalog catalog, IStreamCatalog streams, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(streams);
+        var result = this;
+        foreach (var session in await catalog.ListSessionsAsync(ct).ConfigureAwait(false))
+        {
+            result = result.WithSecretsOf(
+                await catalog.GetRequestsBySessionAsync(session.Id, ct).ConfigureAwait(false),
+                await streams.GetStreamsBySessionAsync(session.Id, ct).ConfigureAwait(false));
+        }
+        return result;
+    }
+
+    /// <summary>The same with the stored secrets of another redactor.</summary>
+    public TrafficRedactor WithStoredSecretsOf(TrafficRedactor other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return new TrafficRedactor(other._stored, _learned, isLearning: false);
+    }
+
+    /// <summary>Redacts the path of a JSON field, such as <c>$.user.name</c>.</summary>
+    public string RedactFieldPath(string path) => RedactName(path);
 
     public CaptureSessionInfo Redact(CaptureSessionInfo session)
     {
@@ -101,9 +147,9 @@ public sealed partial class TrafficRedactor
         return request with
         {
             Url = RedactUrl(request.Url),
-            RequestHeaders = RedactHeaders(request.RequestHeaders),
+            RequestHeaders = RedactEach(request.RequestHeaders, RedactHeader),
             RequestBody = RedactBody(request.RequestBody, ContentTypeOf(request.RequestHeaders)),
-            ResponseHeaders = RedactHeaders(request.ResponseHeaders),
+            ResponseHeaders = RedactEach(request.ResponseHeaders, RedactHeader),
             ResponseBody = RedactBody(request.ResponseBody, ContentTypeOf(request.ResponseHeaders)),
             Tag = RedactOptional(request.Tag),
         };
@@ -115,7 +161,8 @@ public sealed partial class TrafficRedactor
         return stream with
         {
             Url = RedactUrl(stream.Url),
-            Metadata = new StreamMetadata(RedactFields(stream.Metadata.Properties)),
+            Metadata = new StreamMetadata(RedactEach(stream.Metadata.Properties, (name, value) =>
+                IsSecretField(name, value) ? Hide(value, Mark) : RedactAny(value, null, 1))),
             Frames = stream.Frames?.Select(f => f with
             {
                 TextPayload = RedactBody(f.TextPayload),
@@ -126,41 +173,62 @@ public sealed partial class TrafficRedactor
         };
     }
 
-    /// <summary>Endpoints whose paths differ only in a secret become one.</summary>
-    public IReadOnlyList<EndpointGroup> Redact(IEnumerable<EndpointGroup> groups) =>
-        [.. groups.GroupBy(g => Redact(g.Signature)).Select(same => new EndpointGroup(
-            same.Key,
-            same.Sum(g => g.ObservationCount),
-            same.Min(g => g.FirstSeen),
-            same.Max(g => g.LastSeen)))];
-
-    public EndpointSignature Redact(EndpointSignature signature)
+    /// <summary>An endpoint as it is shown, with the captured requests that it stands for.</summary>
+    internal sealed record Endpoint(EndpointGroup Group, IReadOnlyList<string> Originals, IReadOnlyList<CapturedRequest> Observed)
     {
-        ArgumentNullException.ThrowIfNull(signature);
-        var path = RedactPath(signature.NormalizedPath);
-        return path == signature.NormalizedPath ? signature : EndpointSignature.FromRequest(signature.Method, path);
+        public string Signature => Group.Signature.Normalized;
     }
 
-    /// <summary>A schema holds names and types only, except for the comments of a C# record, which quote captured values.</summary>
+    /// <summary>
+    /// The endpoints without secrets in their paths. The signature comes from the redacted URLs of the requests, so both
+    /// always agree. Endpoints become one only when their paths differ in nothing but a hidden secret.
+    /// </summary>
+    internal IReadOnlyList<Endpoint> RedactEndpoints(IEnumerable<EndpointGroup> groups, IReadOnlyList<CapturedRequest> requests)
+    {
+        var bySignature = EndpointShape.GroupBySignature(requests);
+        var parts = groups.SelectMany(group =>
+        {
+            var original = group.Signature.Normalized;
+            var shown = bySignature[original].GroupBy(r => EndpointNormalizer.Normalize(r.HttpMethod, RedactUrl(r.Url)), StringComparer.Ordinal).ToList();
+            return shown.Count == 0
+                ? [(Shown: $"{group.Signature.Method} {RedactPath(group.Signature.NormalizedPath)}", Original: original, Group: group, Observed: new List<CapturedRequest>())]
+                : shown.Select(s => (Shown: s.Key, Original: original, Group: shown.Count == 1 ? group : group with { ObservationCount = s.Count() }, Observed: s.ToList()));
+        });
+        return [.. parts.GroupBy(p => p.Shown, StringComparer.Ordinal).Select(same => new Endpoint(
+            new EndpointGroup(
+                same.First().Original == same.Key ? same.First().Group.Signature : SignatureOf(same.Key),
+                same.Sum(p => p.Group.ObservationCount),
+                same.Min(p => p.Group.FirstSeen),
+                same.Max(p => p.Group.LastSeen)),
+            [.. same.Select(p => p.Original).Distinct(StringComparer.Ordinal)],
+            [.. same.SelectMany(p => p.Observed)]))];
+    }
+
+    private static EndpointSignature SignatureOf(string normalized) =>
+        normalized.Split(' ', 2) is [var method, var path] ? EndpointSignature.FromRequest(method, path) : EndpointSignature.FromRequest("", normalized);
+
+    /// <summary>
+    /// A schema holds names and types only, except for the comments of a C# record, which quote captured values. A name is
+    /// hidden only when it is itself a secret.
+    /// </summary>
     public SchemaResult Redact(SchemaResult schema)
     {
         ArgumentNullException.ThrowIfNull(schema);
         return new SchemaResult(
-            RedactCode(schema.JsonSchema),
-            string.Join('\n', schema.CSharpRecord.Split('\n').Select(line => RedactSampleComment(line) + (line.EndsWith('\r') ? "\r" : ""))),
-            RedactCode(schema.OpenApiFragment),
-            [.. schema.Warnings.Select(RedactText)]);
+            RedactName(schema.JsonSchema),
+            string.Join('\n', schema.CSharpRecord.Split('\n').Select(line => RedactRecordLine(line.TrimEnd('\r')) + (line.EndsWith('\r') ? "\r" : ""))),
+            RedactName(schema.OpenApiFragment),
+            [.. schema.Warnings.Select(RedactName)]);
     }
 
-    public ReplayResult Redact(ReplayResult result)
+    /// <summary>
+    /// A comment such as <c>// string (low confidence) — sample: "x"</c>. The inferrer cuts long samples, so a secret can
+    /// have lost the form that it is known by. The word that was cut is hidden, whatever it is.
+    /// </summary>
+    private string RedactRecordLine(string line)
     {
-        ArgumentNullException.ThrowIfNull(result);
-        return result with
-        {
-            ResponseBody = RedactBody(result.ResponseBody),
-            Diffs = [.. result.Diffs.Select(d => new FieldDiff(
-                d.Path, RedactDifference(d.Path, d.Expected), RedactDifference(d.Path, d.Actual)))],
-        };
+        var comment = line.IndexOf(" // ", StringComparison.Ordinal);
+        return comment < 0 ? RedactName(line) : RedactName(line[..comment]) + RedactText(CutWord().Replace(line[comment..], Mark + "..."));
     }
 
     public ProjectConfig Redact(ProjectConfig config)
@@ -184,150 +252,21 @@ public sealed partial class TrafficRedactor
         {
             ".JSON" or ".HAR" => RedactBody(content, "application/json"),
             ".CS" => RedactCode(content),
+            ".HTML" => RedactBody(content, "text/html"),
             _ => RedactText(content),
         };
     }
 
-    /// <summary>Removes only stored secrets, from a document whose other content is already redacted.</summary>
-    public string RemoveStored(string document) => ReplaceKnown(document, NamedMark);
+    /// <summary>Removes only stored and learned secrets, from a document whose other content is already redacted.</summary>
+    public string RemoveKnown(string document) => ReplaceKnown(document);
 
-    // ── Headers ──────────────────────────────────────────────────────────────
-
-    private Dictionary<string, string> RedactHeaders(Dictionary<string, string> headers) =>
-        RedactEach(headers, RedactHeader);
-
-    private string RedactHeader(string name, string value)
-    {
-        var redacted = HeaderRedactor.RedactHeaderValue(name, value);
-        if (redacted != value)
-        {
-            LearnHeader(name, value);
-            return redacted;
-        }
-        // Browsers cannot set headers on a WebSocket, so some applications send the token as a protocol.
-        if (name.Equals("Sec-WebSocket-Protocol", StringComparison.OrdinalIgnoreCase))
-            return string.Join(", ", value.Split(',', StringSplitOptions.TrimEntries).Select(p => p.Length >= 16 && LooksGenerated(p) ? Hide(p, HeaderMark) : RedactValue(p)));
-        return IsUnsureSecret(SecretNames.Of(name), value) ? Hide(value, HeaderMark) : RedactValue(value);
-    }
-
-    private void LearnHeader(string name, string value)
-    {
-        if (_found is null)
-            return;
-        if (SecretNames.Of(name) == NameKind.Cookie)
-        {
-            foreach (var pair in value.Split(';', StringSplitOptions.TrimEntries))
-                Learn(pair[(pair.IndexOf('=', StringComparison.Ordinal) + 1)..]);
-        }
-        else
-        {
-            Learn(value[(value.IndexOf(' ', StringComparison.Ordinal) + 1)..]);
-        }
-    }
-
-    private Dictionary<string, string> RedactFields(Dictionary<string, string> fields) =>
-        RedactEach(fields, RedactField);
-
-    private Dictionary<string, string> RedactEach(Dictionary<string, string> fields, Func<string, string, string> redact)
-    {
-        var result = new Dictionary<string, string>(fields.Comparer);
-        foreach (var (name, value) in fields)
-            result[RedactName(name)] = redact(name, value); // Two names that were secrets can become the same.
-        return result;
-    }
-
-    private string RedactField(string name, string value) =>
-        IsSecretValue(SecretNames.Of(name), value) ? Hide(value, Mark) : RedactValue(value);
-
-    private static string? ContentTypeOf(Dictionary<string, string> headers) =>
-        headers.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
-
-    // ── URLs ─────────────────────────────────────────────────────────────────
-
-    /// <summary>Hides user info, and secrets in the path, the query and the fragment. The rest stays as it is.</summary>
     [SuppressMessage("Design", "CA1054:URI-like parameters should not be strings", Justification = "Captured text, which may not be a valid URI.")]
     [SuppressMessage("Design", "CA1055:URI-like return values should not be strings", Justification = "Captured text, which may not be a valid URI.")]
     public string RedactUrl(string url)
     {
         ArgumentNullException.ThrowIfNull(url);
-
-        var fragmentAt = url.IndexOf('#', StringComparison.Ordinal);
-        var fragment = fragmentAt < 0 ? "" : url[(fragmentAt + 1)..];
-        var rest = fragmentAt < 0 ? url : url[..fragmentAt];
-        var queryAt = rest.IndexOf('?', StringComparison.Ordinal);
-        var query = queryAt < 0 ? "" : rest[(queryAt + 1)..];
-        rest = queryAt < 0 ? rest : rest[..queryAt];
-
-        var schemeEnd = rest.IndexOf("://", StringComparison.Ordinal);
-        var pathAt = schemeEnd < 0 ? 0 : rest.IndexOf('/', schemeEnd + 3);
-        var origin = pathAt < 0 ? rest : rest[..pathAt];
-        if (schemeEnd >= 0 && origin.LastIndexOf('@') is var at && at > schemeEnd)
-        {
-            Learn(Uri.UnescapeDataString(origin[(origin.IndexOf(':', schemeEnd + 3) is var colon && colon > 0 && colon < at ? colon + 1 : schemeEnd + 3)..at]));
-            origin = string.Concat(origin.AsSpan(0, schemeEnd + 3), UrlMark, origin.AsSpan(at));
-        }
-
-        var result = new StringBuilder(origin);
-        if (pathAt >= 0)
-            result.Append(RedactPath(rest[pathAt..]));
-        if (queryAt >= 0)
-            result.Append('?').Append(RedactParameters(query));
-        if (fragmentAt >= 0)
-            result.Append('#').Append(RedactFragment(fragment));
-        return ReplaceKnown(result.ToString(), _ => UrlMark);
+        return RedactUrl(url, 0);
     }
-
-    /// <summary>A fragment can be a route with parameters, or parameters only, as when a sign-in returns a token.</summary>
-    private string RedactFragment(string fragment)
-    {
-        var queryAt = fragment.IndexOf('?', StringComparison.Ordinal);
-        if (queryAt >= 0)
-            return RedactPath(fragment[..queryAt]) + "?" + RedactParameters(fragment[(queryAt + 1)..]);
-        return fragment.Contains('=', StringComparison.Ordinal) ? RedactParameters(fragment) : RedactPath(fragment);
-    }
-
-    private string RedactPath(string path)
-    {
-        var segments = path.Split('/');
-        for (var i = 0; i < segments.Length; i++)
-        {
-            var segment = Uri.UnescapeDataString(segments[i]);
-            if (segment.Length < KnownSecrets.MinLength || !IsSecretSegment(segment, i > 0 ? segments[i - 1] : ""))
-                continue;
-            Learn(segment);
-            // An id stays an id, because the endpoint of a request is found by the ids in its path.
-            segments[i] = IdSegment().IsMatch(segment) ? HexDigit().Replace(segment, "0") : UrlMark;
-        }
-        return string.Join('/', segments);
-    }
-
-    private bool IsSecretSegment(string segment, string before)
-    {
-        if (segment == UrlMark || segment[0] == '{')
-            return false;
-        if (ReplaceKnown(segment, _ => Mark) != segment || SecretRedactor.Redact(segment) != segment || LongToken().IsMatch(segment))
-            return true;
-        return segment.Length >= 16 && SecretParent().IsMatch(before) && segment.Any(char.IsDigit) && !segment.Any(char.IsWhiteSpace) && !FileName().IsMatch(segment);
-    }
-
-    /// <summary>Parameters of a query or a form. Names, order and separators stay.</summary>
-    private string RedactParameters(string parameters) =>
-        Parameter().Replace(parameters, m =>
-        {
-            var value = Decode(m.Groups["value"].Value);
-            if (!m.Groups["name"].Success)
-                return IsSecretSegment(value.PadRight(1), "") ? Hide(value, UrlMark) : m.Value;
-
-            var name = Decode(m.Groups["name"].Value);
-            if (IsSecretValue(SecretNames.Of(name, isParameter: true), value))
-                return $"{m.Groups["name"].Value}={Hide(value, UrlMark)}";
-            var redacted = RedactValue(value);
-            return redacted == value ? m.Value : $"{m.Groups["name"].Value}={Uri.EscapeDataString(redacted)}";
-        });
-
-    private static string Decode(string parameter) => Uri.UnescapeDataString(parameter.Replace('+', ' '));
-
-    // ── Bodies ───────────────────────────────────────────────────────────────
 
     /// <summary>
     /// Redacts a request body, response body or stream message. A body that is not text is replaced as a whole, because
@@ -338,22 +277,23 @@ public sealed partial class TrafficRedactor
     {
         if (string.IsNullOrEmpty(body))
             return body;
-
-        // SignalR ends each JSON message with this character.
-        if (body.Contains('\u001e', StringComparison.Ordinal))
-            return string.Join('\u001e', body.Split('\u001e').Select(part => RedactBody(part, contentType)));
-
-        if (RedactJson(body) is { } json)
-            return json;
-        if (BinaryType().IsMatch(contentType ?? "") || IsBinary(body))
-            return $"REDACTED: binary content, {body.Length} characters, not searched for credentials";
-
-        var redacted = FormType().IsMatch(contentType ?? "") || Form().IsMatch(body) ? RedactParameters(body) : RedactText(body);
+        var redacted = RedactAny(body, contentType, 0);
         // A body that begins with "[" would be taken for JSON.
         return redacted.StartsWith("[REDACTED", StringComparison.Ordinal) && !body.StartsWith('[')
             ? HeadMark().Replace(redacted, "REDACTED", 1)
             : redacted;
     }
+
+    /// <summary>Redacts text in which secrets are found by the names next to them: messages, Markdown, YAML.</summary>
+    public string RedactText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return LooksLikeMarkup().IsMatch(text) ? RedactMarkup(text, isXml: false, 0) : RedactPlain(text, 0);
+    }
+
+    private string? RedactOptional(string? value) => value is null ? null : RedactAny(value, null, 1);
+
+    private string RedactCode(string code) => SecretRedactor.RedactCode(ReplaceKnown(code));
 
     private byte[] RedactBytes(byte[] payload)
     {
@@ -369,108 +309,107 @@ public sealed partial class TrafficRedactor
         return Encoding.UTF8.GetBytes(RedactBody(text));
     }
 
+    // ── The format of a text ─────────────────────────────────────────────────
+
+    /// <summary>Decides once what a text is, and hands it to one reader.</summary>
+    private string RedactAny(string text, string? contentType, int depth)
+    {
+        // Too short for a known form, and without a sign that could stand between a name and a value.
+        if (text.Length < 12 && contentType is null && text.AsSpan().IndexOfAny(Signs) < 0 && !IsBinary(text))
+            return ReplaceKnown(text);
+        if (depth > MaxDepth)
+            return Mark;
+
+        // SignalR ends each JSON message with this character.
+        if (text.Contains('\u001e', StringComparison.Ordinal))
+            return string.Join('\u001e', text.Split('\u001e').Select(part => RedactAny(part, contentType, depth + 1)));
+        if (RedactJson(text, depth) is { } json)
+            return json;
+
+        var type = contentType ?? "";
+        if (BinaryType().IsMatch(type) || IsBinary(text))
+            return $"REDACTED: binary content, {text.Length} characters, not searched for credentials";
+        if (EventStream().IsMatch(text))
+            return RedactEvents(text, depth);
+        if (MessageStart().IsMatch(text))
+            return RedactMessage(text, depth);
+        if (text.StartsWith("--", StringComparison.Ordinal) && PartStart().IsMatch(text))
+            return RedactParts(text, depth);
+        if (FormType().IsMatch(type) || Form().IsMatch(text))
+            return RedactParameters(ReplaceKnown(text, UrlMark), depth);
+        if (WholeUrl().IsMatch(text))
+            return RedactUrl(text, depth);
+        if (Escaped().IsMatch(text))
+        {
+            var decoded = Uri.UnescapeDataString(text);
+            var redacted = decoded == text ? text : RedactAny(decoded, null, depth + 1);
+            return redacted == decoded ? KnownForms.Replace(ReplaceKnown(text), Mark) : Uri.EscapeDataString(redacted);
+        }
+        if (MarkupType().IsMatch(type) || LooksLikeMarkup().IsMatch(text))
+            return RedactMarkup(text, isXml: type.Contains("xml", StringComparison.OrdinalIgnoreCase) && !type.Contains("html", StringComparison.OrdinalIgnoreCase), depth);
+        return RedactPlain(text, depth, isScript: type.Contains("script", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static readonly SearchValues<char> Signs = SearchValues.Create("=:<\"%&{[|/");
+
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static bool IsBinary(string text) =>
         text.Any(c => c < ' ' && c is not ('\t' or '\r' or '\n' or '\f' or '\u001b')) || text.Count(c => c == '\uFFFD') * 50 > text.Length;
 
-    /// <summary>The value of one field, which can itself be JSON or a URL.</summary>
-    private string RedactValue(string value)
+    // ── Headers and names ────────────────────────────────────────────────────
+
+    private string RedactHeader(string name, string value)
     {
-        if (value.Length == 0)
-            return value;
-        // Nothing that is found by its form is this short, and a name needs a separator.
-        if (value.Length < 16 && value.AsSpan().IndexOfAny("=:<\"") < 0)
-            return ReplaceKnown(value, NamedMark);
-        if (value.TrimStart() is ['{' or '[', ..] && RedactJson(value) is { } json)
-            return json;
-        return WholeUrl().IsMatch(value) ? RedactUrl(value) : RedactText(value);
+        if (HeaderRedactor.IsSecret(name, value))
+        {
+            LearnHeader(name, value);
+            return HeaderMark;
+        }
+        // Browsers cannot set headers on a WebSocket, so some applications send the token as a protocol.
+        if (name.Equals("Sec-WebSocket-Protocol", StringComparison.OrdinalIgnoreCase))
+            return string.Join(", ", value.Split(',', StringSplitOptions.TrimEntries).Select(p => p.Length >= 16 && SecretValues.LooksRandom(p) ? Hide(p, HeaderMark) : RedactAny(p, null, 1)));
+        // "json" can be a stored secret, and still be a part of this type.
+        return name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) || name.Equals("Accept", StringComparison.OrdinalIgnoreCase)
+            ? RedactName(value)
+            : RedactAny(value, null, 1);
     }
 
-    private string? RedactOptional(string? value) => value is null ? null : RedactText(value);
-
-    /// <summary>Redacts text in which secrets are found by the names next to them: messages, HTML, Markdown, YAML.</summary>
-    public string RedactText(string text)
+    private void LearnHeader(string name, string value)
     {
-        ArgumentNullException.ThrowIfNull(text);
-
-        text = ReplaceKnown(text, NamedMark);
-        text = FormPart().Replace(text, m => HidePart(m, SecretNames.Of(m.Groups["name"].Value, isParameter: true), Mark));
-        text = HeaderLine().Replace(text, m =>
-            m.Groups["cookie"].Success && !m.Groups["value"].Value.Contains('=', StringComparison.Ordinal) ? m.Value : HidePart(m, NameKind.Secret, Mark));
-        text = Line().Replace(text, m => m.Groups["value"].Value.Contains(' ', StringComparison.Ordinal) ? m.Value : HidePart(m, SecretNames.Of(m.Groups["name"].Value), Mark));
-        text = HtmlTag().Replace(text, RedactTag);
-        text = UrlInText().Replace(text, m => RedactUrl(m.Value));
-        text = QuotedPair().Replace(text, m => HidePart(m, SecretNames.Of(m.Groups["name"].Value), m.Groups["number"].Success ? "0" : Mark));
-        text = Assignment().Replace(text, m => Call().IsMatch(m.Groups["value"].Value) ? m.Value : HidePart(m, SecretNames.Of(m.Groups["name"].Value, isParameter: true), Mark));
-        text = MediaKey().Replace(text, Mark);
-        return SecretRedactor.Redact(text);
+        if (!_isLearning)
+            return;
+        if (SecretNames.Of(name) == NameKind.Cookie)
+        {
+            var pairs = value.Split(';', StringSplitOptions.TrimEntries);
+            // After the first pair, Set-Cookie has attributes such as Path.
+            foreach (var pair in name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase) ? pairs[..1] : pairs)
+                Learn(pair[(pair.IndexOf('=', StringComparison.Ordinal) + 1)..].Trim('"'));
+        }
+        else
+        {
+            Learn(value[(value.IndexOf(' ', StringComparison.Ordinal) + 1)..]);
+        }
     }
 
-    private string RedactCode(string code) => SecretRedactor.RedactCode(ReplaceKnown(code, NamedMark));
-
-    private string RedactTag(Match tag)
+    private Dictionary<string, string> RedactEach(Dictionary<string, string> fields, Func<string, string, string> redact)
     {
-        var name = TagName().Match(tag.Value).Groups["name"].Value;
-        var isPassword = PasswordInput().IsMatch(tag.Value);
-        return isPassword || SecretNames.Of(name, isParameter: true) is not NameKind.Ordinary
-            ? TagValue().Replace(tag.Value, m => HidePart(m, isPassword ? NameKind.Secret : SecretNames.Of(name, isParameter: true), Mark))
-            : tag.Value;
+        var result = new Dictionary<string, string>(fields.Comparer);
+        foreach (var (name, value) in fields)
+            result[RedactName(name)] = redact(name, value); // Two names that were secrets can become the same.
+        return result;
     }
 
-    /// <summary>
-    /// A comment such as <c>// string (low confidence) — sample: "x"</c>. The inferrer cuts long samples, so a secret can
-    /// have lost the form that it is known by. The word that was cut is hidden, whatever it is.
-    /// </summary>
-    private string RedactSampleComment(string line)
-    {
-        line = RedactCode(line.TrimEnd('\r'));
-        var comment = line.IndexOf(" // ", StringComparison.Ordinal);
-        return comment < 0 ? line : line[..comment] + RedactText(CutWord().Replace(line[comment..], Mark + "..."));
-    }
-
-    private string? RedactDifference(string path, string? value)
-    {
-        if (value is null)
-            return null;
-        var name = path[(path.LastIndexOf('.') + 1)..];
-        return IsSecretValue(SecretNames.Of(name), value.Trim('"')) ? Mark : RedactBody(value);
-    }
-
-    // ── Decisions ────────────────────────────────────────────────────────────
-
-    private static bool IsSecretValue(NameKind kind, string value) => kind switch
-    {
-        NameKind.Secret => !IsEmptyOrHidden(value),
-        NameKind.Cookie => value.Contains('=', StringComparison.Ordinal) || LooksGenerated(value),
-        _ => IsUnsureSecret(kind, value),
-    };
-
-    private static bool IsUnsureSecret(NameKind kind, string value) => kind switch
-    {
-        NameKind.Unsure => LooksGenerated(value),
-        NameKind.Unlikely => value.Length >= 16 && LooksGenerated(value) && value.Any(char.IsUpper) && value.Any(char.IsLower) && value.Any(char.IsDigit),
-        _ => false,
-    };
-
-    private static bool LooksGenerated(string value) =>
-        value.Length >= 8 && !IsEmptyOrHidden(value) && !value.Any(char.IsWhiteSpace)
-        && value.Any(char.IsLetterOrDigit)
-        && (value.Any(char.IsDigit) || (value.Length >= 12 && value.Any(char.IsUpper) && value.Any(char.IsLower)));
-
-    private static bool IsEmptyOrHidden(string value) =>
-        string.IsNullOrWhiteSpace(value) || value == UrlMark || NoValue().IsMatch(value);
+    private static string? ContentTypeOf(Dictionary<string, string> headers) =>
+        headers.FirstOrDefault(h => h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value;
 
     /// <summary>A name is only changed when it is itself a secret.</summary>
-    private string RedactName(string name)
-    {
-        var redacted = ReplaceKnown(name, NamedMark);
-        return name.Length < 16 ? redacted : SecretRedactor.Redact(redacted);
-    }
+    private string RedactName(string name) => KnownForms.Replace(_known.Value.Replace(name, _ => UrlMark, inNames: true), UrlMark);
 
-    private string ReplaceKnown(string text, Func<string, string> mark) => _known.Replace(text, mark);
+    // ── Hiding ───────────────────────────────────────────────────────────────
 
-    private static string NamedMark(string name) => name.Length == 0 ? Mark : $"[REDACTED:{name}]";
+    private string ReplaceKnown(string text, string? mark = null) =>
+        _known.Value.Replace(text, name => mark ?? (name.Length == 0 ? Mark : $"[REDACTED:{name}]"));
 
     private string Hide(string value, string mark)
     {
@@ -478,27 +417,22 @@ public sealed partial class TrafficRedactor
         return mark;
     }
 
-    private string HidePart(Match match, NameKind kind, string mark)
-    {
-        var value = match.Groups["value"];
-        if (!IsSecretValue(kind, value.Value))
-            return match.Value;
-        Learn(value.Value);
-        var start = value.Index - match.Index;
-        return string.Concat(match.ValueSpan[..start], mark, match.ValueSpan[(start + value.Length)..]);
-    }
-
-    /// <summary>Only what looks generated, so that a password such as "password" does not disappear from all texts.</summary>
+    /// <summary>Remembers a secret in the form that it has here and without URL escapes.</summary>
     private void Learn(string value)
     {
-        if (_found is not null && value.Length is >= 12 and <= 8192 && value.Any(char.IsDigit) && value.Any(char.IsLetter) && !value.Any(char.IsWhiteSpace))
+        if (!_isLearning || value.Length > 3 * 8192)
+            return;
+        var decoded = value.Contains('%', StringComparison.Ordinal) ? Uri.UnescapeDataString(value) : value;
+        foreach (var form in decoded == value ? [value] : (string[])[value, decoded])
         {
-            lock (_found)
-                _found.Add(value);
+            if (!SecretValues.CanBeLearned(form))
+                continue;
+            lock (_learned)
+                _learned.Add(form);
         }
     }
 
-    // ── Patterns: repetitions are bounded or atomic, because the text is untrusted ──────────────────────────────────
+    // ── Patterns: repetitions are bounded or cannot start again, because the text is untrusted ─────────────────────
 
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture;
 
@@ -508,27 +442,7 @@ public sealed partial class TrafficRedactor
     [GeneratedRegex(@"^\[REDACTED[^\]]*\]", Options)]
     private static partial Regex HeadMark();
 
-    /// <summary>The same ids that <see cref="EndpointSignature"/> replaces with <c>{id}</c>.</summary>
-    [GeneratedRegex(@"^(\d+|[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex IdSegment();
-
-    [GeneratedRegex("[0-9A-Fa-f]", Options)]
-    private static partial Regex HexDigit();
-
-    /// <summary>32 characters or more with both cases and digits, and not a file name. Hex hashes and GUIDs are ids.</summary>
-    [GeneratedRegex(@"^(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=[^0-9]*[0-9][^0-9]*[0-9])(?!.*\.[a-z0-9]{1,5}$)[A-Za-z0-9_\-.~+=:]{32,}$", Options)]
-    private static partial Regex LongToken();
-
-    [GeneratedRegex("token|reset|verif|confirm|invit|activat|magic|unsubscribe|secret|password|key|hook", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex SecretParent();
-
-    [GeneratedRegex(@"\.[A-Za-z][A-Za-z0-9]{0,4}$", Options)]
-    private static partial Regex FileName();
-
-    [GeneratedRegex(@"(?<=^|[&;])(?:(?<name>[^=&;]*)=)?(?<value>[^&;]+)", Options)]
-    private static partial Regex Parameter();
-
-    [GeneratedRegex(@"^[^=&\s""'<>{}:/]{1,100}=[^&\s]*(?>&[^=&\s]{1,100}=[^&\s]*)*$", Options)]
+    [GeneratedRegex(@"^[^=&\s""'<>{}:/]{1,100}=(?!=|$)[^&\s]*(?>&[^=&\s]{1,100}=[^&\s]*)*$", Options)]
     private static partial Regex Form();
 
     [GeneratedRegex("^application/x-www-form-urlencoded", Options | RegexOptions.IgnoreCase)]
@@ -537,52 +451,28 @@ public sealed partial class TrafficRedactor
     [GeneratedRegex(@"^(?:image/(?!svg)|audio/(?!.*mpegurl)|video/|font/|application/(?:octet-stream|pdf|zip|wasm|(?:x-|vnd\.google\.)?protobuf|grpc))", Options | RegexOptions.IgnoreCase)]
     private static partial Regex BinaryType();
 
-    [GeneratedRegex(@"^(?:[A-Za-z][A-Za-z0-9+.\-]{1,20}://|/)[^\s""'<>]*$", Options)]
+    [GeneratedRegex("[/+](?:html|xml)", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex MarkupType();
+
+    [GeneratedRegex(@"^\s*<[A-Za-z!?]|</[A-Za-z][A-Za-z0-9:_-]{0,60}>|<(?:input|meta)\s", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex LooksLikeMarkup();
+
+    [GeneratedRegex(@"^\s*(?:data|event):", Options)]
+    private static partial Regex EventStream();
+
+    [GeneratedRegex(@"^(?:[A-Z]{3,20} [^\s]{1,8000} (?:HTTP|SIP)/[0-9]|(?:HTTP|SIP)/[0-9.]{1,5} [0-9]{3})", Options)]
+    private static partial Regex MessageStart();
+
+    [GeneratedRegex(@"^--[^\r\n]{1,200}\r?\nContent-", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex PartStart();
+
+    [GeneratedRegex(@"^(?:[A-Za-z][A-Za-z0-9+.\-]{0,20}://|/)[^\s""'<>]*$", Options)]
     private static partial Regex WholeUrl();
 
-    [GeneratedRegex(@"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s""'<>\\`|)\]]+", Options)]
-    private static partial Regex UrlInText();
-
-    /// <summary>A header in a SIP message or in a report. The whole line is hidden, because a scheme has several parts.</summary>
-    [GeneratedRegex(@"^[ \t>*`\-]{0,40}(?:(?:Proxy-)?Authorization|(?<cookie>(?:Set-)?Cookie))[*`]{0,3}:[ \t]{0,10}(?<value>[^\r\n`]+)", Options | RegexOptions.Multiline | RegexOptions.IgnoreCase)]
-    private static partial Regex HeaderLine();
-
-    /// <summary>A line such as a list item of a report or a YAML field.</summary>
-    [GeneratedRegex(@"^[ \t>*`\-]{0,40}(?<name>[A-Za-z][A-Za-z0-9_\-]{0,80})[*`""]{0,3}:[ \t]{1,10}[""'`]?(?<value>[^\r\n`""']+)", Options | RegexOptions.Multiline)]
-    private static partial Regex Line();
-
-    [GeneratedRegex(@"""(?<name>(?>(?:[^""\\\r\n]|\\.){1,100}))""\s{0,10}:\s{0,10}(?:""(?<value>(?>(?:[^""\\]|\\.)*))""?|(?<number>(?<value>-?[0-9][0-9.eE+\-]*)))", Options)]
-    private static partial Regex QuotedPair();
-
-    [GeneratedRegex(@"(?<![\w.\-\[\]])(?<name>[A-Za-z_][\w.\-\[\]]{0,80})\s{0,5}=\s{0,5}[""']?(?<value>[^\s""'&;,<>=][^\s""'&;,<>]*)", Options)]
-    private static partial Regex Assignment();
-
-    [GeneratedRegex(@"^[\w.$]+\(", Options)]
-    private static partial Regex Call();
-
-    /// <summary>One field of a multipart form.</summary>
-    [GeneratedRegex(@"name=""(?<name>[^""\r\n]{1,100})""[^\r\n]{0,300}(?:\r?\n[^\r\n]{1,300}){0,5}\r?\n\r?\n(?<value>[^\r\n]+)", Options)]
-    private static partial Regex FormPart();
-
-    [GeneratedRegex(@"<(?:input|meta)\s[^<>]{0,4000}>", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex HtmlTag();
-
-    [GeneratedRegex(@"\s(?:name|id|property)\s{0,3}=\s{0,3}[""']?(?<name>[^""'\s>]{1,100})", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex TagName();
-
-    [GeneratedRegex(@"\s(?:value|content)\s{0,3}=\s{0,3}(?:""(?<value>[^""]*)""|'(?<value>[^']*)'|(?<value>[^\s""'>]+))", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex TagValue();
-
-    [GeneratedRegex(@"\stype\s{0,3}=\s{0,3}[""']?password", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex PasswordInput();
-
-    /// <summary>The key of an SRTP stream in SDP.</summary>
-    [GeneratedRegex(@"(?<=\binline:)[A-Za-z0-9+/=]{20,}", Options)]
-    private static partial Regex MediaKey();
+    /// <summary>One word with URL escapes, and with nothing that another reader could use.</summary>
+    [GeneratedRegex(@"^(?=[^%]*%[0-9A-Fa-f]{2})[^\s=:?&{}""'<>]+$", Options)]
+    private static partial Regex Escaped();
 
     [GeneratedRegex(@"[^\s""]+\.\.\.(?=""?$)", Options)]
     private static partial Regex CutWord();
-
-    [GeneratedRegex(@"^(?:\[REDACTED[^\]]*\]|<REDACTED[^>]*>|null|none|true|false|required|optional|string|\*+)$", Options | RegexOptions.IgnoreCase)]
-    private static partial Regex NoValue();
 }

@@ -164,11 +164,29 @@ internal static class ExportCommand
     internal static Task<TrafficRedactor> CreateRedactorAsync(IServiceProvider services) =>
         TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>(), services.GetService<IProjectStore>());
 
+    /// <summary>For files of a project: these do not say which session they are from, so the secrets of all are looked for.</summary>
+    internal static async Task<TrafficRedactor> CreateRedactorForFilesAsync(IServiceProvider services)
+    {
+        var redactor = await CreateRedactorAsync(services).ConfigureAwait(false);
+        if (services.GetService<CatalogDbContext>() is { } db)
+        {
+            // A project from an APK has no catalog, and this must not create one.
+            if (!File.Exists(db.Database.GetDbConnection().DataSource))
+                return redactor;
+            await db.Database.MigrateAsync().ConfigureAwait(false);
+        }
+        return services.GetService<IEndpointCatalog>() is { } catalog && services.GetService<IStreamCatalog>() is { } streams
+            ? await redactor.WithSecretsOfAsync(catalog, streams).ConfigureAwait(false)
+            : redactor;
+    }
+
     /// <summary>Says how much was hidden, and what a reader still has to check.</summary>
     internal static string DescribeRedaction(string output, TrafficRedactor redactor)
     {
         var count = TrafficRedactor.CountHidden(output);
-        var ignored = redactor.IgnoredSecrets == 0 ? "" : $" {redactor.IgnoredSecrets} stored secret(s) are too short to be looked for.";
+        var ignored = redactor.IgnoredSecrets > 0 ? $" {redactor.IgnoredSecrets} stored secret(s) are not looked for, because they are too short or only the address of a server."
+            : redactor.HasStoredSecrets ? ""
+            : " No secrets are stored with 'iaet secrets set' in the projects of this folder.";
         return $"{count} {(count == 1 ? "place shows" : "places show")} that a credential was hidden.{ignored} Read the result before you share it: secrets without a known name or form, and personal data, are not hidden.";
     }
 
@@ -200,7 +218,7 @@ internal static class ExportCommand
                 throw new CliException($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.");
 
             var report = (await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false))
-                .RemoveStored(NativeReportGenerator.Generate(config.DisplayName, knowledge));
+                .RemoveKnown(NativeReportGenerator.Generate(config.DisplayName, knowledge));
             if (outputPath == "-")
             {
                 Console.Write(report);
@@ -288,7 +306,7 @@ internal static class ExportCommand
             Directory.CreateDirectory(outputDir);
 
             // Redacted as a whole before anything is cut off, because half a secret is not recognized.
-            var redactor = await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false);
+            var redactor = await CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
             async Task<string> ReadAsync(string directory, string file) =>
                 redactor.RedactFile(file, await File.ReadAllTextAsync(Path.Combine(directory, file)).ConfigureAwait(false));
 
@@ -470,7 +488,7 @@ internal static class ExportCommand
             sb.AppendLine("Generate the complete client code now.");
 
             var outputPath = Path.Combine(outputDir, "smart-client-prompt.md");
-            var prompt = redactor.RemoveStored(sb.ToString());
+            var prompt = redactor.RemoveKnown(sb.ToString());
             await File.WriteAllTextAsync(outputPath, prompt).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
             Console.WriteLine(DescribeRedaction(prompt, redactor));

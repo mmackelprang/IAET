@@ -26,7 +26,7 @@ public sealed class TrafficRedactorTests
     [InlineData("""{"cookies":{"SID":"fake"}}""", """{"cookies":{"SID":"[REDACTED]"}}""")]
     [InlineData("""{"body":"{\"password\":\"fake\"}"}""", """{"body":"{\"password\":\"[REDACTED]\"}"}""")]
     [InlineData("""{"next":"https://x.test/a?access_token=fake&page=2"}""", """{"next":"https://x.test/a?access_token=REDACTED_SECRET&page=2"}""")]
-    [InlineData(")]}'\n\n[[\"password=fake\"]]", ")]}'\n\n[[\"password=[REDACTED]\"]]")]
+    [InlineData(")]}'\n\n[[\"password=fake\"]]", ")]}'\n\n[[\"password=REDACTED_SECRET\"]]")]
     [InlineData("{\"token\":\"fake\"}\n{\"token\":\"fake\"}\n", "{\"token\":\"[REDACTED]\"}\n{\"token\":\"[REDACTED]\"}\n")]
     [InlineData("42[\"auth\",{\"token\":\"fake\"}]", "42[\"auth\",{\"token\":\"[REDACTED]\"}]")]
     [InlineData("{\"token\":\"fake\"}\u001e", "{\"token\":\"[REDACTED]\"}\u001e")]
@@ -96,7 +96,7 @@ public sealed class TrafficRedactorTests
     {
         var headers = new Dictionary<string, string> { ["eyJmYWtlIjoxfQ.eyJmYWtlIjoxfQ.x"] = "1", ["eyJmYWtlIjoyfQ.eyJmYWtlIjoyfQ.x"] = "2" };
 
-        _redactor.Redact(Request("https://x.test/a", headers)).RequestHeaders.Keys.Should().Equal("[REDACTED]");
+        _redactor.Redact(Request("https://x.test/a", headers)).RequestHeaders.Keys.Should().Equal("REDACTED_SECRET");
     }
 
     [Fact]
@@ -114,7 +114,10 @@ public sealed class TrafficRedactorTests
     [InlineData("Set-Cookie", "a=fake; Path=/", "<REDACTED>")]
     [InlineData("Location", "https://x.test/cb?code=fakeFake1234", "https://x.test/cb?code=REDACTED_SECRET")]
     [InlineData("Sec-WebSocket-Protocol", "graphql-ws, fakeFake0123456789", "graphql-ws, <REDACTED>")]
-    [InlineData("WWW-Authenticate", "Bearer realm=\"x\"", "<REDACTED>")]
+    [InlineData("WWW-Authenticate", "Bearer realm=\"x\"", "Bearer realm=\"x\"")]
+    [InlineData("Access-Control-Allow-Credentials", "true", "true")]
+    [InlineData("X-RateLimit-Remaining-Tokens", "149984", "149984")]
+    [InlineData("anthropic-ratelimit-tokens-remaining", "100", "100")]
     [InlineData("ETag", "\"33a64df551425fcc55e4d42a148795d9f25f89d4\"", "\"33a64df551425fcc55e4d42a148795d9f25f89d4\"")]
     [InlineData("X-Request-Id", "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "3f2504e0-4f89-41d3-9a0c-0305e82c3301")]
     public void Headers_are_hidden_by_name_or_by_what_they_hold(string name, string value, string expected) =>
@@ -174,15 +177,17 @@ public sealed class TrafficRedactorTests
     [Fact]
     public void Requests_and_endpoints_still_match_after_redaction()
     {
-        string[] paths = ["/reset/fakefake0123456789xyz/a", "/reset/otherfake0123456789/a", "/verify/0a1b2c3d4e5f0a1b2c3d", "/users/7", "/a%2Fb/c"];
+        string[] paths = ["/reset/fakefake0123456789xyz/a", "/reset/otherfake0123456789/a", "/verify/0a1b2c3d4e5f0a1b2c3d", "/users/7", "/a%2Fb/c",
+            "/login?token=fakeLearned123", "/u/fakeLearned123", "/hook/T0STORED9/B0STORED9/fakeslash99/run"];
         var requests = paths.Select(p => Request("https://x.test" + p)).ToList();
-        var groups = requests.Select(r => new EndpointGroup(EndpointSignature.FromRequest("GET", new Uri(r.Url).AbsolutePath), 1, r.Timestamp, r.Timestamp));
+        var redactor = new TrafficRedactor([new("HOOK", "T0STORED9/B0STORED9/fakeslash99")]).WithSecretsOf(requests, []);
 
-        var redacted = _redactor.Redact(groups);
-        var observed = EndpointShape.GroupBySignature([.. requests.Select(_redactor.Redact)]);
+        var endpoints = redactor.RedactEndpoints(Groups(requests), requests);
+        var observed = EndpointShape.GroupBySignature([.. requests.Select(redactor.Redact)]);
 
-        redacted.Should().HaveCount(4, "the two reset links are one endpoint");
-        redacted.Should().AllSatisfy(g => observed[g.Signature.Normalized].Should().HaveCount(g.ObservationCount));
+        endpoints.Select(e => e.Signature).Should().BeEquivalentTo(
+            "GET /reset/REDACTED_SECRET/a", "GET /verify/{id}", "GET /users/{id}", "GET /a%2Fb/c", "GET /login", "GET /u/REDACTED_SECRET", "GET /hook/REDACTED_SECRET/run");
+        endpoints.Should().AllSatisfy(e => observed[e.Signature].Should().HaveCount(e.Group.ObservationCount));
     }
 
     [Fact]
@@ -236,8 +241,12 @@ public sealed class TrafficRedactorTests
         redacted.RootElement.GetProperty("list")[0].GetProperty("secret").EnumerateArray().Select(e => e.ValueKind)
             .Should().Equal(JsonValueKind.String, JsonValueKind.Number, JsonValueKind.Null);
         redacted.RootElement.GetProperty("é").GetString().Should().Be("ü");
-        redacted.RootElement.EnumerateObject().Last().Name.Should().Be("[REDACTED]");
+        redacted.RootElement.EnumerateObject().Last().Name.Should().Be("REDACTED_SECRET");
     }
+
+    private static IEnumerable<EndpointGroup> Groups(IEnumerable<CapturedRequest> requests) => requests
+        .GroupBy(r => EndpointSignature.FromRequest("GET", new Uri(r.Url).AbsolutePath))
+        .Select(g => new EndpointGroup(g.Key, g.Count(), g.First().Timestamp, g.First().Timestamp));
 
     private static CapturedRequest Request(string url, Dictionary<string, string>? headers = null, string? response = null) => new()
     {

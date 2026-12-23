@@ -23,7 +23,7 @@ internal static class ReplayApi
                 try
                 {
                     var result = await replayEngine.ReplayAsync(request, ct).ConfigureAwait(false);
-                    return Results.Ok(await redacted.RedactAsync(request.SessionId, result, ct).ConfigureAwait(false));
+                    return Results.Ok(await redacted.RedactAsync(request, result, ct).ConfigureAwait(false));
                 }
                 catch (HttpRequestException)
                 {

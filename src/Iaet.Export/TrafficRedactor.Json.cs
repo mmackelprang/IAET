@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using Iaet.Export.Generators;
 
 namespace Iaet.Export;
 
@@ -18,21 +17,36 @@ public sealed partial class TrafficRedactor
 
     private static readonly SearchValues<char> PrefixCharacters = SearchValues.Create(")]}'&,;:()0123456789 \r\nwhilefor/");
 
-    private readonly record struct Edit(int Start, int Length, string Text);
-
     /// <summary>An object or array that the reader is in.</summary>
+    /// <param name="Parent">The one around it.</param>
     /// <param name="IsArray">Whether it is an array.</param>
     /// <param name="Kind">What the name that it belongs to says about the values in it.</param>
     /// <param name="FieldName">The name that it belongs to.</param>
-    private sealed record Container(bool IsArray, NameKind Kind, string FieldName)
+    private sealed record Container(Container? Parent, bool IsArray, NameKind Kind, string FieldName)
     {
         public string Property { get; set; } = "";
 
-        /// <summary>In <c>{"name": "password", "value": "x"}</c>, the kind of "password".</summary>
-        public NameKind PairKind { get; set; }
+        /// <summary>In <c>{"name": "password", "value": "x"}</c> and in <c>[["password", "x"]]</c>, the name "password".</summary>
+        public string PairName { get; set; } = "";
 
-        /// <summary>A value that was read before the name that it belongs to.</summary>
-        public (int Start, int Length, string Value, bool IsNumber)? Unnamed { get; set; }
+        /// <summary>The values so far, for an array.</summary>
+        public int Count { get; set; }
+
+        /// <summary>A value that was read before the name that it belongs to, or before it is known to be one of a pair.</summary>
+        public JsonValue? Pending { get; set; }
+
+        /// <summary>The name of the next value.</summary>
+        public string Name => IsArray ? FieldName : Property;
+
+        public bool IsValue => !IsArray && SecretNames.IsValueField(Property);
+    }
+
+    private sealed record JsonValue(int Start, int Length, string Text, bool IsNumber);
+
+    /// <summary>The changes to a document, by position. A later one for the same value replaces the earlier one.</summary>
+    private sealed class Edits : Dictionary<int, (int Length, string Text)>
+    {
+        public void Set(JsonValue value, string text) => this[value.Start] = (value.Length, text);
     }
 
     /// <summary>
@@ -41,48 +55,49 @@ public sealed partial class TrafficRedactor
     /// when it belongs to a secret.
     /// </summary>
     /// <returns>The redacted text, or null when it is not JSON.</returns>
-    private string? RedactJson(string text)
+    private string? RedactJson(string text, int depth)
     {
         var start = JsonStart(text);
         if (start < 0)
             return null;
-
         var bytes = Encoding.UTF8.GetBytes(text[start..]);
-        var edits = new List<Edit>();
-        var containers = new Stack<Container>();
+        // Decided before any value is looked at, so that no value is redacted twice.
+        if (!IsJson(bytes))
+            return null;
+
+        var edits = new Edits();
+        Container? container = null;
         var reader = new Utf8JsonReader(bytes, Reading);
         var read = 0;
-        var complete = true;
         try
         {
             while (reader.Read())
             {
-                RedactToken(ref reader, containers, edits);
+                container = RedactToken(ref reader, container, edits, depth);
                 read = (int)reader.BytesConsumed;
             }
+            read = bytes.Length;
         }
         catch (JsonException)
         {
-            complete = false;
         }
-
-        // "[info] text" is not JSON, and neither is a word in quotes with more text behind it.
-        if (!complete && containers.Count == 0 && edits.Count == 0)
-            return null;
 
         var result = new StringBuilder(text.Length).Append(text, 0, start);
         var copied = 0;
-        foreach (var edit in edits.OrderBy(e => e.Start))
+        foreach (var (at, edit) in edits.OrderBy(e => e.Key))
         {
-            result.Append(Encoding.UTF8.GetString(bytes, copied, edit.Start - copied)).Append(edit.Text);
-            copied = edit.Start + edit.Length;
+            result.Append(Encoding.UTF8.GetString(bytes, copied, at - copied)).Append(edit.Text);
+            copied = at + edit.Length;
         }
         result.Append(Encoding.UTF8.GetString(bytes, copied, read - copied));
-        if (complete)
-            return result.Append(Encoding.UTF8.GetString(bytes, read, bytes.Length - read)).ToString();
+        if (read == bytes.Length)
+            return result.ToString();
 
         var rest = Encoding.UTF8.GetString(bytes, read, bytes.Length - read);
-        return result.Append(IsInSecret(containers) ? " \"REDACTED: the rest could not be read\"" : RedactText(rest)).ToString();
+        return result.Append(
+            IsInSecret(container) ? " \"REDACTED: the rest could not be read\""
+            : LooksLikeMarkup().IsMatch(rest) ? RedactMarkup(rest, isXml: false, depth)
+            : RedactPlain(rest, depth)).ToString();
     }
 
     private static int JsonStart(string text)
@@ -97,90 +112,143 @@ public sealed partial class TrafficRedactor
         return json > 0 && text.AsSpan(start, json).IndexOfAnyExcept(PrefixCharacters) < 0 ? start + json : -1;
     }
 
-    private static bool IsInSecret(Stack<Container> containers) =>
-        containers.TryPeek(out var container)
-        && (KindOf(container) is NameKind.Secret or NameKind.Cookie || (IsValue(container) && container.PairKind is not NameKind.Ordinary));
-
-    private void RedactToken(ref Utf8JsonReader reader, Stack<Container> containers, List<Edit> edits)
+    /// <summary>
+    /// Whether all of a text is JSON, or it begins with an object or array that has a value in it. "[info] text" is not
+    /// JSON, and neither is a word in quotes with more text behind it.
+    /// </summary>
+    private static bool IsJson(byte[] bytes)
     {
-        var container = containers.TryPeek(out var top) ? top : null;
+        var reader = new Utf8JsonReader(bytes, Reading);
+        var tokens = 0;
+        var hasContainer = false;
+        try
+        {
+            while (reader.Read())
+            {
+                tokens++;
+                hasContainer |= reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray;
+            }
+            return tokens > 0;
+        }
+        catch (JsonException)
+        {
+            return hasContainer && tokens > 1;
+        }
+    }
+
+    private static bool IsInSecret(Container? container) =>
+        container is not null
+        && (KindOf(container) is NameKind.Secret or NameKind.Cookie || (container.IsValue && PairKind(container) != NameKind.Ordinary));
+
+    private Container? RedactToken(ref Utf8JsonReader reader, Container? container, Edits edits, int depth)
+    {
         switch (reader.TokenType)
         {
             case JsonTokenType.StartObject or JsonTokenType.StartArray:
                 var kind = container is null ? NameKind.Ordinary : KindOf(container);
-                if (container is not null && IsValue(container) && kind == NameKind.Ordinary)
-                    kind = container.PairKind;
-                containers.Push(new Container(reader.TokenType == JsonTokenType.StartArray, kind, NameOf(container)));
-                break;
+                if (container is { IsValue: true } && kind == NameKind.Ordinary)
+                    kind = PairKind(container);
+                if (container is not null)
+                    container.Count++;
+                return new Container(container, reader.TokenType == JsonTokenType.StartArray, kind, container?.Name ?? "");
+
+            // Two plain words are names in a list.
+            case JsonTokenType.EndArray when container is { Count: 2, Pending: { } second, Parent.IsArray: true } && !second.Text.All(char.IsLetter):
+                HideOfPair(container, second, edits);
+                return container.Parent;
 
             case JsonTokenType.EndObject or JsonTokenType.EndArray:
-                containers.Pop();
-                break;
+                return container?.Parent;
 
             case JsonTokenType.PropertyName:
-                var name = Text(ref reader);
-                container!.Property = name;
-                if (RedactName(name) is var redactedName && redactedName != name)
-                    edits.Add(Replace(ref reader, Quote(redactedName)));
-                break;
+                var name = ValueOf(ref reader);
+                container!.Property = name.Text;
+                if (RedactName(name.Text) is var redactedName && redactedName != name.Text)
+                    edits.Set(name, Quote(redactedName));
+                return container;
 
-            case JsonTokenType.String:
-                RedactString(ref reader, container, edits);
-                break;
-
-            case JsonTokenType.Number:
-                var number = Encoding.UTF8.GetString(reader.ValueSpan);
-                if (IsHiddenNumber(container, number))
-                    edits.Add(Replace(ref reader, "0"));
-                else if (container is not null && IsUnnamed(container))
-                    container.Unnamed = (Start(ref reader), reader.ValueSpan.Length, number, true);
+            case JsonTokenType.String or JsonTokenType.Number:
+                RedactValue(ValueOf(ref reader), container, edits, depth);
                 break;
         }
-    }
-
-    private void RedactString(ref Utf8JsonReader reader, Container? container, List<Edit> edits)
-    {
-        var value = Text(ref reader);
         if (container is not null)
+            container.Count++;
+        return container;
+    }
+
+    private void RedactValue(JsonValue value, Container? container, Edits edits, int depth)
+    {
+        if (container is null ? false : value.IsNumber ? IsSecretNumber(container) : IsSecretString(container, value.Text))
         {
-            if (IsSecretString(container, value))
-            {
-                if (value != Mark)
-                    edits.Add(Replace(ref reader, Quote(Hide(value, Mark))));
-                return;
-            }
-            if (!container.IsArray && SecretNames.IsNameField(container.Property))
-                NameValue(container, SecretNames.Of(value, isParameter: true), edits);
+            HideValue(value, edits);
+            return;
         }
 
-        var redacted = container?.Property.Equals("pseudocode", StringComparison.OrdinalIgnoreCase) == true ? RedactCode(value) : RedactValue(value);
-        if (redacted != value)
-            edits.Add(Replace(ref reader, Quote(redacted)));
-        else if (container is not null && IsUnnamed(container))
-            container.Unnamed = (Start(ref reader), reader.ValueSpan.Length + 2, value, false);
+        if (value.IsNumber)
+        {
+            if (ReplaceKnown(value.Text, Mark) == Mark)
+                edits.Set(value, "0");
+        }
+        else
+        {
+            var redacted = container?.Property.Equals("pseudocode", StringComparison.OrdinalIgnoreCase) == true
+                ? RedactCode(value.Text)
+                : RedactAny(value.Text, null, depth + 1);
+            if (redacted != value.Text)
+                edits.Set(value, Quote(redacted));
+        }
+        if (container is not null)
+            FindPair(container, value, edits);
     }
+
+    /// <summary>Remembers names and values that belong together, and hides a value when its name comes after it.</summary>
+    private void FindPair(Container container, JsonValue value, Edits edits)
+    {
+        if (container.IsArray)
+        {
+            if (container.Count == 0 && !value.IsNumber)
+                container.PairName = value.Text;
+            else if (container.Count == 1)
+                container.Pending = value;
+        }
+        else if (container.IsValue)
+        {
+            container.Pending = value;
+        }
+        else if (!value.IsNumber && SecretNames.IsNameField(container.Property) && SecretNames.Of(value.Text, isParameter: true) != NameKind.Ordinary)
+        {
+            container.PairName = value.Text;
+            if (container.Pending is { } pending)
+                HideOfPair(container, pending, edits);
+        }
+    }
+
+    private void HideOfPair(Container container, JsonValue value, Edits edits)
+    {
+        if (IsSecretField(container.PairName, value.Text, isParameter: true))
+            HideValue(value, edits);
+    }
+
+    private void HideValue(JsonValue value, Edits edits) => edits.Set(value, value.IsNumber ? "0" : Quote(Hide(value.Text, Mark)));
+
+    private static NameKind PairKind(Container container) => SecretNames.Of(container.PairName, isParameter: true);
 
     private static bool IsSecretString(Container container, string value)
     {
-        if (IsValue(container) && container.PairKind != NameKind.Ordinary)
-        {
-            if (container.PairKind == NameKind.Cookie ? !IsEmptyOrHidden(value) : IsSecretValue(container.PairKind, value))
-                return true;
-        }
+        if (container.IsValue && container.PairName.Length > 0 && IsSecretField(container.PairName, value, isParameter: true))
+            return true;
+        var kind = KindOf(container);
         // {"cookies": {"SID": "x"}} holds values, and {"cookies": ["SID"]} holds names.
-        if (container is { IsArray: false, Kind: NameKind.Cookie } && KindOf(container) == NameKind.Cookie)
-            return !SecretNames.IsNameField(container.Property) && !IsEmptyOrHidden(value);
-        return IsSecretValue(KindOf(container), value);
+        if (container is { IsArray: false, Kind: NameKind.Cookie } && kind == NameKind.Cookie)
+            return !SecretNames.IsNameField(container.Property) && !SecretValues.IsNoValue(value);
+        return kind == NameKind.Secret && SecretNames.IsCount(container.Name) ? !value.All(char.IsAsciiDigit) && !SecretValues.IsNoValue(value) : SecretValues.IsSecret(kind, value);
     }
 
-    private bool IsHiddenNumber(Container? container, string number)
-    {
-        if (ReplaceKnown(number, _ => Mark) == Mark)
-            return true;
-        if (container is null || SecretNames.IsPlural(NameOf(container)))
-            return false;
-        return KindOf(container) == NameKind.Secret || (IsValue(container) && container.PairKind is NameKind.Secret or NameKind.Cookie);
-    }
+    /// <summary>A number needs a name of its own that says that it is a secret: a "pin" on a map has numbers in it.</summary>
+    private static bool IsSecretNumber(Container container) =>
+        SecretNames.CanBeNumber(container.Name)
+        || (container.Kind == NameKind.Secret && SecretNames.Of(container.Name) != NameKind.Ordinary && !SecretNames.IsCount(container.Name))
+        || (container.IsValue && SecretNames.CanBeNumber(container.PairName));
 
     /// <summary>What is known about the next value of a container: by its own name, or else by the names around it.</summary>
     private static NameKind KindOf(Container container)
@@ -193,42 +261,22 @@ public sealed partial class TrafficRedactor
             : own;
     }
 
-    private static string NameOf(Container? container) =>
-        container is null ? "" : container.IsArray ? container.FieldName : container.Property;
-
-    private static bool IsValue(Container container) => !container.IsArray && SecretNames.IsValueField(container.Property);
-
-    private static bool IsUnnamed(Container container) => IsValue(container) && container.PairKind == NameKind.Ordinary;
-
-    private void NameValue(Container container, NameKind kind, List<Edit> edits)
+    /// <summary>A string or number. One with half of a surrogate pair cannot be decoded, and is taken as it is written.</summary>
+    private static JsonValue ValueOf(ref Utf8JsonReader reader)
     {
-        if (kind == NameKind.Ordinary)
-            return;
-        container.PairKind = kind;
-        if (container.Unnamed is not var (start, length, value, isNumber))
-            return;
-        container.Unnamed = null;
-        if (isNumber ? kind is NameKind.Secret or NameKind.Cookie : IsSecretValue(kind, value) || (kind == NameKind.Cookie && !IsEmptyOrHidden(value)))
-            edits.Add(new Edit(start, length, isNumber ? "0" : Quote(Hide(value, Mark))));
-    }
-
-    /// <summary>The text of a string. One with half of a surrogate pair cannot be decoded, and is taken as it is written.</summary>
-    private static string Text(ref Utf8JsonReader reader)
-    {
+        var start = (int)reader.TokenStartIndex;
+        var raw = Encoding.UTF8.GetString(reader.ValueSpan);
+        if (reader.TokenType == JsonTokenType.Number)
+            return new JsonValue(start, reader.ValueSpan.Length, raw, IsNumber: true);
         try
         {
-            return reader.GetString()!;
+            return new JsonValue(start, reader.ValueSpan.Length + 2, reader.GetString()!, IsNumber: false);
         }
         catch (InvalidOperationException)
         {
-            return Encoding.UTF8.GetString(reader.ValueSpan);
+            return new JsonValue(start, reader.ValueSpan.Length + 2, raw, IsNumber: false);
         }
     }
-
-    private static int Start(ref Utf8JsonReader reader) => (int)reader.TokenStartIndex;
-
-    private static Edit Replace(ref Utf8JsonReader reader, string text) =>
-        new(Start(ref reader), reader.ValueSpan.Length + (reader.TokenType == JsonTokenType.Number ? 0 : 2), text);
 
     private static string Quote(string value) => $"\"{JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping)}\"";
 }

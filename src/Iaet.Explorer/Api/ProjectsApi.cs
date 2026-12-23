@@ -6,6 +6,7 @@ using Iaet.Projects;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Explorer.Api;
 
@@ -134,7 +135,7 @@ internal static partial class ProjectsApi
     }
 
     private static Task<TrafficRedactor> RedactorAsync(HttpContext context) =>
-        RedactedCatalog.CreateRedactorAsync(context.RequestServices, context.RequestAborted);
+        context.RequestServices.GetRequiredService<RedactedCatalog>().CreateForFilesAsync(context.RequestAborted);
 
     /// <summary>Reads a file without the credentials in it, also when an earlier version of IAET or an agent wrote them.</summary>
     private static async Task<string> ReadAsync(string path, HttpContext context) =>

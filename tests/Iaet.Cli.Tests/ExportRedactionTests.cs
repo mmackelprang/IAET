@@ -9,6 +9,7 @@ using Iaet.Export;
 using Iaet.Projects;
 using Iaet.Schema;
 using Iaet.Secrets;
+using Iaet.Tests.Probes;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Tests;
@@ -116,6 +117,29 @@ public sealed class ExportRedactionTests : IDisposable
     }
 
     [Fact]
+    public async Task No_export_holds_the_secret_of_any_probe()
+    {
+        await PrepareAsync();
+        var file = Path.Combine(_dir.FullName, "probes.iaet.json");
+        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new
+        {
+            session = new { id = CredentialProbes.SessionId, name = "probes", targetApplication = "Shop" },
+            requests = CredentialProbes.All.Select(p => p.Request),
+            streams = Array.Empty<object>(),
+        }, JsonSerializerOptions.Web));
+        await RunAsync("import", "--file", file);
+
+        foreach (var format in (string[])["report", "html", "openapi", "postman", "csharp", "har", "narrative", "client-prompt"])
+        {
+            var output = Path.Combine(_dir.FullName, format);
+            await RunAsync("export", format, "--session-id", CredentialProbes.SessionId.ToString(), "--output", output);
+            var text = await File.ReadAllTextAsync(output);
+            text.Should().Contain("probe01", because: format);
+            CredentialProbes.FoundIn(text).Should().BeEmpty(because: format);
+        }
+    }
+
+    [Fact]
     public async Task The_smart_prompt_and_the_files_for_the_dashboard_hold_no_secret()
     {
         await PrepareAsync();
@@ -123,10 +147,10 @@ public sealed class ExportRedactionTests : IDisposable
         var padding = new string(' ', 9_990);
         foreach (var (file, content) in new Dictionary<string, string>
         {
-            ["knowledge/endpoints.json"] = """{"endpoints":[{"path":"/login","example":{"password":"FakeKnown1"},"url":"https://x.test/?key=AIzaFakeFakeFakeFakeFakeFakeFake1"}]}""",
+            ["knowledge/endpoints.json"] = """{"endpoints":[{"path":"/login","example":{"password":"FakeKnown1"},"seen":"FakeLearned123456","url":"https://x.test/?key=AIzaFakeFakeFakeFakeFakeFakeFake1"}]}""",
             ["knowledge/bluetooth.json"] = """{"services":[{"uuid":"180d","confidence":"high","pin":123456}]}""",
             ["knowledge/response-protocol.json"] = "{" + padding + "\"token\":\"FakeCutByLimit1\"}",
-            ["knowledge/protocol-summary.md"] = "Send `password=FakeSummary1` first.",
+            ["knowledge/protocol-summary.md"] = "Send `password=FakeSummary1` first, then /u/FakeLearned123456/orders.\n\n| Field | Value |\n|---|---|\n| password | FakeTable1 |",
             ["knowledge/protocols.json"] = """{"streams":[{"url":"wss://x.test/?token=FakeProtocol1"}]}""",
             ["knowledge/dependencies.json"] = """{"authChains":[{"steps":[{"provides":"access_token","sample_token":"FakeChain1"}]}]}""",
             ["knowledge/network-analysis.json"] = """{"headers":{"Authorization":"Bearer FakeNetwork1"}}""",
@@ -143,7 +167,7 @@ public sealed class ExportRedactionTests : IDisposable
 
         await RunAsync("export", "smart-client-prompt", "--project", "shop");
         var copy = Path.Combine(_dir.FullName, "copy");
-        await DashboardCommand.CopyRedactedAsync(project, copy, await ExportCommand.CreateRedactorAsync(_services));
+        await DashboardCommand.CopyRedactedAsync(project, copy, await ExportCommand.CreateRedactorForFilesAsync(_services));
 
         var prompt = await File.ReadAllTextAsync(Path.Combine(project, "output", "smart-client-prompt.md"));
         prompt.Should().NotContain("Fake").And.NotContain("123456").And.Contain("\"provides\":\"access_token\"").And.Contain("[REDACTED:PW]");
@@ -159,6 +183,7 @@ public sealed class ExportRedactionTests : IDisposable
         var redactor = new TrafficRedactor([new("A", "abc"), new("B", "long enough")]);
 
         ExportCommand.DescribeRedaction("a=[REDACTED] <REDACTED> ?x=REDACTED_SECRET [REDACTED:B]", redactor)
-            .Should().StartWith("4 places show that a credential was hidden. 1 stored secret(s) are too short");
+            .Should().StartWith("4 places show that a credential was hidden. 1 stored secret(s) are not looked for");
+        ExportCommand.DescribeRedaction("", new TrafficRedactor()).Should().Contain("No secrets are stored");
     }
 }

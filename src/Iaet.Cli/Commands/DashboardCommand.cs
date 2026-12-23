@@ -50,7 +50,7 @@ internal static class DashboardCommand
 
             Console.WriteLine("Generating dashboard...");
 
-            var redactor = await ExportCommand.CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false);
+            var redactor = await ExportCommand.CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
             var dashboardPath = Path.Combine(project is null ? projectDir : Path.Combine(projectDir, "output"), "dashboard.html");
             var root = project is null ? projectDir : Path.GetDirectoryName(projectDir)!;
             var (html, log) = await GenerateAsync(python, root, project, redactor).ConfigureAwait(false);
