@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Native;
 
@@ -81,7 +82,7 @@ public static class KnowledgeReader
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            problems.Add($"knowledge/{Path.GetFileName(path)} could not be read, so what it holds is missing here: {ex.Message}");
+            problems.Add($"knowledge/{Path.GetFileName(path)} could not be read, so what it holds is missing here: {LocalPaths.Hide(ex.Message)}");
         }
     }
 

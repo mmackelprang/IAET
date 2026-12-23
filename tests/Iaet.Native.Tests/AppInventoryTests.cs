@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using FluentAssertions;
 using Iaet.Core.Models;
@@ -20,7 +21,7 @@ public sealed class AppInventoryTests : IDisposable
     /// <summary>The headers of a PE file and nothing else.</summary>
     private static byte[] Pe(bool dll = false, bool cli = false, ushort subsystem = 3, bool pe32 = false, int headerAt = 0x80, int directoryCount = 16, int length = 0)
     {
-        var image = new byte[Math.Max(length, headerAt + 24 + 240)];
+        var image = new byte[Math.Max(length, headerAt + 24 + 240 + (cli ? 40 + 80 : 0))];
         image[0] = (byte)'M';
         image[1] = (byte)'Z';
         BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x3C), headerAt);
@@ -38,6 +39,13 @@ public sealed class AppInventoryTests : IDisposable
         {
             BinaryPrimitives.WriteInt32LittleEndian(optional[(directories + 112)..], 0x2008);
             BinaryPrimitives.WriteInt32LittleEndian(optional[(directories + 116)..], 72);
+            // One section at 0x2000 that holds the CLI header, which starts with its own length.
+            BinaryPrimitives.WriteUInt16LittleEndian(pe[6..], 1);
+            var section = optional[(pe32 ? 224 : 240)..];
+            BinaryPrimitives.WriteInt32LittleEndian(section[12..], 0x2000);
+            BinaryPrimitives.WriteInt32LittleEndian(section[16..], 80);
+            BinaryPrimitives.WriteInt32LittleEndian(section[20..], headerAt + 24 + (pe32 ? 224 : 240) + 40);
+            section[48] = 72;
         }
         return image;
     }
@@ -75,6 +83,10 @@ public sealed class AppInventoryTests : IDisposable
     public void Pe_with_a_cli_header_is_dotnet(bool pe32)
     {
         Classify(Pe(cli: true, pe32: pe32)).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.DotNet && c.Reason == AppFileClassifier.DotNetReason);
+        var damaged = Pe(cli: true, pe32: pe32);
+        damaged[pe32 ? ^88 : ^72] = 0;
+        Classify(damaged).Reason.Should().Be(AppFileClassifier.DamagedReason, "there is no CLI header at the address");
+        Classify(Pe(cli: true, pe32: pe32)[..^40]).Reason.Should().Be(AppFileClassifier.DamagedReason, "the CLI header is cut off");
         Classify(Pe(cli: true, pe32: pe32, directoryCount: 10)).Kind.Should().Be(AppFileKind.Native, "the directory is outside the declared count");
     }
 
@@ -124,13 +136,88 @@ public sealed class AppInventoryTests : IDisposable
         Classify(elf).Kind.Should().Be(AppFileKind.Native);
     }
 
+    private static readonly byte[] Asar = [4, 0, 0, 0, 20, 0, 0, 0, 16, 0, 0, 0, 12, 0, 0, 0, .. Encoding.ASCII.GetBytes("{\"files\":{}}")];
+
+    private static byte[] Jar(string manifest)
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var writer = new StreamWriter(archive.CreateEntry("META-INF/MANIFEST.MF").Open());
+            writer.Write(manifest);
+        }
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void Java_archives_and_scripts_are_named()
+    {
+        Classify(Jar("Manifest-Version: 1.0\r\nMain-Class: a.B\r\n"), "a.jar").Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.Java && c.Role == AppFileClassifier.JavaProgramRole);
+        Classify(Jar("Manifest-Version: 1.0\n"), "a.jar").Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.Java && c.Role == "Java library");
+        Classify(Jar(string.Empty), "a.zip").Kind.Should().Be(AppFileKind.Other);
+        Classify([(byte)'P', (byte)'K', 3, 4, 1, 2, 3], "damaged.jar").Role.Should().Be("Java library");
+        Classify("@echo off"u8.ToArray(), "run.BAT").Role.Should().Be(AppFileClassifier.ScriptRole);
+        Classify("#!/bin/sh"u8.ToArray(), "run").Kind.Should().Be(AppFileKind.Script);
+        Classify([1, 0, 2], "data.sh").Kind.Should().Be(AppFileKind.Other);
+    }
+
+    [Fact]
+    public void Entry_point_of_a_java_application_is_its_start_script()
+    {
+        Put("bin/tool.bat", "@echo off"u8.ToArray());
+        Put("bin/tool", "#!/bin/sh"u8.ToArray());
+        Put("lib/tool-all.jar", Jar("Main-Class: a.B\n"));
+        Put("lib/native.dll", Pe(dll: true));
+        Put("uninstall.sh", "#!/bin/sh"u8.ToArray());
+
+        var files = AppInventoryScanner.Scan(Root, null);
+        files.Where(f => f.IsMain).Select(f => f.Path).Should().BeEquivalentTo("bin/tool.bat", "bin/tool");
+
+        foreach (var script in new[] { "bin/tool.bat", "bin/tool", "uninstall.sh" })
+            File.Delete(Path.Combine(Root, script));
+        AppInventoryScanner.Scan(Root, null).Single(f => f.IsMain).Path.Should().Be("lib/tool-all.jar");
+
+        Put("tool.exe", Pe());
+        AppInventoryScanner.Scan(Root, null).Single(f => f.IsMain).Path.Should().Be("tool.exe", "a program is a better guess");
+    }
+
+    [Fact]
+    public void Dotnet_program_is_the_one_with_a_runtime_configuration()
+    {
+        Put("Tool.exe", Pe());
+        Put("Tool.dll", Pe(cli: true));
+        Put("Tool.runtimeconfig.json", "{}"u8.ToArray());
+        Put("Big.Library.dll", Pe(cli: true, length: 50_000));
+
+        AppInventoryScanner.Scan(Root, null).Where(f => f.IsMain).Select(f => f.Path).Should().BeEquivalentTo("Tool.exe", "Tool.dll");
+
+        Put("Other.exe", Pe(length: 90_000));
+        AppInventoryScanner.Scan(Root, null).First(f => f.IsMain).Path.Should().StartWith("Tool.");
+    }
+
+    [Fact]
+    public void Names_that_windows_changes_are_listed_as_they_are()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Other systems have no such names.
+        string[] names = ["nul", "trailing.", "space ", "sub\\nul"];
+        Directory.CreateDirectory(Path.Combine(Root, "sub"));
+        foreach (var name in names)
+            File.WriteAllBytes(@"\\?\" + Path.Combine(Root, name), Pe());
+
+        var files = AppInventoryScanner.Scan(Root, null);
+
+        foreach (var name in names)
+            File.Delete(@"\\?\" + Path.Combine(Root, name));
+        files.Select(f => f.Path).Should().BeEquivalentTo("nul", "trailing.", "space ", "sub/nul");
+        files.Where(f => f.Path is "trailing." or "space ").Should().OnlyContain(f => f.NotAnalyzedReason!.Contains("ends with a dot or space"));
+    }
+
     [Fact]
     public void Other_formats_are_told_apart()
     {
-        byte[] asar = [4, 0, 0, 0, 20, 0, 0, 0, 16, 0, 0, 0, 12, 0, 0, 0, .. Encoding.ASCII.GetBytes("{\"files\":{}}")];
-
-        Classify(asar, "renamed.dat").Kind.Should().Be(AppFileKind.ElectronArchive);
-        Classify("not an archive"u8.ToArray(), "app.asar").Kind.Should().Be(AppFileKind.ElectronArchive);
+        Classify(Asar, "renamed.dat").Kind.Should().Be(AppFileKind.ElectronArchive);
+        Classify("not an archive"u8.ToArray(), "app.asar").Kind.Should().Be(AppFileKind.Other, "the name does not matter");
         Classify([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 61, .. new byte[40]]).Reason.Should().Be(AppFileClassifier.JavaReason);
         Classify([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2, .. new byte[40]]).Kind.Should().Be(AppFileKind.Native);
         Classify("MZ is also how a text can start"u8.ToArray(), "notes.exe").Kind.Should().Be(AppFileKind.Other);
@@ -216,7 +303,7 @@ public sealed class AppInventoryTests : IDisposable
         Put("vcruntime140.dll", Pe(dll: true));
         Put("core.dll", Pe(dll: true));
         Put("Managed.dll", Pe(dll: true, cli: true));
-        Put("resources/app.asar", "x"u8.ToArray());
+        Put("resources/app.asar", Asar);
         Put("readme.txt", "hello"u8.ToArray());
         Put("empty.dll", []);
 

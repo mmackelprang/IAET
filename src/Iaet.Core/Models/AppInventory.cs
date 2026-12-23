@@ -12,6 +12,12 @@ public enum AppFileKind
     /// <summary>An Electron <c>.asar</c> archive.</summary>
     ElectronArchive,
 
+    /// <summary>A Java archive (<c>.jar</c>).</summary>
+    Java,
+
+    /// <summary>A text file that the system can start, such as <c>.bat</c> or <c>.sh</c>.</summary>
+    Script,
+
     Other,
 
     /// <summary>A file, folder or link that was not opened or could not be read.</summary>
@@ -28,7 +34,7 @@ public sealed record AppFile
     public string? Architecture { get; init; }
     public int? Bitness { get; init; }
 
-    /// <summary>What the header says the file is: "window program", "console program", "library", "driver", ...</summary>
+    /// <summary>What the content says the file is: "window program", "library", "driver", "start script", ...</summary>
     public string? Role { get; init; }
 
     /// <summary>Description, product and company from the version information in the file; not checked by anyone.</summary>
@@ -61,6 +67,14 @@ public sealed record AppInventory
     public string MainSelection { get; init; } = string.Empty;
     public int TotalFiles { get; init; }
     public IReadOnlyDictionary<AppFileKind, int> KindCounts { get; init; } = new Dictionary<AppFileKind, int>();
+
+    /// <summary>
+    /// The run that wrote this did not reach its end. Results of the finished files are saved; the others have the
+    /// reason <see cref="NotReachedReason"/>, or results of an earlier run.
+    /// </summary>
+    public bool IsUnfinished { get; init; }
+
+    public const string NotReachedReason = "not reached, because the run was stopped";
 
     /// <summary>Number of files not analyzed, by reason. Covers every file, also those not in <see cref="Files"/>.</summary>
     public IReadOnlyDictionary<string, int> NotAnalyzed { get; init; } = new Dictionary<string, int>();

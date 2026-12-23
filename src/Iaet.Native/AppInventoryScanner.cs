@@ -19,6 +19,7 @@ public static class AppInventoryScanner
 
     public const string MainSelection =
         "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
+        "If there are none, start scripts count, and then Java archives that can be started. " +
         "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
         "This is a guess from the file layout, not something the application states.";
 
@@ -38,10 +39,11 @@ public static class AppInventoryScanner
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         var exclude = excludeDirectory is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludeDirectory));
         var files = new List<AppFile>();
-        var pending = new Stack<string>([root]);
-        while (pending.TryPop(out var directory))
+        var pending = new Stack<(string Directory, string Prefix)>([(root, string.Empty)]);
+        while (pending.TryPop(out var next))
         {
             ct.ThrowIfCancellationRequested();
+            var (directory, prefix) = next;
             List<FileSystemInfo> entries;
             try
             {
@@ -49,23 +51,27 @@ public static class AppInventoryScanner
             }
             catch (Exception ex) when (directory != root && ex is (IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException))
             {
-                files.Add(Unreadable(root, directory, "folder could not be read"));
+                files.Add(Unreadable(prefix.TrimEnd('/'), "folder could not be read"));
                 continue;
             }
 
             foreach (var entry in entries)
             {
                 ct.ThrowIfCancellationRequested();
-                if (IsLink(entry))
-                    files.Add(Unreadable(root, entry.FullName, DescribeLink(root, entry)));
-                else if (IsDeviceName(entry.Name))
-                    files.Add(Unreadable(root, entry.FullName, "has the name of a Windows device, not opened"));
+                // The full name is not used for this, because the system changes some names in it, such as "nul" and "a.".
+                var path = prefix + entry.Name;
+                if (IsDeviceName(entry.Name))
+                    files.Add(Unreadable(path, "has the name of a Windows device, not opened"));
+                else if (OperatingSystem.IsWindows() && (entry.Name[^1] is '.' or ' '))
+                    files.Add(Unreadable(path, "its name ends with a dot or space, so Windows would open another file; not opened"));
+                else if (IsLink(entry))
+                    files.Add(Unreadable(path, DescribeLink(root, entry)));
                 else if (entry is FileInfo file)
-                    files.Add(Describe(root, file));
+                    files.Add(Describe(path, file));
                 else if (entry.FullName.Equals(exclude, PathComparison))
-                    files.Add(Unreadable(root, entry.FullName, "IAET project data, skipped"));
+                    files.Add(Unreadable(path, "IAET project data, skipped"));
                 else
-                    pending.Push(entry.FullName);
+                    pending.Push((entry.FullName, path + '/'));
             }
         }
         return Order(files);
@@ -114,6 +120,16 @@ public static class AppInventoryScanner
         };
     }
 
+    /// <summary>True for a file that is there but could not be opened, which can be different a moment later.</summary>
+    public static bool IsUnreadableNow(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return file.Kind == AppFileKind.Unreadable && (file.NotAnalyzedReason == AccessDenied || file.NotAnalyzedReason?.StartsWith(NotReadable, StringComparison.Ordinal) == true);
+    }
+
+    private const string AccessDenied = "access denied";
+    private const string NotReadable = "could not be read";
+
     public static bool IsProgram(AppFile file)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -155,11 +171,8 @@ public static class AppInventoryScanner
 
     private static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-    private static string Relative(string root, string path) =>
-        Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
-
-    private static AppFile Unreadable(string root, string path, string reason) =>
-        new() { Path = Relative(root, path), Kind = AppFileKind.Unreadable, NotAnalyzedReason = reason };
+    private static AppFile Unreadable(string path, string reason) =>
+        new() { Path = path, Kind = AppFileKind.Unreadable, NotAnalyzedReason = reason };
 
     /// <summary>Other reparse points, such as cloud files, have no link target and are read as normal files.</summary>
     private static bool IsLink(FileSystemInfo entry) =>
@@ -180,9 +193,8 @@ public static class AppInventoryScanner
         }
     }
 
-    private static AppFile Describe(string root, FileInfo info)
+    private static AppFile Describe(string path, FileInfo info)
     {
-        var path = Relative(root, info.FullName);
         try
         {
             var size = info.Length;
@@ -192,7 +204,7 @@ public static class AppInventoryScanner
 
             using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
             if (!stream.CanSeek)
-                return Unreadable(root, info.FullName, "not a regular file");
+                return Unreadable(path, "not a regular file");
             var found = AppFileClassifier.Classify(stream, info.Name);
             var isBundle = found.Kind == AppFileKind.Native && size <= MaxFileBytes && found.Role?.EndsWith("program", StringComparison.Ordinal) == true
                 && AppFileClassifier.IsDotNetBundle(stream);
@@ -214,17 +226,17 @@ public static class AppInventoryScanner
         }
         catch (UnauthorizedAccessException)
         {
-            return Unreadable(root, info.FullName, "access denied");
+            return Unreadable(path, AccessDenied);
         }
         catch (IOException)
         {
-            return Unreadable(root, info.FullName, "could not be read (in use, or a disk error)");
+            return Unreadable(path, NotReadable + " (in use, or a disk error)");
         }
 #pragma warning disable CA1031 // One odd file must not end the scan of all the others.
         catch (Exception ex) when (ex is not OutOfMemoryException)
 #pragma warning restore CA1031
         {
-            return Unreadable(root, info.FullName, $"could not be read ({ex.GetType().Name})");
+            return Unreadable(path, $"{NotReadable} ({ex.GetType().Name})");
         }
     }
 
@@ -242,7 +254,18 @@ public static class AppInventoryScanner
 
     private static List<AppFile> Order(List<AppFile> files)
     {
-        var programs = files.Where(IsProgram).ToList();
+        var paths = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The runtime starts a .dll only with this file next to it. Without one it is a library, whatever its header says.
+        bool HasRuntimeConfig(AppFile f) => paths.Contains(Path.ChangeExtension(f.Path, ".runtimeconfig.json"));
+        bool IsLibraryInUse(AppFile f) => f.Kind == AppFileKind.DotNet && f.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !HasRuntimeConfig(f);
+
+        var programs = files.Where(f => f.Kind is AppFileKind.Native or AppFileKind.DotNet && IsProgram(f)).ToList();
+        if (programs.Any(f => !IsLibraryInUse(f)))
+            programs.RemoveAll(IsLibraryInUse);
+        if (programs.Count == 0)
+            programs = files.Where(f => f.Kind == AppFileKind.Script).ToList();
+        if (programs.Count == 0)
+            programs = files.Where(f => f.Role == AppFileClassifier.JavaProgramRole).ToList();
         if (programs.Any(f => !IsSupporting(f)))
             programs.RemoveAll(IsSupporting);
         var depth = programs.Count == 0 ? 0 : programs.Min(Depth);
@@ -251,7 +274,8 @@ public static class AppInventoryScanner
         return files
             .Select(f => main.Contains(f.Path) ? f with { IsMain = true } : f)
             .OrderBy(f => f.IsMain ? 0 : 1)
-            .ThenBy(f => f.Kind switch { AppFileKind.Unreadable => 1, AppFileKind.Other => 2, _ => 0 })
+            .ThenBy(f => f.Kind switch { AppFileKind.Script or AppFileKind.Java => 1, AppFileKind.Unreadable => 2, AppFileKind.Other => 3, _ => 0 })
+            .ThenBy(f => f.IsMain && !HasRuntimeConfig(f) ? 1 : 0)
             .ThenBy(f => IsProgram(f) ? 0 : 1)
             .ThenBy(f => StartsWithAny(f, RuntimeNames) ? 1 : 0)
             .ThenBy(Depth)

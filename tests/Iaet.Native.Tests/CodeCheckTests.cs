@@ -23,11 +23,12 @@ public sealed class CodeCheckTests
     }
 
     /// <summary>A 64-bit ELF file with one loaded segment.</summary>
-    private static byte[] Elf(uint segmentFlags, ulong fileSize, ushort segments = 1)
+    private static byte[] Elf(uint segmentFlags, ulong fileSize, ushort segments = 1, ulong entryPoint = 0)
     {
         var image = new byte[256];
         byte[] start = [0x7F, (byte)'E', (byte)'L', (byte)'F', 2, 1, 1];
         start.CopyTo(image, 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(24), entryPoint);
         image[32] = 64;
         image[54] = 56;
         BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(56), segments);
@@ -48,6 +49,7 @@ public sealed class CodeCheckTests
 
         CodeCheck.HasNoCode(Elf(4, 100), BinaryFormat.Elf).Should().BeTrue();
         CodeCheck.HasNoCode(Elf(5, 100), BinaryFormat.Elf).Should().BeFalse();
+        CodeCheck.HasNoCode(Elf(4, 100, entryPoint: 0x100), BinaryFormat.Elf).Should().BeFalse("firmware can start in a segment that is not marked as code");
         CodeCheck.HasNoCode(Elf(5, 0), BinaryFormat.Elf).Should().BeTrue("only debug information is left");
         CodeCheck.HasNoCode(Elf(4, 100, segments: 0), BinaryFormat.Elf).Should().BeFalse();
         CodeCheck.HasNoCode(Elf(4, 100, segments: 900), BinaryFormat.Elf).Should().BeFalse();

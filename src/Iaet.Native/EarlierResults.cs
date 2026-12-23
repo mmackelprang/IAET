@@ -13,6 +13,7 @@ public static class EarlierResults
         ArgumentNullException.ThrowIfNull(fresh);
         if (earlier is null || earlier.Sha256 != fresh.Sha256)
             return fresh;
+        fresh = KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
         // Export types depend on the function starts, so tables stay with the functions they were read with.
@@ -33,7 +34,9 @@ public static class EarlierResults
         var what = keepFunctions ? $"Functions ({earlier.Functions.Count}, by {NativeBinaryAnalyzer.FunctionEngine(earlier)})" : null;
         var tables = keepTables ? "import and export tables" : null;
         var subject = what is null ? "Import and export tables" : tables is null ? what : $"{what} and {tables}";
-        var reasons = string.Join(' ', gaps.Select(g => g.Reason).OfType<string>().Select(r => r.EndsWith('.') ? r : r + "."));
+        var reasons = string.Join(' ', gaps.Select(g => g.Reason).OfType<string>()
+            // Functions that were found speak against this statement.
+            .Where(r => r != NativeBinaryAnalyzer.NoCode).Select(r => r.EndsWith('.') ? r : r + "."));
         limitations.Add($"{subject} are from an earlier run on the same bytes."
             + (keepFunctions ? $" A later run did not recover them again{(reasons.Length > 0 ? ": " + reasons : ".")}" : string.Empty));
         limitations.AddRange(kept.SelectMany(e => e.Limitations).Where(l => l != Marker).Distinct(StringComparer.Ordinal).Except(limitations, StringComparer.Ordinal).ToList());
@@ -57,6 +60,35 @@ public static class EarlierResults
             };
         }
         return result;
+    }
+
+    /// <summary>
+    /// A run without <c>--decompile</c> lists functions without their code. It must not remove the code that the same
+    /// engine wrote before.
+    /// </summary>
+    private static NativeBinaryInfo KeepPseudocode(NativeBinaryInfo earlier, NativeBinaryInfo fresh)
+    {
+        if (!fresh.Limitations.Contains(EngineRun.NoPseudocode) || NativeBinaryAnalyzer.FunctionEngine(fresh) is not { } engine || engine != NativeBinaryAnalyzer.FunctionEngine(earlier))
+            return fresh;
+        var code = new Dictionary<string, NativeFunction>(StringComparer.Ordinal);
+        foreach (var function in earlier.Functions.Where(f => f.Pseudocode is not null))
+            code.TryAdd(function.EntryAddress, function);
+        // The status belongs to the code it was given for.
+        var functions = fresh.Functions
+            .Select(f => f.Pseudocode is null && code.TryGetValue(f.EntryAddress, out var old) ? f with { Pseudocode = old.Pseudocode, Status = old.Status } : f)
+            .ToList();
+        var kept = functions.Count(f => f.Pseudocode is not null);
+        if (kept == 0)
+            return fresh;
+        var note = $"The pseudocode of {kept} of {functions.Count} functions is from an earlier run on the same bytes; the last run did not ask for it.";
+        return fresh with
+        {
+            Functions = functions,
+            Limitations = Replace(fresh.Limitations),
+            Evidence = fresh.Evidence.Select(e => e with { Limitations = Replace(e.Limitations) }).ToList(),
+        };
+
+        List<string> Replace(IReadOnlyList<string> limitations) => limitations.Select(l => l == EngineRun.NoPseudocode ? note : l).ToList();
     }
 
     /// <summary>Only for PE and Mach-O; ELF tables are read by IAET itself in every run.</summary>

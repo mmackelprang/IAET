@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Iaet.Core.Models;
 using Iaet.Native;
+using Iaet.Native.Extractors;
 
 namespace Iaet.Export.Generators;
 
@@ -168,11 +169,9 @@ internal static partial class NativeFacts
         return $"{fence}{language}\n{clean.ToString().TrimEnd('\n')}\n{fence}";
     }
 
-    /// <summary>Turns the escape sequences that decompilers print into line breaks and tabs.</summary>
-    public static string Unescape(string text) => text
-        .Replace("\\r", string.Empty, StringComparison.Ordinal)
-        .Replace("\\n", "\n", StringComparison.Ordinal)
-        .Replace("\\t", "\t", StringComparison.Ordinal);
+    /// <summary>Identifiers in the form that Bluetooth reserves. Any other GUID can stand for anything.</summary>
+    public static int BluetoothIds(IEnumerable<NativeBinaryInfo> binaries) =>
+        binaries.Sum(b => b.BleUuids.Count(NativeArtifactExtractor.IsBluetoothBaseUuid));
 
     /// <summary>"1 file", "2 files".</summary>
     public static string Count(int number, string singular, string? plural = null) => $"{number} {(number == 1 ? singular : plural ?? singular + "s")}";

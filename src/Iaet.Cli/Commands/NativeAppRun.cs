@@ -16,13 +16,25 @@ internal sealed class NativeAppRun
 
     private NativeAppRun(string folder, int maxFiles, List<AppFile> files) => (_folder, _maxFiles, _files) = (folder, maxFiles, files);
 
+    /// <summary>Why a selected file was not analyzed, by its position in <see cref="_files"/>.</summary>
+    private readonly Dictionary<int, string> _failures = [];
+
+    /// <summary>What an earlier run found in a file that did not change since, by its position in <see cref="_files"/>.</summary>
+    private readonly Dictionary<int, EarlierFile> _earlier = [];
+
+    /// <param name="Entry">The inventory entry of the earlier run.</param>
+    /// <param name="Result">What it found.</param>
+    /// <param name="IsUnchanged">False when the file could not be opened now, so that nothing is known about it.</param>
+    private sealed record EarlierFile(AppFile Entry, NativeBinaryInfo Result, bool IsUnchanged);
+
+    /// <summary>A file from this size on takes long, so it is analyzed after all others.</summary>
+    private const long LargeFile = 32 * 1024 * 1024;
+
     /// <summary>The files to analyze, in order.</summary>
     public IReadOnlyList<string> Copies { get; private set; } = [];
 
-    /// <summary>Results of an earlier run that still hold for files outside the limit.</summary>
-    public IReadOnlyList<NativeBinaryInfo> Kept => _kept;
-
-    private readonly List<NativeBinaryInfo> _kept = [];
+    /// <summary>Files that could not be copied or analyzed, by their path in the application.</summary>
+    public IReadOnlyList<string> Failed => _failures.Keys.Order().Select(at => _files[at].Path).ToList();
 
     /// <summary>Follows a link to the folder, so that IAET's own data inside it is recognized.</summary>
     public static string RealPath(string folder) => Directory.ResolveLinkTarget(folder, returnFinalTarget: true)?.FullName ?? Path.GetFullPath(folder);
@@ -64,32 +76,47 @@ internal sealed class NativeAppRun
                 run.RecordFailure(copy, ex);
             }
         }
-        run.Copies = copies;
+        run.Copies = copies.OrderBy(c => new FileInfo(c).Length is var size && size >= LargeFile ? size : 0).ToList();
         if (earlier is not null)
-            run.KeepUnchanged(earlier, stored, ct);
+            run.FindUnchanged(earlier, stored, ct);
         return run;
     }
 
     /// <summary>
-    /// Takes over the stored results of files outside the limit whose path and content are the same as in an earlier
-    /// run. Everything else from earlier runs is out of date or belongs to another application.
+    /// Finds the stored results of files whose path and content are the same as in an earlier run. They are used for
+    /// every file that this run does not analyze. Everything else from earlier runs is out of date or belongs to
+    /// another application.
     /// </summary>
-    private void KeepUnchanged(AppInventory earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
+    private void FindUnchanged(AppInventory earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
     {
-        var selected = _copies.Values.ToHashSet();
         foreach (var old in earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)))
         {
             ct.ThrowIfCancellationRequested();
-            var at = _files.FindIndex(f => f.Path == old.Path && f.Kind == AppFileKind.Native);
+            var at = _files.FindIndex(f => f.Path == old.Path && (f.Kind == AppFileKind.Native || AppInventoryScanner.IsUnreadableNow(f)));
             var result = stored.FirstOrDefault(b => b.Path.Equals(old.AnalyzedAs, StringComparison.OrdinalIgnoreCase));
-            if (at < 0 || selected.Contains(at) || result is null || !HasContent(Path.Combine(_folder, old.Path), result.Sha256))
+            if (at < 0 || result is null)
                 continue;
-            _files[at] = _files[at] with { AnalyzedAs = result.Path, FromEarlierRun = true, NotAnalyzedReason = null };
-            _kept.Add(result with { Limitations = result.Limitations.Contains(NotRepeated) ? result.Limitations : [.. result.Limitations, NotRepeated] });
+            var unchanged = _files[at].Kind == AppFileKind.Native ? HasContent(Path.Combine(_folder, old.Path), result.Sha256) : null;
+            if (unchanged != false)
+                _earlier[at] = new EarlierFile(old, result, unchanged == true);
         }
     }
 
-    internal const string NotRepeated = "All results for this file are from an earlier run on the same bytes; the last run did not analyze it again, because it was over --max-files.";
+    /// <summary>Earlier results of the files that this run has not analyzed, each with a statement why.</summary>
+    public IReadOnlyList<NativeBinaryInfo> Kept(bool isFinished) => _earlier
+        .Where(e => _files[e.Key].AnalyzedAs is null)
+        .OrderBy(e => e.Key)
+        .Select(e => e.Value.Result with { Limitations = [.. e.Value.Result.Limitations.Where(l => !l.StartsWith(EarlierRun, StringComparison.Ordinal)), WhyKept(e.Key, e.Value, isFinished)] })
+        .ToList();
+
+    private string WhyKept(int at, EarlierFile earlier, bool isFinished) =>
+        !earlier.IsUnchanged ? EarlierRun + "; the last run could not open the file, so it is not known whether they still fit."
+        : _failures.TryGetValue(at, out var reason) ? $"{EarlierRun} on the same bytes; the last run could not analyze it again: {reason}."
+        : !isFinished && _copies.ContainsValue(at) ? EarlierRun + " on the same bytes; the last run was stopped before it reached this file."
+        : NotRepeated;
+
+    private const string EarlierRun = "All results for this file are from an earlier run";
+    internal const string NotRepeated = EarlierRun + " on the same bytes; the last run did not analyze it again, because it was over --max-files.";
 
     /// <summary>The names of the copies made before, by path in the application. Only plain file names are used.</summary>
     private static Dictionary<string, string> CopyNames(AppInventory? earlier)
@@ -106,7 +133,8 @@ internal sealed class NativeAppRun
 
     private static bool ProjectFileName(string name) => name.IndexOfAny(['/', '\\', ':']) < 0 && name is not ("." or "..");
 
-    private static bool HasContent(string path, string sha256)
+    /// <summary>Null when the file cannot be read.</summary>
+    private static bool? HasContent(string path, string sha256)
     {
         try
         {
@@ -115,13 +143,13 @@ internal sealed class NativeAppRun
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
     }
 
     public string Describe()
     {
-        var kinds = _files.GroupBy(f => f.Kind).OrderBy(g => g.Key).Select(g => $"{g.Count()} {Label(g.Key)}");
+        var kinds = _files.GroupBy(f => f.Kind).OrderBy(g => g.Key).Select(g => Label(g.Key, g.Count()));
         var main = _files.Where(f => f.IsMain).Select(f => f.Path).ToList();
         return $"Found {Files(_files.Count, "file")} in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
             + (main.Count == 0 ? "No main program found." : $"Main programs: {string.Join(", ", main.Take(5))}{(main.Count > 5 ? $" and {main.Count - 5} more" : string.Empty)}. {AppInventoryScanner.MainSelection}")
@@ -131,27 +159,42 @@ internal sealed class NativeAppRun
     public void RecordResult(string copy, string analyzedAs) =>
         _files[_copies[copy]] = _files[_copies[copy]] with { AnalyzedAs = analyzedAs, NotAnalyzedReason = null };
 
-    public void RecordFailure(string copy, Exception ex) =>
-        _files[_copies[copy]] = _files[_copies[copy]] with
+    public void RecordFailure(string copy, Exception ex)
+    {
+        var at = _copies[copy];
+        _failures[at] = ex switch
         {
-            NotAnalyzedReason = ex switch
-            {
-                UnauthorizedAccessException => "access denied",
-                IOException => "could not be copied or read",
-                _ => $"analysis failed ({ex.GetType().Name})",
-            },
+            UnauthorizedAccessException => "access denied",
+            IOException => "could not be copied or read",
+            _ => $"analysis failed ({ex.GetType().Name})",
         };
+        _files[at] = _files[at] with { NotAnalyzedReason = _failures[at] };
+    }
 
-    public AppInventory ToInventory() => AppInventoryScanner.Build(_folder, _maxFiles, _files);
+    /// <param name="isFinished">False while files are still to be analyzed: a run that is stopped leaves this state behind.</param>
+    public AppInventory ToInventory(bool isFinished)
+    {
+        var pending = isFinished ? [] : _copies.Values.Where(at => _files[at].AnalyzedAs is null && !_failures.ContainsKey(at)).ToHashSet();
+        var files = _files.Select((file, at) =>
+            file.AnalyzedAs is not null ? file
+            : _earlier.TryGetValue(at, out var earlier) ? earlier.IsUnchanged
+                ? file with { AnalyzedAs = earlier.Result.Path, FromEarlierRun = true, NotAnalyzedReason = null }
+                : earlier.Entry with { FromEarlierRun = true }
+            : pending.Contains(at) ? file with { NotAnalyzedReason = AppInventory.NotReachedReason }
+            : file).ToList();
+        return AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished };
+    }
 
     private static string Files(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private static string Label(AppFileKind kind) => kind switch
+    private static string Label(AppFileKind kind, int count) => kind switch
     {
-        AppFileKind.Native => "native",
-        AppFileKind.DotNet => ".NET",
-        AppFileKind.ElectronArchive => "Electron archive",
-        AppFileKind.Unreadable => "not opened",
-        _ => "other",
+        AppFileKind.Native => $"{count} native",
+        AppFileKind.DotNet => $"{count} .NET",
+        AppFileKind.ElectronArchive => Files(count, "Electron archive"),
+        AppFileKind.Java => Files(count, "Java archive"),
+        AppFileKind.Script => Files(count, "script"),
+        AppFileKind.Unreadable => $"{count} not opened",
+        _ => $"{count} other",
     };
 }

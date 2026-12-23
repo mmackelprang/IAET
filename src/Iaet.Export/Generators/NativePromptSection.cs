@@ -20,6 +20,9 @@ public static class NativePromptSection
 
     private const int MaxFunctionNames = 40;
 
+    /// <summary>For usage texts, which tell more about a program than anything else.</summary>
+    private const int MaxDescription = 2_500;
+
     public static string Generate(NativeKnowledge knowledge)
     {
         ArgumentNullException.ThrowIfNull(knowledge);
@@ -47,11 +50,13 @@ public static class NativePromptSection
             Limitations(binaries);
             if (knowledge.Inventory is { } app)
             {
+                if (app.IsUnfinished)
+                    Add("problems", "Unfinished analysis", NativeFacts.Fence($"The last analysis was stopped before it was finished. {NativeFacts.Count(app.NotAnalyzed.GetValueOrDefault(AppInventory.NotReachedReason), "file was", "files were")} not reached."));
                 var withoutCode = app.Files.Count(f => f.Kind is AppFileKind.Other);
                 Count("listed files without recognized code", withoutCode, withoutCode);
                 Count("application files that the inventory only counts", app.FilesNotListed, app.TotalFiles + (app.TotalFiles > app.Files.Count ? 0 : app.FilesNotListed));
                 Add("file list", "Files of the application", Block(app.Files.Where(f => f.Kind is not AppFileKind.Other), 40, f =>
-                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? BundleRemark : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : f.FromEarlierRun ? ", analyzed in an earlier run" : string.Empty)}",
+                    $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? BundleRemark : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : f.FromEarlierRun ? ", analyzed in an earlier run" : string.Empty)}{(binaries.Find(b => b.Path.Equals(f.AnalyzedAs, StringComparison.OrdinalIgnoreCase)) is { } b && NativeBinaryAnalyzer.ProblemOf(b) is { } problem ? $", only in part: {problem}" : string.Empty)}",
                     "application files with code",
                     app.UnpackedElectronApp is null ? null : $"Electron application (inferred): its logic is mostly JavaScript in {app.UnpackedElectronApp}, which was not analyzed"));
             }
@@ -72,7 +77,7 @@ public static class NativePromptSection
                 var stored = binaries[i].Functions.SelectMany(f => f.ReferencedStrings).Distinct(StringComparer.Ordinal).Count();
                 Count("short or unreadable texts that functions refer to", stored - texts.Count, stored - texts.Count);
                 if (texts.Count > 0)
-                    Add("text lists", $"File {i + 1}: texts that functions refer to", Block(texts, 30, t => t, "readable texts", FileLine(binaries[i])));
+                    Add("text lists", $"File {i + 1}: texts that functions refer to", Block(texts, 30, t => t, "readable texts", FileLine(binaries[i]), t => NativeFacts.IsSelfDescription(t) ? MaxDescription : 300));
             }
             for (var i = 0; i < binaries.Count; i++)
                 NamesWithoutCode(binaries[i], i + 1);
@@ -164,9 +169,12 @@ public static class NativePromptSection
             var bindings = binaries.Sum(b => b.JniBindings.Count);
             if (bindings > 0)
                 missing.Add($"- {NativeFacts.Count(bindings, "link")} from Java methods to native functions\n");
-            var uuids = binaries.Sum(b => b.BleUuids.Count);
+            var uuids = NativeFacts.BluetoothIds(binaries);
             if (uuids > 0)
-                missing.Add($"- {NativeFacts.Count(uuids, "Bluetooth identifier")}\n");
+                missing.Add($"- {NativeFacts.Count(uuids, "standard Bluetooth identifier")}\n");
+            var guids = binaries.Sum(b => b.BleUuids.Count) - uuids;
+            if (guids > 0)
+                missing.Add($"- {NativeFacts.Count(guids, "other GUID")}, which can identify anything, a Bluetooth service of the vendor included\n");
             if (_shortened.Length > 0)
                 missing.Add(_shortened);
             var texts = binaries.Sum(b => (long)b.StringCount);
@@ -196,15 +204,15 @@ public static class NativePromptSection
             _cut[kind] = (before + Math.Max(0, left), total + of);
         }
 
-        private string Block<T>(IEnumerable<T> items, int max, Func<T, string> format, string countAs, string? firstLine = null)
+        private string Block<T>(IEnumerable<T> items, int max, Func<T, string> format, string countAs, string? firstLine = null, Func<T, int>? maxLength = null)
         {
             var all = items.ToList();
             Count(countAs, all.Count - max, all.Count);
-            return Lines(all.Take(max).Select(format), firstLine);
+            return Lines(all.Take(max).Select(i => maxLength is null ? format(i) : NativeFacts.OneLine(format(i), maxLength(i))), firstLine, maxLength is null ? 300 : int.MaxValue);
         }
 
-        private static string Lines(IEnumerable<string> lines, string? firstLine) =>
-            NativeFacts.Fence(string.Join('\n', (firstLine is null ? lines : lines.Prepend(firstLine)).Select(l => NativeFacts.OneLine(l, 300))));
+        private static string Lines(IEnumerable<string> lines, string? firstLine, int maxLength = 300) =>
+            NativeFacts.Fence(string.Join('\n', (firstLine is null ? lines : lines.Prepend(firstLine)).Select(l => NativeFacts.OneLine(l, maxLength))));
 
         private string Name(NativeBinaryInfo binary) => knowledge.Label(binary);
 

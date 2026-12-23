@@ -103,7 +103,7 @@ public sealed class NativeAppCommandTests : IDisposable
     public async Task App_with_nothing_native_still_records_the_inventory()
     {
         await CreateProjectAsync();
-        Put("resources/app.asar", "x"u8.ToArray());
+        Put("resources/app.asar", [4, 0, 0, 0, 20, 0, 0, 0, 16, 0, 0, 0, 12, 0, 0, 0, .. "{\"files\":{}}"u8]);
 
         (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
 
@@ -137,6 +137,8 @@ public sealed class NativeAppCommandTests : IDisposable
         _error.Should().Contain("not both");
         (await RunNativeAsync("analyze", "--app", Path.Combine(_dir, "missing"))).Should().Be(1);
         _error.Should().Contain("Folder not found").And.NotContain("Unexpected");
+        (await RunNativeAsync("analyze", "--app", Path.Combine(App, "main"))).Should().Be(1);
+        _error.Should().Contain("is a file").And.Contain("--binary");
     }
 
     private Task<NativeKnowledge?> LoadAsync() => NativeKnowledge.LoadAsync(Path.Combine(Project, "knowledge"));
@@ -199,6 +201,101 @@ public sealed class NativeAppCommandTests : IDisposable
         await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
         (await LoadAsync())!.Binaries.Should().BeEmpty("the files changed");
         (await LoadAsync())!.OpenUnknowns.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("copy")]
+    [InlineData("source")]
+    public async Task A_file_that_cannot_be_opened_for_a_moment_keeps_its_results_and_questions(string locked)
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Other systems do not refuse to open a file that is in use.
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        Put("lib.so", Elf("https://lib.vendor.com/b"));
+        await RunNativeAsync("analyze", "--app", App);
+        await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.UnknownsFile), $$"""
+            {"unknowns":[{"id":"1","question":"lib?","context":"{{NativeKnowledge.AppBinariesFolder}}lib.so","source":"zword"}]}
+            """);
+
+        var file = locked == "copy" ? Path.Combine(Project, "native", "app-binaries", "lib.so") : Path.Combine(App, "lib.so");
+        string[] run = ["native", "analyze", "--app", App, "--project", "demo"];
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            (await RunAsync([.. run, "--engine", "none"])).Should().Be(0);
+            var knowledge = (await LoadAsync())!;
+            var kept = knowledge.Binaries.Single(b => knowledge.DisplayName(b) == "lib.so");
+            kept.Urls.Should().ContainSingle();
+            kept.Limitations.Should().ContainSingle(l => l.StartsWith("All results for this file", StringComparison.Ordinal)).Which.Should()
+                .Contain(locked == "copy" ? "could not analyze it again: could not be copied" : "not known whether they still fit");
+            knowledge.OpenUnknowns.Should().ContainSingle(u => u.Question == "lib?");
+        }
+
+        await RunNativeAsync("analyze", "--app", App);
+        (await LoadAsync())!.Binaries.Should().OnlyContain(b => !b.Limitations.Any(l => l.StartsWith("All results", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_changed_file_that_cannot_be_copied_does_not_keep_old_results()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Other systems do not refuse to open a file that is in use.
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        await RunNativeAsync("analyze", "--app", App);
+        Put("main", Elf("b", type: 2));
+
+        using (new FileStream(Path.Combine(Project, "native", "app-binaries", "main"), FileMode.Open, FileAccess.Read, FileShare.None))
+            (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        (await LoadAsync())!.Binaries.Should().BeEmpty();
+        (await LoadAsync())!.Inventory!.Files.Single().NotAnalyzedReason.Should().Contain("could not be copied");
+    }
+
+    [Fact]
+    public async Task A_stopped_run_keeps_the_finished_files_and_says_that_it_is_incomplete()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("https://main.vendor.com/a", type: 2));
+        Put("b.so", Elf("https://b.vendor.com/b"));
+        Put("c.so", Elf("https://c.vendor.com/c"));
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "2");
+
+        var before = (await LoadAsync())!;
+        var app = NativeAppRun.Start(App, Project, 25, before.Inventory, before.Binaries, default);
+        var results = new NativeResults(Project, app);
+        await results.SaveAsync(isFinished: false, default);
+        // The process can end here at any time, without a chance to clean up.
+        var first = app.Copies[0];
+        app.RecordResult(first, NativeKnowledge.AppBinariesFolder + Path.GetFileName(first));
+        await results.AddAsync(before.Binaries[0] with { Limitations = [] }, default);
+
+        var stopped = (await LoadAsync())!;
+        stopped.Inventory!.IsUnfinished.Should().BeTrue();
+        stopped.Binaries.Select(stopped.DisplayName).Should().Equal("main", "b.so");
+        stopped.Binaries[1].Limitations.Should().Contain(l => l.Contains("stopped before it reached this file"));
+        stopped.Inventory.Files.Single(f => f.Path == "c.so").NotAnalyzedReason.Should().Be(AppInventory.NotReachedReason);
+        (await ExportAsync("native-report")).Should().Be(0);
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("stopped before it was finished. 1 file was not reached");
+
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+        (await LoadAsync())!.Inventory!.IsUnfinished.Should().BeFalse();
+        (await LoadAsync())!.Binaries.Should().HaveCount(3).And.OnlyContain(b => !b.Limitations.Any(l => l.StartsWith("All results", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Very_large_files_are_analyzed_last()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        Put("a.so", Elf("b"));
+        using (var large = new FileStream(Path.Combine(App, "main"), FileMode.Open))
+            large.SetLength(33 * 1024 * 1024);
+
+        var app = NativeAppRun.Start(App, Project, 25, null, [], default);
+
+        app.Copies.Select(c => Path.GetFileName(c)).Should().Equal("a.so", "main");
+        app.ToInventory(isFinished: false).Files[0].IsMain.Should().BeTrue("the order of the list does not change");
     }
 
     [Fact]
@@ -389,7 +486,9 @@ public sealed class NativeAppCommandTests : IDisposable
     [InlineData("", null)]
     [InlineData("nothing,nocode", "did not find functions in any file with code")]
     [InlineData("found,failed", "failed on f1.dll")]
-    [InlineData("found,crash", "failed on f1.dll")]
+    [InlineData("nocode,failed", "failed on f1.dll")]
+    [InlineData("found,crash", "could not be copied or analyzed: f1.dll")]
+    [InlineData("crash", "could not be copied or analyzed: f0.dll")]
     public void Named_engine_fails_an_app_run_only_for_a_reason(string outcomes, string? expected)
     {
         ArgumentNullException.ThrowIfNull(outcomes);
@@ -407,7 +506,7 @@ public sealed class NativeAppCommandTests : IDisposable
                 _ => EngineOutcome.Failed,
             }, []),
         }).ToList();
-        var crashed = files.Where(f => f.Outcome == "crash").Select(f => f.Path).ToList();
+        var crashed = files.Where(f => f.Outcome == "crash").Select(f => Path.GetFileName(f.Path)).ToList();
 
         var error = NativeCommand.AppEngineError(NativeEngine.Zword, results, crashed);
 
@@ -446,6 +545,34 @@ public sealed class NativeAppCommandTests : IDisposable
         (await RunAsync("native", "analyze", "--app", App, "--project", "demo", "--engine", "zword", "--zword-path", Path.Combine(_dir, "none"))).Should().Be(1);
 
         (await LoadAsync())!.Binaries.Single().Urls.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Engine_paths_stay_out_of_everything_that_is_shared()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        var path = Path.Combine(_dir, "jane.doe", "zword");
+
+        (await RunAsync("native", "analyze", "--app", App, "--project", "demo", "--engine", "zword", "--zword-path", path)).Should().Be(1);
+        await ExportAsync("native-report");
+        await ExportAsync("smart-client-prompt");
+
+        string[] files = ["knowledge/" + NativeKnowledge.BinariesFile, "knowledge/" + NativeKnowledge.UnknownsFile, "output/native-report.md", "output/smart-client-prompt.md"];
+        foreach (var file in files)
+            (await File.ReadAllTextAsync(Path.Combine(Project, file))).Should().NotContain("jane").And.Contain("zword not available");
+    }
+
+    [Theory]
+    [InlineData(EngineOutcome.NoCode, false)]
+    [InlineData(EngineOutcome.NothingFound, true)]
+    [InlineData(EngineOutcome.Failed, true)]
+    public void Named_engine_is_not_blamed_for_a_single_file_without_code(EngineOutcome outcome, bool failed)
+    {
+        var info = new NativeBinaryInfo { Path = "a", Sha256 = "1", Format = BinaryFormat.Pe, Engine = new EngineReport(outcome, []) };
+
+        NativeCommand.EngineFailed(NativeEngine.Zword, info).Should().Be(failed);
+        NativeCommand.EngineFailed(NativeEngine.Auto, info).Should().BeFalse();
     }
 
     [Fact]

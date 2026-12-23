@@ -15,7 +15,7 @@ internal sealed class EngineRun(
     string artifact,
     string sha,
     BinaryFormat format,
-    bool hasNoCode,
+    byte[] image,
     NativeAnalysisOptions options,
     List<string> providers,
     List<Evidence> evidence,
@@ -23,12 +23,15 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "iaet native analyze --project <name> --decompile";
-    private const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
+    internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
     private readonly List<string> _zwordNotes = [];
     private readonly List<EngineGap> _gaps = [];
     private EngineOutcome _outcome;
+
+    /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
+    private bool _foundNothing;
     private readonly string _workDir = options.WorkDirectory ?? Path.Combine(Path.GetTempPath(), "iaet-native");
 
     public IReadOnlyList<NativeFunction> Functions { get; private set; } = [];
@@ -56,12 +59,18 @@ internal sealed class EngineRun(
         }
 
         var selection = NativeEngineSelection.Select(options);
-        if (hasNoCode)
+        if (CodeCheck.HasNoCode(image, format))
         {
             // Zword still reads the tables: a library can consist of forwarded exports only.
-            if (selection.Zword is not null && await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false) is null)
+            var error = selection.Zword is null ? null : await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
+            if (Functions.Count > 0)
                 return;
             _outcome = EngineOutcome.NoCode;
+            if (error is not null && !_foundNothing)
+            {
+                _outcome = EngineOutcome.Failed;
+                AddGap($"zword run failed: {error}", $"zword run failed: {error}");
+            }
             AddGap(NativeBinaryAnalyzer.NoCode, NativeBinaryAnalyzer.NoCode);
             return;
         }
@@ -164,15 +173,16 @@ internal sealed class EngineRun(
         if (id != sha)
             return $"zword imported different bytes than IAET read (id {id})";
 
-        var (summary, sweep, sweepError) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
+        (var summary, var sweep, var sweepError, _foundNothing) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
         var imageId = summary?.ImageId ?? sha;
         if (sweep?.TotalFunctions == 0)
         {
-            if (sweep.MalformedRows == 0)
-                _outcome = EngineOutcome.NothingFound;
+            _foundNothing = sweep.MalformedRows == 0;
             sweepError = $"the zword export has no readable function rows ({sweep.MalformedRows} malformed)";
             sweep = null;
         }
+        if (_foundNothing)
+            _outcome = EngineOutcome.NothingFound;
 
         if (format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
             await ReadTablesAsync(client, imageId, version, sweep, ct).ConfigureAwait(false);
@@ -194,7 +204,7 @@ internal sealed class EngineRun(
     /// Sweeps the binary, or reuses the exported file of an earlier sweep. The file does not depend on IAET's options,
     /// and exporting again from zword's store is much slower than the first sweep, so it is kept.
     /// </summary>
-    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error)> SweepAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
+    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error, bool FoundNothing)> SweepAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
     {
         var cache = new NativeAnalysisCache(Path.Combine(_workDir, "cache"));
         var key = NativeAnalysisCache.ComputeKey(sha, "zword-sweep", version, string.Empty);
@@ -207,7 +217,7 @@ internal sealed class EngineRun(
                 {
                     using var doc = JsonDocument.Parse(cached);
                     if (ZwordClient.ParseSweepSummary(doc.RootElement, sha) is { } reused)
-                        return (reused, ReadSweep(tsvPath), null);
+                        return (reused, ReadSweep(tsvPath), null, false);
                 }
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -217,16 +227,16 @@ internal sealed class EngineRun(
         }
 
         var fresh = Path.Combine(run.FullPath, "sweep.tsv");
-        var (summary, json, error) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
+        var (summary, json, error, foundNothing) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
         if (summary is null)
-            return (null, null, error);
+            return (null, null, error, foundNothing);
         var sweep = ReadSweep(fresh);
         if (options.UseCache)
             await StoreSweepAsync(cache, key, fresh, tsvPath, summary, json, ct).ConfigureAwait(false);
-        return (summary, sweep, null);
+        return (summary, sweep, null, false);
     }
 
-    private ZwordSweep ReadSweep(string path) => ZwordSweepParser.ParseFile(path, options.MaxFunctions, options.Decompile);
+    private ZwordSweep ReadSweep(string path) => ZwordSweepParser.ParseFile(path, options.MaxFunctions, options.Decompile, image);
 
     private static async Task StoreSweepAsync(NativeAnalysisCache cache, string key, string fresh, string tsvPath, ZwordSweepSummary summary, string json, CancellationToken ct)
     {

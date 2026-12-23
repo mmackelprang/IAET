@@ -1,3 +1,4 @@
+using System.Text;
 using FluentAssertions;
 using Iaet.Native.Zword;
 
@@ -61,6 +62,47 @@ public sealed class ZwordSweepParserTests
             // comment with "quotes" that is not a string reference
             """;
 
-        ZwordSweepParser.ExtractStrings(code).Should().Equal("say \\\"hi\\\"\\n", "long text...", "again");
+        ZwordSweepParser.ExtractStrings(code).Should().Equal("say \"hi\"\n", "long text... (cut by zword)", "again");
+    }
+
+    [Fact]
+    public void Strings_are_returned_as_they_are_in_the_file()
+    {
+        const string code = """
+            puts("Cannot open C:\\new folder\\temp\\readme file" /* 0x1000 */);
+            puts("Downloading from https:\x2f\x2f""cdn.example.test/file now please" /* 0x2000 */);
+            puts(L"bad\015\012" L"wide \u00e9" /* 0x3000 */);
+            puts("not resolved" "either");
+            """;
+
+        ZwordSweepParser.ExtractStrings(code).Should().Equal(
+            @"Cannot open C:\new folder\temp\readme file", "Downloading from https://cdn.example.test/file now please", "bad\r\nwide \u00e9");
+    }
+
+    [Fact]
+    public void Text_that_zword_cut_is_completed_from_the_file()
+    {
+        const string start = "usage: tool [options] file\n";
+        var usage = start + "\t-a does this\n\t-b does that\n";
+        var other = start + "something else entirely";
+        var huge = start + new string('x', 20_000);
+        byte[] image = [1, 0, .. Encoding.UTF8.GetBytes(other), 0, 0, .. Encoding.UTF8.GetBytes(usage), 0, .. Encoding.Unicode.GetBytes(usage), 0, 0, .. Encoding.UTF8.GetBytes(huge), 0];
+        string Code(string prefix, int length) => $"f({prefix}\"usage: tool [options] file\\n\" /* 0x401000, truncated, {length} bytes */);";
+        string Read(string prefix, int length) => ZwordSweepParser.Parse([Row(1, "complete", Code(prefix, length))], 1, false, image).Functions[0].ReferencedStrings.Single();
+
+        Read(string.Empty, usage.Length).Should().Be(usage);
+        Read("L", usage.Length * 2).Should().Be(usage);
+        Read(string.Empty, huge.Length).Should().StartWith(start + "xxx").And.EndWith($"x... (cut by IAET, {huge.Length} characters in the file)");
+        Read(string.Empty, 99).Should().Be(start + "... (cut by zword)", "no text with this length begins like that");
+    }
+
+    [Fact]
+    public async Task Unfinished_literals_take_no_long_time()
+    {
+        var code = string.Concat(Enumerable.Repeat("\"\" ", 50_000)) + string.Concat(Enumerable.Repeat("\"\\", 50_000));
+
+        // Quadratic time would need minutes.
+        var strings = await Task.Run(() => ZwordSweepParser.ExtractStrings(code)).WaitAsync(TimeSpan.FromSeconds(20));
+        strings.Should().BeEmpty();
     }
 }

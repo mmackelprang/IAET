@@ -20,6 +20,14 @@ public static class CStringEscapes
         return text.ToString();
     }
 
+    /// <summary>The text on one line, as it would stand in C source.</summary>
+    public static string Encode(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal).Replace("\r", "\\r", StringComparison.Ordinal).Replace("\t", "\\t", StringComparison.Ordinal);
+    }
+
     /// <summary>Decodes a part of <paramref name="source"/> and appends the result.</summary>
     /// <param name="source">Text that holds the escaped part.</param>
     /// <param name="start">Start of the part.</param>

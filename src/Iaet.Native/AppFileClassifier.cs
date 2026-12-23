@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text;
 using Iaet.Core.Models;
 
 namespace Iaet.Native;
@@ -25,6 +27,12 @@ public static class AppFileClassifier
     public static IReadOnlyList<string> UnsupportedProgramReasons { get; } = [Program16BitReason, NoPeHeaderReason, DamagedReason];
 
     public const string JavaReason = "Java class file";
+    public const string JavaArchiveReason = "Java archive; its code is not analyzed here, a Java decompiler can read it";
+    public const string ScriptReason = "script; its text is not analyzed here";
+
+    /// <summary>The role of a Java archive that names a class to start.</summary>
+    public const string JavaProgramRole = "Java program";
+    public const string ScriptRole = "start script";
 
     private const int CliHeaderDirectory = 14;
 
@@ -47,10 +55,37 @@ public static class AppFileClassifier
             return result;
 
         // An asar archive starts with a 4-byte pickle size and holds its JSON file table at offset 16.
-        var isAsar = head is [4, 0, 0, 0, ..] && head.AsSpan(Math.Min(16, head.Length)).StartsWith("{\"files\""u8);
-        return isAsar || fileName.Equals("app.asar", StringComparison.OrdinalIgnoreCase)
-            ? new AppFileClassification(AppFileKind.ElectronArchive, Reason: ElectronReason)
-            : Other(NotCodeReason);
+        if (head is [4, 0, 0, 0, ..] && head.AsSpan(Math.Min(16, head.Length)).StartsWith("{\"files\""u8))
+            return new AppFileClassification(AppFileKind.ElectronArchive, Reason: ElectronReason);
+        // A zip file can be anything, so here the extension decides too.
+        if (head is [(byte)'P', (byte)'K', 3, 4, ..] && HasExtension(fileName, ".jar", ".war", ".ear"))
+            return new AppFileClassification(AppFileKind.Java, Role: HasMainClass(stream) ? JavaProgramRole : "Java library", Reason: JavaArchiveReason);
+        if (head is [(byte)'#', (byte)'!', ..] || (HasExtension(fileName, ".bat", ".cmd", ".ps1", ".sh", ".command") && !head.Contains((byte)0)))
+            return new AppFileClassification(AppFileKind.Script, Role: ScriptRole, Reason: ScriptReason);
+        return Other(NotCodeReason);
+    }
+
+    private static bool HasExtension(string fileName, params string[] extensions) =>
+        extensions.Any(e => fileName.EndsWith(e, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasMainClass(Stream stream)
+    {
+        try
+        {
+            stream.Position = 0;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            if (archive.GetEntry("META-INF/MANIFEST.MF") is not { } manifest)
+                return false;
+            using var content = manifest.Open();
+            // Real manifests are small; a larger one is read only in part.
+            var buffer = new byte[64 * 1024];
+            var length = content.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            return Encoding.UTF8.GetString(buffer, 0, length).Split('\n').Any(l => l.StartsWith("Main-Class:", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     private static AppFileClassification Other(string reason) => new(AppFileKind.Other, Reason: reason);
@@ -59,7 +94,8 @@ public static class AppFileClassifier
     {
         if (head.Length < 64)
             return Other(NoPeHeaderReason);
-        var pe = ReadAt(stream, BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x3C)), 264);
+        var peOffset = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x3C));
+        var pe = ReadAt(stream, peOffset, 264);
         if (pe is [(byte)'N', (byte)'E', ..] or [(byte)'L', (byte)'E' or (byte)'X', ..])
             return Other(Program16BitReason);
         if (pe is not [(byte)'P', (byte)'E', 0, 0, ..])
@@ -84,15 +120,33 @@ public static class AppFileClassifier
             3 => "console program",
             _ => "program",
         };
-        return HasCliHeader(optional)
+        if (CliHeaderAddress(optional) is not { } address)
+            return new AppFileClassification(AppFileKind.Native, detection, role);
+        var sections = peOffset + 24L + optionalSize;
+        return HasCliHeader(stream, address, sections, BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(6)))
             ? new AppFileClassification(AppFileKind.DotNet, detection, role, DotNetReason)
-            : new AppFileClassification(AppFileKind.Native, detection, role);
+            : Other(DamagedReason);
     }
 
-    private static bool HasCliHeader(ReadOnlySpan<byte> optional)
+    /// <summary>Whether the address leads to a CLI header, which starts with its own length of at least 72 bytes.</summary>
+    private static bool HasCliHeader(Stream stream, uint address, long sectionTable, int sectionCount)
+    {
+        var table = ReadAt(stream, sectionTable, Math.Min(sectionCount, 96) * 40);
+        for (var at = 0; at + 40 <= table.Length; at += 40)
+        {
+            var start = U32(table, at + 12, little: true);
+            var length = U32(table, at + 16, little: true);
+            if (address >= start && address - start < length)
+                return ReadAt(stream, (long)U32(table, at + 20, little: true) + (address - start), 72) is { Length: 72 } header && U32(header, 0, little: true) >= 72;
+        }
+        return false;
+    }
+
+    /// <summary>The address of the CLI header that the optional header names; null for a file without .NET code.</summary>
+    private static uint? CliHeaderAddress(ReadOnlySpan<byte> optional)
     {
         if (optional.Length < 2)
-            return false;
+            return null;
         var directories = BinaryPrimitives.ReadUInt16LittleEndian(optional) switch
         {
             0x10B => 96,
@@ -100,12 +154,13 @@ public static class AppFileClassifier
             _ => int.MaxValue,
         };
         if (directories > optional.Length)
-            return false;
+            return null;
         var count = BinaryPrimitives.ReadUInt32LittleEndian(optional[(directories - 4)..]);
         var entry = directories + (CliHeaderDirectory * 8);
         return count > CliHeaderDirectory && entry + 8 <= optional.Length
             && BinaryPrimitives.ReadUInt32LittleEndian(optional[entry..]) != 0
-            && BinaryPrimitives.ReadUInt32LittleEndian(optional[(entry + 4)..]) != 0;
+            && BinaryPrimitives.ReadUInt32LittleEndian(optional[(entry + 4)..]) != 0
+            ? BinaryPrimitives.ReadUInt32LittleEndian(optional[entry..]) : null;
     }
 
     private static AppFileClassification ClassifyElf(Stream stream, byte[] head)

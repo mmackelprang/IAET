@@ -1,0 +1,97 @@
+using System.Text.Json;
+using Iaet.Core.Models;
+using Iaet.Core.Utilities;
+using Iaet.Native;
+
+namespace Iaet.Cli.Commands;
+
+/// <summary>
+/// The results of one <c>iaet native analyze</c> run. They are saved while the run goes on, so that a run that is
+/// stopped, even by force, keeps the files it finished. Each save merges with what other runs stored in the meantime.
+/// </summary>
+internal sealed class NativeResults(string projectDirectory, NativeAppRun? app)
+{
+    private readonly string _knowledge = Path.Combine(projectDirectory, "knowledge");
+    private readonly List<NativeBinaryInfo> _results = [];
+
+    /// <summary>The results before this position are saved.</summary>
+    private int _saved;
+    private long _lastSave;
+    private TimeSpan _saveTime;
+
+    public IReadOnlyList<NativeBinaryInfo> All => _results;
+
+    /// <summary>Number of binaries in the knowledge file.</summary>
+    public int Stored { get; private set; }
+
+    /// <summary>Number of results of an earlier <c>--app</c> run that were kept or removed.</summary>
+    public int Kept { get; private set; }
+    public int Dropped { get; private set; }
+
+    public NativeCommand.UnknownsMerge Unknowns { get; private set; } = new(0, 0, 0);
+
+    public int Unsaved => _results.Count - _saved;
+
+    /// <summary>
+    /// Adds a result and saves it, unless the last save was a moment ago and took long: with much stored code, saving
+    /// after each of many small files would take most of the time.
+    /// </summary>
+    public async Task AddAsync(NativeBinaryInfo result, CancellationToken ct)
+    {
+        _results.Add(result);
+        if (_lastSave == 0 || TimeProvider.System.GetElapsedTime(_lastSave) >= _saveTime * 4)
+            await SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+    }
+
+    public async Task SaveAsync(bool isFinished, CancellationToken ct)
+    {
+        var started = TimeProvider.System.GetTimestamp();
+        Directory.CreateDirectory(_knowledge);
+        var path = Path.Combine(_knowledge, NativeKnowledge.BinariesFile);
+        // Another run waits here, so what it stored in the meantime is read again and merged, not overwritten.
+        using var held = await KnowledgeLock.AcquireAsync(path, Path.Combine(projectDirectory, "native", "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
+        var stored = await NativeCommand.ReadBinariesAsync(path, ct).ConfigureAwait(false);
+        for (var i = _saved; i < _results.Count; i++)
+            _results[i] = EarlierResults.Keep(stored.Find(s => s.Path.Equals(_results[i].Path, StringComparison.OrdinalIgnoreCase)), _results[i]);
+
+        // The inventory describes one application, so results of an earlier --app run do not stay next to it.
+        var unchanged = app?.Kept(isFinished) ?? [];
+        var kept = app is null ? stored : [.. stored.Where(b => !NativeKnowledge.IsAppCopy(b.Path)), .. unchanged];
+        var known = kept.Concat(_results).Select(b => b.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Dropped += stored.Count(b => !known.Contains(b.Path));
+        Kept = unchanged.Count;
+        var merged = NativeCommand.MergeBinaries(kept, _results);
+        if (merged.Count > 0 || stored.Count > 0)
+            await WriteAsync(path, new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, ct).ConfigureAwait(false);
+        Stored = merged.Count;
+        if (app is not null)
+            await WriteAsync(Path.Combine(_knowledge, NativeKnowledge.InventoryFile), app.ToInventory(isFinished), ct).ConfigureAwait(false);
+
+        var fresh = _results.Skip(_saved).ToList();
+        var unknowns = await NativeCommand.MergeUnknownsAsync(
+            Path.Combine(_knowledge, NativeKnowledge.UnknownsFile),
+            fresh.SelectMany(r => r.Unknowns),
+            fresh.Select(r => r.Path),
+            fresh.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null || r.Engine?.Outcome == EngineOutcome.NoCode).Select(r => r.Path),
+            ct,
+            app is null ? null : question => IsFromEarlierAppRun(question, stored, [.. _results, .. unchanged])).ConfigureAwait(false);
+        Unknowns = new(Unknowns.Added + unknowns.Added, Unknowns.Reopened + unknowns.Reopened, Unknowns.KeptClosed + unknowns.KeptClosed);
+
+        _saved = _results.Count;
+        _lastSave = TimeProvider.System.GetTimestamp();
+        _saveTime = TimeProvider.System.GetElapsedTime(started);
+    }
+
+    private static Task WriteAsync(string path, object value, CancellationToken ct) =>
+        AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(value, NativeBinaryAnalyzer.JsonOptions), ct);
+
+    /// <summary>True for an <c>--app</c> copy that this run neither analyzed nor kept, or that was another file before.</summary>
+    private static bool IsFromEarlierAppRun(string path, List<NativeBinaryInfo> before, List<NativeBinaryInfo> now)
+    {
+        if (!NativeKnowledge.IsAppCopy(path))
+            return false;
+        var current = now.Find(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        var earlier = before.Find(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+        return current is null || (earlier is not null && earlier.Sha256 != current.Sha256);
+    }
+}

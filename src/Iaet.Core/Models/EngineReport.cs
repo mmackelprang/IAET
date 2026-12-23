@@ -6,7 +6,7 @@ public enum EngineOutcome
     NotRun,
     FunctionsFound,
 
-    /// <summary>The file holds no machine code, so there was nothing to find.</summary>
+    /// <summary>The headers mark nothing as code, so there was nothing to find.</summary>
     NoCode,
 
     /// <summary>The engine finished and found no functions in a file with code.</summary>
@@ -20,4 +20,8 @@ public enum EngineOutcome
 public sealed record EngineGap(string Limitation, string? Reason);
 
 /// <summary>What the decompiler run of the current command did. Not part of the stored knowledge.</summary>
-public sealed record EngineReport(EngineOutcome Outcome, IReadOnlyList<EngineGap> Gaps);
+public sealed record EngineReport(EngineOutcome Outcome, IReadOnlyList<EngineGap> Gaps)
+{
+    /// <summary>Limitations as they were before local paths were taken out. For the console only.</summary>
+    public IReadOnlyList<string> FullMessages { get; init; } = [];
+}
