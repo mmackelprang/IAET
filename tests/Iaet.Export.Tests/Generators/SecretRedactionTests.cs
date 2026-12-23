@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Iaet.Core.Models;
 using Iaet.Export.Generators;
@@ -9,17 +10,6 @@ namespace Iaet.Export.Tests.Generators;
 /// <summary>The values are invented. Some are put together from parts, so that secret scanners do not report this file.</summary>
 public sealed class SecretRedactionTests
 {
-    [Fact]
-    public void A_long_run_of_backslashes_does_not_take_long()
-    {
-        var watch = Stopwatch.StartNew();
-
-        NativeFacts.Redact("password=\\\"" + new string('\\', 1_000_000));
-        NativeFacts.Redact("password=" + new string('\\', 1_000_000));
-
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
-    }
-
     private const string Mark = "[REDACTED]";
 
     public static TheoryData<string, string> Secrets => new()
@@ -81,6 +71,30 @@ public sealed class SecretRedactionTests
         { "password: letmein;", "letmein" },
         { "signature=MEUCIQDx7Zk0Q2b8abcdefabcdef0123", "abcdefabcdef" },
         { "token=\"password=\\\"hunter\\\"\"", "hunter" },
+        { "postgres://user:FAKE@ssw0rd@host/db", "ssw0rd" },
+        { "https://user:FAKE/ter9@host/db", "ter9" },
+        { "https://user:FAKE?ter#9@host/db", "ter#9" },
+        { "https://proxy.test/https://user:FAKEpw@host/db", "FAKEpw" },
+        { @"mongodb:\x2f\x2froot:FAKEmongo9@cluster.test/db", "FAKEmongo9" },
+        { @"mongodb:\057\057root:FAKEmongo9@cluster.test/db", "FAKEmongo9" },
+        { @"mongodb:\u002f\u002froot:FAKEmongo9@cluster.test/db", "FAKEmongo9" },
+        { @"password\x3dFAKEletmein", "FAKEletmein" },
+        { "password=FAKETOPSECRET", "TOPSECRET" },
+        { "password=SECRETMODE", "SECRETMODE" },
+        { "password=TOP_SECRET", "TOP_SECRET" },
+        { "Pwd={topsecret};", "topsecret" },
+        { "tool --password hunter2", "hunter2" },
+        { "tool --db-password hunter --user bob", "hunter" },
+        { "tool -password 'FAKE pw' --user bob", "FAKE pw" },
+        { "password := \"hunter2\"", "hunter2" },
+        { "<password encrypted=\"false\">hunter2</password>", "hunter2" },
+        { "<password><![CDATA[hunt]er2]]></password>", "er2" },
+        { "<key>Password</key>\n  <string>hunter</string>", "hunter" },
+        { "password%3Dhunter2", "hunter2" },
+        { "psk=\"hunter\"", "hunter" },
+        { "sessionid=abcdefgh", "abcdefgh" },
+        { "Authorization: Token abcdefgh", "abcdefgh" },
+        { "authorization: bearer abcdefghijklmnop1234", "abcdefghijklmnop" },
     };
 
     [Theory]
@@ -151,6 +165,19 @@ public sealed class SecretRedactionTests
     [InlineData("password: string")]
     [InlineData("Unexpected token: identifier")]
     [InlineData("All tests pass: good")]
+    [InlineData("Unexpected token: Eof2")]
+    [InlineData("Access key: Ctrl+F5")]
+    [InlineData("password: UTF8 encoded")]
+    [InlineData("signature: RSA2048")]
+    [InlineData("usage: tool --password <password> --token TOKEN")]
+    [InlineData("--password requires a value")]
+    [InlineData("--token is deprecated")]
+    [InlineData("password=DB_PASSWORD")]
+    [InlineData("https://api.vendor.test/v1?token=%02x%02x%02x%02x_%d")]
+    [InlineData("http://%s:%s@%s:%d/")]
+    [InlineData("https://x.test/users/@me and mail a@b.test")]
+    [InlineData("Authorization: Bearer token")]
+    [InlineData(@"Cannot open C:\new folder\temp\password list")]
     public void Ordinary_text_survives(string text)
     {
         NativeFacts.Redact(text).Should().Be(text);
@@ -196,15 +223,95 @@ public sealed class SecretRedactionTests
     [InlineData("key=\\\"password\\\" value=")]
     [InlineData("?key=")]
     [InlineData("Bearer ")]
-    public void Hostile_repetition_does_not_take_long(string part)
+    [InlineData("\\\\")]
+    [InlineData("\\x2f\\x2f")]
+    [InlineData("\"a\" ")]
+    [InlineData("<password a")]
+    [InlineData("<password><![CDATA[")]
+    [InlineData("<key>password</key>")]
+    [InlineData("--password a ")]
+    [InlineData("://a:b@")]
+    [InlineData("a@://")]
+    [InlineData("authorization: token ")]
+    public void Time_grows_with_the_length_of_hostile_text(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
-        var text = string.Concat(Enumerable.Repeat(part, 400_000 / part.Length));
-        var watch = Stopwatch.StartNew();
+        AssertLinear(n => string.Concat(Enumerable.Repeat(part, n / part.Length)));
+    }
 
-        NativeFacts.Redact(text);
-        NativeFacts.RedactCode(text);
+    [Theory]
+    [InlineData("password=\\\"", "\\")]
+    [InlineData("password=", "\\")]
+    [InlineData("password=", "%s")]
+    [InlineData("password=\"", "a")]
+    [InlineData("token: ", "a=")]
+    public void Time_grows_with_the_length_of_one_value(string start, string part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        AssertLinear(n => start + string.Concat(Enumerable.Repeat(part, n / part.Length)) + "~");
+    }
 
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+    /// <summary>
+    /// Compares two sizes, because the time itself depends on the machine and on the coverage tool. Eight times the text
+    /// takes about 8 times as long when the time is linear, and 64 times when it is quadratic.
+    /// </summary>
+    private static void AssertLinear(Func<int, string> make)
+    {
+        const int size = 25_000;
+        double shortest = double.MaxValue;
+        for (var attempt = 0; attempt < 4 && shortest >= 24; attempt++)
+        {
+            var small = Math.Max(Measure(make(size)), TimeSpan.FromMilliseconds(1).Ticks);
+            shortest = Math.Min(shortest, (double)Measure(make(size * 8)) / small);
+        }
+        shortest.Should().BeLessThan(24);
+    }
+
+    private static long Measure(string text)
+    {
+        var best = long.MaxValue;
+        for (var i = 0; i < 2; i++)
+        {
+            var watch = Stopwatch.StartNew();
+            NativeFacts.Redact(text);
+            NativeFacts.RedactCode(text);
+            NativeFacts.RedactCode($"puts(\"{text}\");");
+            best = Math.Min(best, watch.Elapsed.Ticks);
+        }
+        return best;
+    }
+
+    [Theory]
+    [InlineData("%02x")]
+    [InlineData("%0d")]
+    [InlineData("%-0+#08x")]
+    [InlineData("[]")]
+    [InlineData("YOUR_")]
+    public void A_long_value_that_is_almost_a_placeholder_is_decided_at_once(string part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        // With exponential time the match runs into its limit, and then the whole text is hidden.
+        var text = "https://api.vendor.test/v1?token=" + string.Concat(Enumerable.Repeat(part, 240 / part.Length)) + "~";
+
+        NativeFacts.Redact(text).Should().Be("https://api.vendor.test/v1?token=" + Mark);
+    }
+
+    [Fact]
+    public void Text_with_a_password_split_over_literals_is_hidden_in_code()
+    {
+        const string code = """
+            puts("http:\x2f\x2f""admin:FAKEurlpw9@host.example.test/path" /* 0x1 */);
+            if (c == '"') puts("password=" "FAKEsplit" /* 0x2 */, "user");
+            """;
+
+        var redacted = NativeFacts.RedactCode(code);
+
+        redacted.Should().NotContain("FAKE").And.Contain("host.example.test/path\" /* 0x1 */);").And.Contain(" /* 0x2 */, \"user\");");
+    }
+
+    [Fact]
+    public void Text_is_hidden_when_a_pattern_runs_out_of_time()
+    {
+        SecretRedactor.OrHide(() => throw new RegexMatchTimeoutException()).Should().Be(Mark);
     }
 }

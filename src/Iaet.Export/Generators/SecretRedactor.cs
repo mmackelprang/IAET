@@ -1,12 +1,15 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Export.Generators;
 
 /// <summary>
 /// Hides values that look like credentials. It knows common forms only, so readers must still check a document before
 /// they share it. The text is untrusted, so nothing here may take much longer than linear time: repetitions in the
-/// patterns are bounded, atomic or cannot start again inside a failed match, and values are read by a scanner.
+/// patterns are bounded, atomic or cannot start again inside a failed match, and values are read by a scanner. As a
+/// second barrier, a pattern that tests a whole value does not backtrack, and all others have a time limit, after which
+/// the text is hidden.
 /// </summary>
 internal static partial class SecretRedactor
 {
@@ -14,37 +17,48 @@ internal static partial class SecretRedactor
 
     private const string Mark = "[REDACTED]";
     private const RegexOptions Options = RegexOptions.CultureInvariant;
+    private const RegexOptions WholeValue = Options | RegexOptions.NonBacktracking;
+    private const int TimeLimit = 2_000;
 
     /// <summary>
     /// Names of secrets, with any prefix, as in client_secret and dbPassword. The weak ones are also common in messages
     /// ("unexpected token: x", "tests pass: 3"). PublicKeyToken identifies a .NET assembly and is public.
     /// </summary>
     private const string Keyword =
-        @"(?:(?<strong>pass(?:word|wd|phrase|code)|pwd|secret|(?:api|access|private|secret|account|auth|client|encryption|signing|license|aes|des|rsa|hmac|master|shared|session)[_\- ]?key)"
-        + @"|(?<sign>signature|(?<![A-Za-z])sig)|(?<!public_?key_?)token|credentials?|(?<![A-Za-z])pass)[0-9]{0,3}";
+        @"(?:(?<strong>pass(?:word|wd|phrase|code)|pwd|secret|(?:api|access|private|secret|account|auth|client|encryption|signing|license|aes|des|rsa|hmac|master|shared|session)[_\- ]?key|(?<![A-Za-z])psk)"
+        + @"|(?<sign>signature|(?<![A-Za-z])sig)|(?<!public_?key_?)token|credentials?|session[_\-]?id|(?<![A-Za-z])pass)[0-9]{0,3}";
 
-    /// <summary>The name and what stands before the value: a separator, or <c>" value="</c> as in .NET settings.</summary>
-    [GeneratedRegex(Keyword + @"\\{0,8}[""']?(?:(?<sep>[ \t]{0,5}(?:=>|=|:)[ \t]{0,5})|(?<=[""'])[ \t]{1,5}value[ \t]{0,3}(?<sep>=)[ \t]{0,3})", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    /// <summary>
+    /// The name and what stands before the value: a separator, <c>" value="</c> as in .NET settings, or only spaces,
+    /// which count when the name is an option (<c>--password x</c>).
+    /// </summary>
+    [GeneratedRegex(Keyword + @"(?:\\{0,8}[""']?(?:(?<sep>[ \t]{0,5}(?:=>|:=|=|:)[ \t]{0,5}|%3D)|(?<=[""'])[ \t]{1,5}value[ \t]{0,3}(?<sep>=)[ \t]{0,3})|(?<space>[ \t]{1,5}))", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex SecretName();
 
-    [GeneratedRegex("^[^=:]{0,60}?" + Keyword + "[=:]", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    [GeneratedRegex("^[^=:]{0,60}?" + Keyword + "[=:]", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex StartsWithOtherName();
 
-    [GeneratedRegex(@"^[&,;][A-Za-z0-9_.\-\[\] ]{1,40}[=:]", Options)]
+    [GeneratedRegex(@"^[&,;][A-Za-z0-9_.\-\[\] ]{1,40}[=:]", Options, TimeLimit)]
     private static partial Regex NextName();
 
-    [GeneratedRegex("<[A-Za-z0-9_:.-]{0,40}" + Keyword + @">(?<value>[^<\r\n]+)</", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    [GeneratedRegex("<[A-Za-z0-9_:.-]{0,40}" + Keyword + @"(?:[ \t][^<>]{0,300})?>(?:(?<value>[^<\r\n]+)</|\s{0,20}<!\[CDATA\[(?<value>(?>[^\]]|\](?!\]>))+))", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex Element();
 
-    [GeneratedRegex(@"[?&;](?:key|auth|sig)=(?<value>[^&\s""'<>#;\\]+)", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    // Settings files of macOS and iOS keep the name and the value in two elements.
+    [GeneratedRegex("<key>[^<]{0,60}" + Keyword + @"</key>\s{0,40}<(?:string|data)>(?<value>[^<]+)", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
+    private static partial Regex PropertyList();
+
+    [GeneratedRegex(@"authorization[""']?[ \t]{0,3}[:=][ \t]{0,3}[""']?(?:token|bearer|api-?key)[ \t]{1,3}(?<value>[^\s""',;\\]{4,})", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
+    private static partial Regex Authorization();
+
+    [GeneratedRegex(@"[?&;](?:key|auth|sig)=(?<value>[^&\s""'<>#;\\]+)", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex QueryValue();
 
-    [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?<value>[\s\S]*?)(?<end>-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\z)", Options | RegexOptions.ExplicitCapture)]
+    [GeneratedRegex(@"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?<value>[\s\S]*?)(?<end>-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\z)", Options | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex PrivateKey();
 
     [GeneratedRegex("""
-        (?<=://)[^/@\s"'?\#]+(?=@)
-        | (?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}
+        (?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}
         | (?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{16,}
         | (?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{16,}
         | (?<![A-Za-z0-9])npm_[A-Za-z0-9]{30,}
@@ -57,83 +71,248 @@ internal static partial class SecretRedactor
         | (?<![A-Za-z0-9])[rs]k_(?:live|test)_[A-Za-z0-9]{10,}
         | (?<=\bBearer[ ])[A-Za-z0-9\-._~+/]{16,}=*
         | (?<![A-Za-z0-9])MII[A-Za-z0-9+/]{40,}={0,2}
-        """, Options | RegexOptions.IgnorePatternWhitespace)]
+        """, Options | RegexOptions.IgnorePatternWhitespace, TimeLimit)]
     private static partial Regex Token();
 
     // These beginnings also occur in ordinary text, so the rest has to look generated.
-    [GeneratedRegex(@"(?<![A-Za-z0-9])sk-(?!ssh-|ecdsa-)[A-Za-z0-9_-]{16,}|(?<=\bBasic )[A-Za-z0-9+/]{8,}={0,2}", Options)]
+    [GeneratedRegex(@"(?<![A-Za-z0-9])sk-(?!ssh-|ecdsa-)[A-Za-z0-9_-]{16,}|(?<=\bBasic )[A-Za-z0-9+/]{8,}={0,2}|(?<=\b(?i:bearer) )[A-Za-z0-9\-._~+/]{16,}={0,2}", Options, TimeLimit)]
     private static partial Regex PossibleToken();
 
     // Always tested against the whole value: %40dmin is a password with an encoded @, not the format %40d.
-    [GeneratedRegex(@"^(?:(?:0x)?%[-+ #0]*(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*)?)?(?:hh|h|ll|l|z|j|t|I64)?[diouxXeEfgGcspnS@]|\{[0-9]*(?::[^{}]*)?\}|[\[\]():/.,!?-])+$", Options)]
+    [GeneratedRegex(@"^(?:(?:0x)?%[-+ #0]*(?:[1-9][0-9]*|\*)?(?:\.(?:[0-9]+|\*)?)?(?:hh|h|ll|l|z|j|t|I64)?[diouxXeEfgGcspnS@]|\{[0-9]*(?::[^{}]*)?\}|[\[\]():/.,!?_-])+$", WholeValue)]
     private static partial Regex Format();
 
-    [GeneratedRegex(@"^(?:\$\{[^{}]*\}|\$\([^()]*\)|\$[A-Z_]+|#\{[^{}]*\}|%[A-Z_]+%|<[^<>]*>|[*.]+|x{3,}|(?:null|nil|none|undefined|true|false|yes|no|on|off|required|optional|incorrect|invalid|missing|empty|wrong|expired|failed|unknown|accepted|rejected|denied|string|str|text|bool|int|char|bytes|object)[.,!?)}\]]*)$", Options | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:\$\{[^{}]*\}|\$\([^()]*\)|\$[A-Z_]+|#\{[^{}]*\}|%[A-Z_]+%|<[^<>]*>|[*.]+|x{3,}|(?:null|nil|none|undefined|true|false|yes|no|on|off|required|optional|incorrect|invalid|missing|empty|wrong|expired|failed|unknown|accepted|rejected|denied|string|str|text|bool|int|char|bytes|object)[.,!?)}\]]*)$", WholeValue | RegexOptions.IgnoreCase)]
     private static partial Regex Placeholder();
 
-    // YOUR_PASSWORD, [SECRET] or {password}, but not {hunter2}, which is how ODBC quotes a password.
-    [GeneratedRegex(@"^(?:[A-Z_-]*|[\[{(%][A-Za-z_. -]*[\]})%])$", Options)]
+    private const string NameWord =
+        "(?:YOUR|MY|THE|NEW|OLD|SOME|DB|USER|ADMIN|APP|API|ACCESS|CLIENT|AUTH|REFRESH|BEARER|ID|INSERT|ENTER|HERE|KEY|APIKEY|PASSWORD|PASSWD|PASSPHRASE|PASSCODE|PASS|PWD|SECRET|TOKEN|CREDENTIALS?|SIGNATURE)";
+
+    // YOUR_PASSWORD, [SECRET] or {password}. TOPSECRET can be a password, and {hunter2} is how ODBC quotes one.
+    [GeneratedRegex("^(?:" + NameWord + "(?:[_-]" + NameWord + @")*|[\[{(%](?i:" + NameWord + "(?:[_. -]" + NameWord + @")*)[\]})%])$", WholeValue)]
     private static partial Regex NameOfValue();
 
-    [GeneratedRegex(Keyword, Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    // "password: UTF8 encoded", "signature: RSA2048", "Access key: Ctrl+F5".
+    [GeneratedRegex(@"^(?:UTF-?(?:8|16|32)(?:LE|BE)?|ASCII|BASE-?64|MD[245]|(?:HMAC-?)?SHA-?[0-9]{1,3}|RSA-?[0-9]{0,4}|AES-?[0-9]{0,3}|EC?DSA|ED25519|(?:Ctrl|Alt|Shift|Cmd|Win)(?:\+[A-Za-z0-9]{1,6})+)[.,;)]?$", WholeValue | RegexOptions.IgnoreCase)]
+    private static partial Regex AlgorithmOrShortcut();
+
+    [GeneratedRegex(Keyword, Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex AnyKeyword();
 
-    [GeneratedRegex("^(?:0x)?[0-9A-Fa-f]{1,16}h?[.,)]?$", Options)]
+    [GeneratedRegex("^(?:0x)?[0-9A-Fa-f]{1,16}h?[.,)]?$", WholeValue)]
     private static partial Regex ShortHex();
 
-    [GeneratedRegex(@"[A-Za-z0-9+/]{20,}={0,2}", Options)]
+    [GeneratedRegex(@"[A-Za-z0-9+/]{20,}={0,2}", Options, TimeLimit)]
     private static partial Regex Base64Run();
 
-    // The closing quote is optional: without it, a line full of quotes would be searched again from every quote.
-    [GeneratedRegex(@"""(?>\\.|[^""\\\n])*""?", Options)]
-    private static partial Regex StringLiteral();
-
-    public static string Redact(string text)
-    {
-        text = PrivateKey().Replace(text, m => string.IsNullOrWhiteSpace(m.Groups["value"].Value) ? m.Value : Hide(m));
-        return RedactValues(text);
-    }
+    public static string Redact(string text) => OrHide(() => Hide(text, Find(text)));
 
     /// <summary>In code, only string literals are changed, because <c>token = read()</c> is not a secret.</summary>
-    public static string RedactCode(string code)
+    public static string RedactCode(string code) => OrHide(() =>
     {
         // A key can be split over several literals, so it is looked for before the literals are taken one by one.
         code = PrivateKey().Replace(code, m =>
         {
             // A program that reads keys holds only the first and last line, with code in between.
-            var body = Base64Run().Replace(m.Groups["value"].Value, run => run.Value.Any(char.IsDigit) && run.Value.Any(char.IsUpper) && run.Value.Any(char.IsLower) ? Mark : run.Value);
+            var value = m.Groups["value"].Value;
+            var body = Base64Run().Replace(value, run => run.Value.Any(char.IsDigit) && run.Value.Any(char.IsUpper) && run.Value.Any(char.IsLower) ? Mark : run.Value);
             return !body.Contains(Mark, StringComparison.Ordinal) ? m.Value
-                : m.Groups["end"].Length > 0 ? Hide(m)
-                : m.Value.Replace(m.Groups["value"].Value, body, StringComparison.Ordinal);
+                : m.Value[..(m.Groups["value"].Index - m.Index)] + (m.Groups["end"].Length > 0 ? Mark : body) + m.Groups["end"].Value;
         });
-        return StringLiteral().Replace(code, m => RedactValues(m.Value));
+        return RedactLiterals(code);
+    });
+
+    /// <summary>Hides everything when a pattern runs out of time: a gap in the output is better than a leak or a crash.</summary>
+    internal static string OrHide(Func<string> redact)
+    {
+        try
+        {
+            return redact();
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return Mark;
+        }
     }
 
-    private static string RedactValues(string text)
+    /// <summary>
+    /// Reads each literal as the text it stands for. Literals with only spaces between them are one text: zword ends a
+    /// literal after <c>\x2f</c> when the next letter could be read as a hexadecimal digit.
+    /// </summary>
+    private static string RedactLiterals(string code)
     {
-        text = Element().Replace(text, m => IsPlaceholder(m.Groups["value"].Value) ? m.Value : Hide(m));
-        text = RedactAssignments(text);
-        text = QueryValue().Replace(text, m => IsPlaceholder(m.Groups["value"].Value) ? m.Value : Hide(m));
-        text = Token().Replace(text, Mark);
-        return PossibleToken().Replace(text, m => m.Value.EndsWith('=') || (m.Value.Any(char.IsDigit) && m.Value.Any(char.IsLetter)) ? Mark : m.Value);
+        var secrets = new List<(int Start, int End)>();
+        var text = new StringBuilder();
+        var positions = new List<int>();
+        for (var i = 0; i < code.Length;)
+        {
+            // Not a literal, but a character: '"'.
+            if (code[i] == '\'' && (string.CompareOrdinal(code, i, "'\"'", 0, 3) == 0 || string.CompareOrdinal(code, i, "'\\\"'", 0, 4) == 0))
+            {
+                i += code[i + 1] == '\\' ? 4 : 3;
+                continue;
+            }
+            if (code[i] != '"')
+            {
+                i++;
+                continue;
+            }
+
+            text.Clear();
+            positions.Clear();
+            int end;
+            for (var open = i; ;)
+            {
+                end = LiteralEnd(code, open + 1);
+                CStringEscapes.Decode(code, open + 1, end, text, positions);
+                i = Math.Min(code.Length, end + 1);
+                open = NextLiteral(code, i);
+                if (open < 0 || end == code.Length || code[end] != '"')
+                    break;
+            }
+            foreach (var (from, to) in Find(text.ToString()))
+                secrets.Add((positions[from], to < positions.Count ? positions[to] : end));
+        }
+        return Hide(code, secrets);
+    }
+
+    /// <summary>The position of the closing quote, or of the line end when there is none.</summary>
+    private static int LiteralEnd(string code, int i)
+    {
+        while (i < code.Length && code[i] is not ('"' or '\n'))
+            i += code[i] == '\\' && i + 1 < code.Length && code[i + 1] != '\n' ? 2 : 1;
+        return i;
+    }
+
+    /// <summary>The position of the quote of a literal that follows after nothing but spaces, or -1.</summary>
+    private static int NextLiteral(string code, int i)
+    {
+        while (i < code.Length && char.IsWhiteSpace(code[i]))
+            i++;
+        if (i < code.Length && code[i] is 'L' or 'u' or 'U')
+            i += string.CompareOrdinal(code, i, "u8", 0, 2) == 0 ? 2 : 1;
+        return i < code.Length && code[i] == '"' ? i : -1;
+    }
+
+    /// <summary>
+    /// Finds secrets in the text as it is, and as it reads when its escapes are decoded: a decompiler can print
+    /// <c>//</c> as <c>\x2f\x2f</c>, and nothing says whether a text was decoded before.
+    /// </summary>
+    private static List<(int Start, int End)> Find(string text)
+    {
+        var secrets = FindPlain(text);
+        if (text.Contains('\\', StringComparison.Ordinal))
+        {
+            var decoded = new StringBuilder(text.Length);
+            var positions = new List<int>(text.Length);
+            CStringEscapes.Decode(text, 0, text.Length, decoded, positions);
+            if (decoded.Length != text.Length)
+                secrets.AddRange(FindPlain(decoded.ToString()).Select(s => (positions[s.Start], s.End < positions.Count ? positions[s.End] : text.Length)));
+        }
+        return secrets;
+    }
+
+    private static List<(int Start, int End)> FindPlain(string text)
+    {
+        var secrets = new List<(int Start, int End)>();
+        Add(PrivateKey(), string.IsNullOrWhiteSpace);
+        Add(Element(), IsPlaceholder);
+        Add(PropertyList(), IsPlaceholder);
+        FindAssignments(text, secrets);
+        Add(QueryValue(), IsPlaceholder);
+        Add(Authorization(), v => IsPlaceholder(v) || AnyKeyword().Match(v).Length == v.Length);
+        FindUserInfo(text, secrets);
+        foreach (var token in Token().EnumerateMatches(text))
+            secrets.Add((token.Index, token.Index + token.Length));
+        foreach (var token in PossibleToken().EnumerateMatches(text))
+        {
+            var value = text.AsSpan(token.Index, token.Length);
+            if (value[^1] == '=' || (value.ContainsAnyInRange('0', '9') && value.IndexOfAnyExceptInRange('0', '9') >= 0))
+                secrets.Add((token.Index, token.Index + token.Length));
+        }
+        return secrets;
+
+        void Add(Regex pattern, Func<string, bool> isHarmless)
+        {
+            for (var match = pattern.Match(text); match.Success; match = match.NextMatch())
+            {
+                var value = match.Groups["value"];
+                if (!isHarmless(value.Value))
+                    secrets.Add((value.Index, value.Index + value.Length));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds the user and password of web addresses. A password can hold <c>@ / ? #</c>, so everything up to the last
+    /// <c>@</c> before a space or quote counts, once the part up to the first slash holds a <c>:</c> or <c>@</c>.
+    /// This also hides the port in <c>http://host:80/@name</c>, because it could be a password.
+    /// </summary>
+    private static void FindUserInfo(string text, List<(int Start, int End)> secrets)
+    {
+        for (var i = text.IndexOf("://", StringComparison.Ordinal); i >= 0;)
+        {
+            var end = i;
+            while (end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] is not ('"' or '\''))
+                end++;
+            var at = text.LastIndexOf('@', end - 1, end - i);
+            while (i >= 0 && i + 3 <= at)
+            {
+                var start = i + 3;
+                var first = text.AsSpan(start, end - start).IndexOfAny(UserInfoEnd);
+                if (first >= 0 && text[start + first] is ':' or '@')
+                {
+                    if (at > start && !IsPlaceholder(text[start..Math.Min(at, start + DecisionLength + 1)]))
+                        secrets.Add((start, at));
+                    break;
+                }
+                i = text.IndexOf("://", start, end - start, StringComparison.Ordinal);
+            }
+            i = text.IndexOf("://", end, StringComparison.Ordinal);
+        }
+    }
+
+    private static readonly System.Buffers.SearchValues<char> UserInfoEnd = System.Buffers.SearchValues.Create(":@/?#");
+
+    /// <summary>Replaces each part, and parts that overlap or touch only once.</summary>
+    private static string Hide(string text, List<(int Start, int End)> secrets)
+    {
+        if (secrets.Count == 0)
+            return text;
+        secrets.Sort();
+        var result = new StringBuilder(text.Length);
+        var copied = 0;
+        foreach (var (start, end) in secrets)
+        {
+            if (start > copied || copied == 0)
+                result.Append(text, copied, start - copied).Append(Mark);
+            copied = Math.Max(copied, end);
+        }
+        return result.Append(text, copied, text.Length - copied).ToString();
     }
 
     /// <summary>A rejected value is searched again, because it can hold the real name: <c>Invalid token: password=x</c>.</summary>
-    private static string RedactAssignments(string text)
+    private static void FindAssignments(string text, List<(int Start, int End)> secrets)
     {
-        StringBuilder? result = null;
-        var copied = 0;
         for (var name = SecretName().Match(text); name.Success;)
         {
             var next = name.Index + name.Length;
-            if (FindSecret(text, name) is var (start, end))
+            if ((!name.Groups["space"].Success || IsOption(text, name.Index)) && FindSecret(text, name) is var (start, end))
             {
-                (result ??= new StringBuilder()).Append(text, copied, start - copied).Append(Mark);
-                copied = next = end;
+                secrets.Add((start, end));
+                next = Math.Max(next, end);
             }
             name = SecretName().Match(text, next);
         }
-        return result is null ? text : result.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    /// <summary>True when the word that goes on at <paramref name="i"/> is a command line option, as in <c>--db-password</c>.</summary>
+    private static bool IsOption(string text, int i)
+    {
+        var start = i;
+        while (start > 0 && i - start < 40 && (char.IsAsciiLetterOrDigit(text[start - 1]) || text[start - 1] is '-' or '_'))
+            start--;
+        return start < i && text[start] == '-';
     }
 
     /// <summary>
@@ -214,9 +393,12 @@ internal static partial class SecretRedactor
         // The signature of a file format is a fact worth reading. Real signatures are longer than 8 bytes.
         if (name.Groups["sign"].Success && ShortHex().IsMatch(trimmed))
             return false;
-        if (isQuoted || name.Groups["sep"].ValueSpan is "=")
+        if (isQuoted || name.Groups["sep"].ValueSpan is "=" or "%3D" or "%3d" || name.Groups["sep"].ValueSpan.Contains(":=", StringComparison.Ordinal))
             return true;
-        if (trimmed.Length < 4 || StartsWithOtherName().IsMatch(trimmed))
+        if (trimmed.Length < 4 || StartsWithOtherName().IsMatch(trimmed) || AlgorithmOrShortcut().IsMatch(trimmed))
+            return false;
+        // How parsers complain about source text.
+        if (trimmed.Length < 16 && text.AsSpan(0, name.Index).EndsWith("unexpected ", StringComparison.OrdinalIgnoreCase))
             return false;
         for (var i = 0; i < trimmed.Length; i++)
         {
@@ -224,7 +406,8 @@ internal static partial class SecretRedactor
                 return true;
         }
         return name.Groups["strong"].Success && trimmed.Any(char.IsLetter)
-            && (end == text.Length || text[end] is '\r' or '\n' or '"' or '\'' or '<' || (end + 1 == text.Length && text[end] is ',' or ';') || NextName().IsMatch(text.AsSpan(end, Math.Min(42, text.Length - end))));
+            && (end == text.Length || text[end] is '\r' or '\n' or '"' or '\'' or '<' || (end + 1 == text.Length && text[end] is ',' or ';')
+                || (name.Groups["space"].Success && text.AsSpan(end).TrimStart(' ') is ['-', ..]) || NextName().IsMatch(text.AsSpan(end, Math.Min(42, text.Length - end))));
     }
 
     private static bool IsPlaceholder(string value)
@@ -234,13 +417,5 @@ internal static partial class SecretRedactor
             value = value[..escape];
         return value.Length <= DecisionLength
             && (Format().IsMatch(value) || Placeholder().IsMatch(value) || (NameOfValue().IsMatch(value) && AnyKeyword().IsMatch(value)));
-    }
-
-    /// <summary>Replaces the value and keeps what is around it.</summary>
-    private static string Hide(Match match)
-    {
-        var value = match.Groups["value"];
-        var start = value.Index - match.Index;
-        return string.Concat(match.ValueSpan[..start], Mark, match.ValueSpan[(start + value.Length)..]);
     }
 }
