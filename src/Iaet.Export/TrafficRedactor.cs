@@ -78,8 +78,7 @@ public sealed partial class TrafficRedactor
 
         var found = new HashSet<string>(StringComparer.Ordinal);
         var learner = new TrafficRedactor(_stored, _known, found);
-        foreach (var request in requests)
-            learner.Redact(request);
+        Parallel.ForEach(requests, request => learner.Redact(request)); // A session can have a hundred megabytes.
         foreach (var stream in streams)
             learner.Redact(stream);
         return new TrafficRedactor(_stored, new KnownSecrets(_stored.Concat(found.Select(v => KeyValuePair.Create("", v)))), found: null);
@@ -195,7 +194,7 @@ public sealed partial class TrafficRedactor
     // ── Headers ──────────────────────────────────────────────────────────────
 
     private Dictionary<string, string> RedactHeaders(Dictionary<string, string> headers) =>
-        headers.ToDictionary(h => RedactName(h.Key), h => RedactHeader(h.Key, h.Value), headers.Comparer);
+        RedactEach(headers, RedactHeader);
 
     private string RedactHeader(string name, string value)
     {
@@ -227,7 +226,15 @@ public sealed partial class TrafficRedactor
     }
 
     private Dictionary<string, string> RedactFields(Dictionary<string, string> fields) =>
-        fields.ToDictionary(f => RedactName(f.Key), f => RedactField(f.Key, f.Value), fields.Comparer);
+        RedactEach(fields, RedactField);
+
+    private Dictionary<string, string> RedactEach(Dictionary<string, string> fields, Func<string, string, string> redact)
+    {
+        var result = new Dictionary<string, string>(fields.Comparer);
+        foreach (var (name, value) in fields)
+            result[RedactName(name)] = redact(name, value); // Two names that were secrets can become the same.
+        return result;
+    }
 
     private string RedactField(string name, string value) =>
         IsSecretValue(SecretNames.Of(name), value) ? Hide(value, Mark) : RedactValue(value);
@@ -485,7 +492,10 @@ public sealed partial class TrafficRedactor
     private void Learn(string value)
     {
         if (_found is not null && value.Length is >= 12 and <= 8192 && value.Any(char.IsDigit) && value.Any(char.IsLetter) && !value.Any(char.IsWhiteSpace))
-            _found.Add(value);
+        {
+            lock (_found)
+                _found.Add(value);
+        }
     }
 
     // ── Patterns: repetitions are bounded or atomic, because the text is untrusted ──────────────────────────────────

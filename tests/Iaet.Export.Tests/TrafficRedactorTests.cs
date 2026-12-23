@@ -92,6 +92,14 @@ public sealed class TrafficRedactorTests
     public void Harmless_bodies_survive(string body) => _redactor.RedactBody(body).Should().Be(body);
 
     [Fact]
+    public void Two_names_that_are_secrets_can_become_one()
+    {
+        var headers = new Dictionary<string, string> { ["eyJmYWtlIjoxfQ.eyJmYWtlIjoxfQ.x"] = "1", ["eyJmYWtlIjoyfQ.eyJmYWtlIjoyfQ.x"] = "2" };
+
+        _redactor.Redact(Request("https://x.test/a", headers)).RequestHeaders.Keys.Should().Equal("[REDACTED]");
+    }
+
+    [Fact]
     public void Content_that_is_not_text_is_replaced_and_the_replacement_says_so()
     {
         _redactor.RedactBody("\u0000\u0012\u0005fake").Should().Be("REDACTED: binary content, 7 characters, not searched for credentials");

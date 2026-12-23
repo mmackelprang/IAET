@@ -53,9 +53,8 @@ public sealed class RedactedCatalog
     {
         var session = await LoadAsync(sessionId, ct).ConfigureAwait(false);
         return [.. session.Requests
-            .Select(r => (Original: r, Redacted: session.Redactor.Redact(r)))
-            .Where(r => Matches(r.Redacted, signature) || Matches(r.Original, signature))
-            .Select(r => r.Redacted)];
+            .Where(r => Matches(r, r.Url, signature) || Matches(r, session.Redactor.RedactUrl(r.Url), signature))
+            .Select(session.Redactor.Redact)];
     }
 
     /// <summary>Lists the streams of a session.</summary>
@@ -111,8 +110,8 @@ public sealed class RedactedCatalog
         return session;
     }
 
-    private static bool Matches(CapturedRequest request, string signature) =>
+    private static bool Matches(CapturedRequest request, string url, string signature) =>
         signature.Split(' ', 2) is [var method, var path]
         && string.Equals(request.HttpMethod, method, StringComparison.OrdinalIgnoreCase)
-        && PathNormalizer.NormalizePath(request.Url).Equals(path, StringComparison.OrdinalIgnoreCase);
+        && PathNormalizer.NormalizePath(url).Equals(path, StringComparison.OrdinalIgnoreCase);
 }

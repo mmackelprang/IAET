@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Text.Json;
 using FluentAssertions;
 using Iaet.Catalog;
 using Iaet.Cli.Commands;
@@ -103,6 +104,11 @@ public sealed class ExportRedactionTests : IDisposable
             text.Should().Contain("orders", because: "the harmless parts stay");
         }
         (await File.ReadAllTextAsync(Path.Combine(output, "session.har"))).Should().Contain("page_token=CAUQAA").And.Contain("token_type");
+
+        using var har = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(output, "session.har")));
+        foreach (var entry in har.RootElement.GetProperty("log").GetProperty("entries").EnumerateArray().Take(2))
+            JsonDocument.Parse(entry.GetProperty("response").GetProperty("content").GetProperty("text").GetString()!).Dispose();
+        JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(output, "collection.json"))).Dispose();
 
         using var scope = _services.CreateScope();
         var requests = await scope.ServiceProvider.GetRequiredService<IEndpointCatalog>().GetRequestsBySessionAsync(Guid.Parse(Session));

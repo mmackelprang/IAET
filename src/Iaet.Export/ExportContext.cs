@@ -119,7 +119,7 @@ public sealed class ExportContext
         return new ExportContext
         {
             Session          = redactor.Redact(session),
-            Requests         = [.. requests.Select(redactor.Redact)],
+            Requests         = [.. requests.AsParallel().AsOrdered().Select(redactor.Redact)],
             EndpointGroups   = redactor.Redact(groups),
             Streams          = [.. streams.Select(redactor.Redact)],
             SchemasByEndpoint = schemas,
