@@ -525,7 +525,7 @@ public sealed partial class TrafficRedactor
     }
 
     /// <summary>How much of a long value decides whether it is a secret.</summary>
-    private const int MaxJudged = 4096;
+    private const int MaxJudged = 1024;
 
     /// <summary>
     /// What was already found by reading ahead. In <c>a=a=a=</c>, the value of each name ends at the same place, and

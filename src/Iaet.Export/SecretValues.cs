@@ -105,7 +105,7 @@ internal static partial class SecretValues
     private static partial Regex Code();
 
     /// <summary>Codes that people type, such as <c>WDJB-MJHT</c>. In small letters, one group needs both letters and digits.</summary>
-    [GeneratedRegex("^(?:[A-Z0-9]{2,8}(?:-[A-Z0-9]{2,8})+|(?=(?:[a-z0-9]*-)*(?:[a-z]+[0-9]|[0-9]+[a-z]))[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})+)$", Options)]
+    [GeneratedRegex("^(?![0-9]{4}-[0-9]{2}-[0-9]{2}$)(?:[A-Z0-9]{2,8}(?:-[A-Z0-9]{2,8})+|(?=(?:[a-z0-9]*-)*(?:[a-z]+[0-9]|[0-9]+[a-z]))[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})+)$", Options)]
     private static partial Regex Groups();
 
     [GeneratedRegex(@"\.(?:js|mjs|css|map|json|xml|html?|php|aspx?|jpe?g|png|gif|svg|webp|avif|ico|pdf|txt|md|csv|zip|gz|mp[34]|m4[as]|ts|m3u8|mpd|webm|woff2?|ttf|exe|dll|so|apk)$", Options | RegexOptions.IgnoreCase)]

@@ -25,7 +25,7 @@ public static class ServerAddress
             return start + last;
 
         var colon = rest[..end].IndexOf(':');
-        if (colon < 0 || rest[0] == '[' || rest[(colon + 1)..end].IndexOfAnyExceptInRange('0', '9') < 0 && end > colon + 1)
+        if (colon < 0 || rest[0] is '[' or '{' || rest[(colon + 1)..end].IndexOfAnyExceptInRange('0', '9') < 0 && end > colon + 1)
             return -1;
         for (var at = end; at < rest.Length; at++)
         {

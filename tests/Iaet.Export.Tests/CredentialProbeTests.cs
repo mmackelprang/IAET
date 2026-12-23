@@ -57,6 +57,7 @@ public sealed class CredentialProbeTests
     [InlineData("/x1", "<xs:schema><xs:element name=\"password\"><xs:annotation>The word</xs:annotation></xs:element></xs:schema>")]
     [InlineData("/x2", "<list><item><name>Pin</name><price>12</price></item><tokens>512</tokens><pin>5</pin><setting name=\"passwordLength\"><value>12</value></setting></list>")]
     [InlineData("/x3", "<dict><key>user</key><string>ann</string><key>password</key><true/><key>tokens</key><integer>512</integer></dict>")]
+    [InlineData("/confirm/2026-12-22", """{"u":"https://{host}:{port}/a@b.test/"}""")]
     [InlineData("/x4", "--name\nx: y\n--other")]
     [InlineData("/a@b", """{"u":"https://api3.shop.test:8080/@scope/pkg@1.2.test/","v":"redis://h.test:6379/a@b"}""")]
     public void Ordinary_content_survives(string path, string response)
