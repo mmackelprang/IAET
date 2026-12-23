@@ -89,7 +89,7 @@ internal static partial class SecretNames
 
     /// <summary>The words that a name without capitals or separators can be made of, such as <c>clientsecret</c>.</summary>
     private static readonly HashSet<string> Parts = [.. Secrets, .. SecretKeys, .. SecretCodes, .. HarmlessTokens, .. CountedTokens, .. UnsureWords,
-        .. Words("token tokens key keys code id db database my new old current confirm user app web oauth refresh bot cookie cookies response saml x type")];
+        .. Words("token tokens key keys code hash id db database my new old current confirm user app web oauth refresh bot cookie cookies response saml x type")];
 
     /// <summary>The part of a path after one of these is a secret even when it is short.</summary>
     private static readonly HashSet<string> SecretParents = Words("token reset verify verification confirm confirmation invite invitation activate activation magic unsubscribe password otp");
@@ -196,6 +196,8 @@ internal static partial class SecretNames
                 return HarmlessTokens.Contains(before) || words is [.., "public", "key", _] || words.Contains("ratelimit") ? NameKind.Ordinary : NameKind.Secret;
             case "key" or "keys" when words.Count > 1:
                 return SecretKeys.Contains(before) ? NameKind.Secret : HarmlessKeys.Contains(before) ? NameKind.Ordinary : NameKind.Unsure;
+            case "code" or "codes" when words is [.., "one", "time", _]:
+                return NameKind.Secret;
             case "code" or "codes" when words.Count > 1:
                 return SecretCodes.Contains(before) ? NameKind.Secret : NameKind.Ordinary;
             case "phrase" or "answer" when SecretPhrases.Contains(before):
@@ -204,10 +206,8 @@ internal static partial class SecretNames
                 return NameKind.Secret;
             case "id" when before is "token" or "key":
                 return NameKind.Ordinary;
-            case "string" when before == "connection":
+            case "string" or "strings" when before == "connection":
             case "response" when before == "saml":
-                return NameKind.Secret;
-            case "code" when words is [.., "one", "time", _]:
                 return NameKind.Secret;
             case "access" or "refresh" when words.Count == 1:
                 return NameKind.Described;

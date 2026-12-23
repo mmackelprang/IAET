@@ -65,7 +65,7 @@ internal static class CredentialProbes
             "security_code", "loginCode", "pw", "passwd", "subscription_key", "functions_key", "pairing_code", "seed_phrase", "wifi_key", "security_answer", "ltk",
             "password2", "sid", "clientsecret", "userAccessToken", "DB_PASSWORD", "passwordHash", "privateKeyPem", "csrfmiddlewaretoken", "ssotoken", "x-api-key", "refresh_token",
             "passwordInput", "password_input", "txtPasswordField", "loginPasswordForm", "password_field", "tokenInput", "secretParam", "visiblePassword", "passwordVisible", "input_token",
-            "pswd", "psw", "passwrd", "privkey", "twoFactorCode", "authenticator_code", "session_uuid", "authHeader"])
+            "pswd", "psw", "passwrd", "privkey", "twoFactorCode", "authenticator_code", "oneTimeCode", "one_time_codes", "pwdhash", "session_uuid", "authHeader"])
         {
             Add($"JSON field {name}", response: $$"""{"{{name}}":"@","n":1}""");
         }

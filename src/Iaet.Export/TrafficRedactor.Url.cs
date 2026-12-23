@@ -52,13 +52,13 @@ public sealed partial class TrafficRedactor
     /// <summary>Only stored and learned secrets are hidden in the name of a server, with a mark that can be a part of one.</summary>
     private string RedactServer(string server)
     {
-        var redacted = _known.Value.Replace(server, _ => ServerMark, inNames: true);
-#pragma warning disable CA1308 // Servers are written in lower case.
-        if (redacted == server && server.ToLowerInvariant() is var lower && lower != server)
-            redacted = _known.Value.Replace(lower, _ => ServerMark, inNames: true) is var hidden && hidden != lower ? hidden : server;
-#pragma warning restore CA1308
         // A caller has already searched the text around the URL, or it has a known form.
-        return redacted.Replace(UrlMark, ServerMark, StringComparison.Ordinal);
+        var redacted = _known.Value.Replace(server, _ => ServerMark, inNames: true).Replace(UrlMark, ServerMark, StringComparison.Ordinal);
+#pragma warning disable CA1308 // Servers are written in lower case.
+        var lower = redacted.ToLowerInvariant();
+#pragma warning restore CA1308
+        var hidden = _known.Value.Replace(lower, _ => ServerMark, inNames: true);
+        return hidden == lower ? redacted : hidden;
     }
 
     /// <summary>A fragment can be a route with parameters, or parameters only, as when a sign-in returns a token.</summary>

@@ -133,6 +133,29 @@ public sealed class CredentialProbeTests
     }
 
     [Theory]
+    [InlineData("https://fkhost7tok9.fkkey55abc.hooks.test/", "https://redacted-secret.redacted-secret.hooks.test/")]
+    [InlineData("https://fkhost7tok9.FKKEY55ABC.hooks.test/", "https://redacted-secret.redacted-secret.hooks.test/")]
+    [InlineData("https://FkHost7tok9.fkKey55Abc.Hooks.test/", "https://redacted-secret.redacted-secret.hooks.test/")]
+    [InlineData("https://Api.Hooks.test/", "https://Api.Hooks.test/")]
+    public void Every_stored_secret_in_the_name_of_a_server_is_hidden(string address, string expected) =>
+        new TrafficRedactor([new("A", "fkHost7tok9"), new("B", "fkKey55Abc")]).RedactUrl(address).Should().Be(expected);
+
+    [Theory]
+    [InlineData("Server=db.test;Password={fk a;b}}c99};Database=shopdb", "fk a;b}c99")]
+    [InlineData("sqlserver://db.test;user=sa;password={fk;pw77x};encrypt=true", "fk;pw77x")]
+    [InlineData("jdbc:oracle:thin:ann/fkOraPw77@db.test:1521:shop", "fkOraPw77")]
+    [InlineData("jdbc:oracle:thin:ann/fkOraPw77@//db.test:1521/shop", "fkOraPw77")]
+    [InlineData("jdbc:oracle:thin:ann/\"fk@Ora77\"@db.test:1521:shop", "fk@Ora77")]
+    public void The_password_of_a_rare_connection_string_is_hidden_alone(string stored, string password)
+    {
+        var redactor = new TrafficRedactor([new("DSN", stored)]);
+
+        redactor.RedactText($"it is {password} here").Should().Be("it is [REDACTED:DSN] here");
+        redactor.RedactText($"it is {stored} here").Should().NotContain(password);
+        redactor.RedactText("host db.test and shopdb").Should().Be("host db.test and shopdb");
+    }
+
+    [Theory]
     [InlineData("postgres://ann:S3cretPw99@db.test/shopdb")]
     [InlineData("postgres://ann:S3cretPw99@db.test")]
     [InlineData("postgresql+asyncpg://ann:S3cretPw99@db.test/shopdb")]
@@ -149,6 +172,11 @@ public sealed class CredentialProbeTests
         redactor.RedactBody("the word S3cretPw99 and shopdb").Should().Be("the word [REDACTED:DSN] and shopdb");
         redactor.RedactBody($$"""{"b":"{{encoded}}"}""").Should().Contain("REDACTED").And.NotContain(encoded[8..40]);
     }
+
+    [Fact]
+    public void Connection_strings_of_a_settings_file_are_hidden() =>
+        new TrafficRedactor().RedactBody("""{"ConnectionStrings":{"Default":"Data Source=x fakeOne"},"Logging":{"Default":"Warning"}}""")
+            .Should().Be("""{"ConnectionStrings":{"Default":"[REDACTED]"},"Logging":{"Default":"Warning"}}""");
 
     [Fact]
     public void A_hidden_number_is_visible_as_such_where_the_type_allows_it()

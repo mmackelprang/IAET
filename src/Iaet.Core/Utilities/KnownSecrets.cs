@@ -163,7 +163,7 @@ public sealed partial class KnownSecrets
     /// </summary>
     private static IEnumerable<string> PartsOf(string value)
     {
-        var passwords = PasswordField().Matches(value).Select(m => m.Groups["value"].Value.Trim('"', '\'')).ToList();
+        var passwords = PasswordField().Matches(value).Select(m => m.Groups["braced"] is { Success: true } braced ? braced.Value.Replace("}}", "}", StringComparison.Ordinal) : m.Groups["value"].Value.Trim('"', '\'')).ToList();
         var scheme = value.IndexOf("://", StringComparison.Ordinal);
         if (scheme is < 1 or > 40 || value.Any(char.IsWhiteSpace) || value[..scheme].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '.' or '-' or ':')))
         {
@@ -193,8 +193,8 @@ public sealed partial class KnownSecrets
         }
     }
 
-    /// <summary>In <c>Server=db;Password=x</c> and <c>sqlserver://db;password=x</c>.</summary>
-    [GeneratedRegex("""(?<=^|[;?&\s])(?:password|pwd|accountkey|sharedaccesskey)[ ]?=[ ]?(?<value>"[^"]*"|'[^']*'|[^;&\s]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
+    /// <summary>In <c>Server=db;Password=x</c>, <c>sqlserver://db;password={x;y}</c> and <c>jdbc:oracle:thin:ann/x@db</c>.</summary>
+    [GeneratedRegex("""(?<=^|[;?&\s])(?:password|pwd|accountkey|sharedaccesskey)[ ]?=[ ]?(?:\{(?<braced>(?:[^}]|\}\})*)\}|(?<value>"[^"]*"|'[^']*'|[^;&\s]+))|(?<=^jdbc:oracle:[a-z0-9]{1,10}:[^/@\s]{0,100}/)(?<value>"[^"]*"|[^@\s]+)(?=@)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
     private static partial Regex PasswordField();
 
     private static IEnumerable<string> FormsOf(string value)
