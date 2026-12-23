@@ -27,12 +27,20 @@ internal static class ApkCommand
     private static readonly Dictionary<string, string[]> EntryIdentity = new(StringComparer.Ordinal)
     {
         ["endpoints"] = ["signature"],
-        ["entries"] = ["name", "type", "source", "line"],
+        ["entries"] = ["name", "type", "source"],
         ["pinnedDomains"] = ["domain"],
         ["services"] = ["uuid"],
         ["characteristics"] = ["uuid"],
         // Network flows and BLE flows; a field that a flow does not have counts as equal.
         ["flows"] = ["sourceType", "sourceFile", "responseHandler", "targetVariable", "characteristicUuid", "callbackLocation", "variable", "parsing", "uiBinding"],
+    };
+
+    /// <summary>The fields that follow the analysis until someone changes them, by the name of their list.</summary>
+    private static readonly Dictionary<string, string[]> FollowedFields = new(StringComparer.Ordinal)
+    {
+        ["entries"] = ["confidence", "line"],
+        ["services"] = ["confidence"],
+        ["characteristics"] = ["confidence"],
     };
 
     /// <summary>Adds results to a knowledge file without losing what people or agents wrote there.</summary>
@@ -42,7 +50,8 @@ internal static class ApkCommand
             Path.Combine(knowledgeDir, file),
             JsonSerializer.SerializeToNode(content, JsonOptions)!.AsObject(),
             EntryIdentity,
-            refreshFacts).ConfigureAwait(false);
+            refreshFacts,
+            FollowedFields).ConfigureAwait(false);
         foreach (var line in kept)
             Console.WriteLine($"  {line}");
     }
