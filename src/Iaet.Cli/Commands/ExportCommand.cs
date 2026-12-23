@@ -187,7 +187,7 @@ internal static class ExportCommand
         var ignored = redactor.IgnoredSecrets > 0 ? $" {redactor.IgnoredSecrets} stored secret(s) are not looked for, because they are too short or only the address of a server."
             : redactor.HasStoredSecrets ? ""
             : " No secrets are stored with 'iaet secrets set' in the projects of this folder.";
-        return $"{count} {(count == 1 ? "place shows" : "places show")} that a credential was hidden.{ignored} Read the result before you share it: secrets without a known name or form, and personal data, are not hidden.";
+        return $"{count} {(count == 1 ? "place shows" : "places show")} that a credential was hidden. Numbers and ids show zeros instead, so 0 can stand for a hidden number.{ignored} Read the result before you share it: secrets without a known name or form, and personal data, are not hidden.";
     }
 
     private static Command CreateNativeReportCmd(IServiceProvider services)

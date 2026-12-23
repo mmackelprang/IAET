@@ -199,6 +199,8 @@ public static class MarkdownReportGenerator
         sb.AppendLine();
         sb.AppendLine(CultureInfo.InvariantCulture, $"Generated at: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
         sb.AppendLine();
+        sb.AppendLine("Credentials that IAET found are hidden. Hidden numbers and ids show zeros, so a 0 in a body does not always mean zero.");
+        sb.AppendLine();
     }
 
     private static string RedactHeaderValue(string key, string value) =>

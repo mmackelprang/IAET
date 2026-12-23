@@ -191,7 +191,7 @@ public sealed class ExportRedactionTests : IDisposable
         var redactor = new TrafficRedactor([new("A", "abc"), new("B", "long enough")]);
 
         ExportCommand.DescribeRedaction("a=[REDACTED] <REDACTED> ?x=REDACTED_SECRET [REDACTED:B]", redactor)
-            .Should().StartWith("4 places show that a credential was hidden. 1 stored secret(s) are not looked for");
+            .Should().StartWith("4 places show that a credential was hidden. Numbers and ids show zeros instead, so 0 can stand for a hidden number. 1 stored secret(s) are not looked for");
         ExportCommand.DescribeRedaction("", new TrafficRedactor()).Should().Contain("No secrets are stored");
     }
 }
