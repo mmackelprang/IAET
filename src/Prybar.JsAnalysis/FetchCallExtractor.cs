@@ -5,6 +5,8 @@ namespace Prybar.JsAnalysis;
 
 public static partial class FetchCallExtractor
 {
+    private const int MaxOptionsLength = 400;
+
     public static IReadOnlyList<ExtractedUrl> Extract(string jsContent, string sourceFile)
     {
         if (string.IsNullOrEmpty(jsContent))
@@ -17,11 +19,16 @@ public static partial class FetchCallExtractor
         {
             var line = lines[lineIdx];
 
-            foreach (Match match in FetchPattern().Matches(line))
+            for (var match = FetchPattern().Match(line); match.Success; match = match.NextMatch())
             {
                 var url = match.Groups[1].Value;
                 var method = "GET";
-                var methodMatch = FetchMethodPattern().Match(line);
+                // A minified file has many calls in one line, so the options must follow this call closely.
+                var end = match.Index + match.Length;
+                var options = line.AsSpan(end, Math.Min(MaxOptionsLength, line.Length - end));
+                if (options.IndexOf("fetch(", StringComparison.Ordinal) is var next and >= 0)
+                    options = options[..next];
+                var methodMatch = FetchMethodPattern().Match(options.ToString());
                 if (methodMatch.Success)
                     method = methodMatch.Groups[1].Value.ToUpperInvariant();
 

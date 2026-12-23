@@ -23,6 +23,8 @@ public static partial class UrlExtractor
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
             var line = lines[lineIdx];
+            // Made once per line: a minified file is one long line with many matches.
+            string? context = null;
             foreach (Match match in UrlPattern().Matches(line))
             {
                 var url = match.Groups[1].Value;
@@ -40,7 +42,7 @@ public static partial class UrlExtractor
                     Url = url,
                     SourceFile = sourceFile,
                     LineNumber = lineIdx + 1,
-                    Context = line.Trim().Length > 120 ? line.Trim()[..120] : line.Trim(),
+                    Context = context ??= StartOf(line),
                     Confidence = url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
                         ? ConfidenceLevel.High
                         : ConfidenceLevel.Medium,
@@ -49,6 +51,12 @@ public static partial class UrlExtractor
         }
 
         return results;
+    }
+
+    private static string StartOf(string line)
+    {
+        var trimmed = line.AsSpan().Trim();
+        return trimmed[..Math.Min(trimmed.Length, 120)].ToString();
     }
 
     private static bool IsIgnoredUrl(string url)
