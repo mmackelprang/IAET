@@ -235,7 +235,7 @@ See **[docs/architecture.md](docs/architecture.md)** for the full dependency dia
 ## Legal & Ethical Guidelines
 
 - **Rate limiting** — introduce deliberate delays between automated actions.
-- **Credential handling** — IAET redacts `Authorization`, `Cookie`, `Set-Cookie`, and CSRF token headers before persisting. Do not disable sanitization.
+- **Credential handling**: `catalog.db`, `.iaet.json` files and `captures/` hold the raw traffic, passwords and tokens included. Only the Playwright capture leaves out a few headers (`Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens). The browser extension and `iaet import` leave out nothing. Exports, prompts, dashboards and the Explorer hide credentials when they are written or shown. See [What is hidden](docs/user-guide.md#what-is-hidden-and-what-is-not).
 - **Single-account research** — only use accounts you own or have explicit written permission to test.
 - **No credential publishing** — never commit capture databases, session files, `.env.iaet`, or logs that contain authentication material.
 

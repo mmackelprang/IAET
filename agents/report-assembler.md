@@ -61,6 +61,6 @@ When dispatched by the Lead Investigator:
 
 ## Critical Rules
 
-- **All exports pass through credential redaction** — the IAET export pipeline handles this automatically
-- Double-check that no secret values appear in any output file
+- **All exports pass through credential redaction.** It knows stored secrets, telling names and well-known token formats. It does not find other secrets, or personal data
+- Double-check that no secret values appear in any output file. Store a value that was missed with `iaet secrets set` and export again: stored values are removed everywhere
 - If any export fails (e.g., schema inference crashes on non-JSON), report the error but continue with other exports
