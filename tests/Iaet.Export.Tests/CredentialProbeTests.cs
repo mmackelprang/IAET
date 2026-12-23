@@ -227,7 +227,7 @@ public sealed class CredentialProbeTests
     {
         var redactor = new TrafficRedactor();
         const int size = 5_000;
-        // Fewer levels give a quarter of the text.
+        // Fewer levels give about an eighth of the text.
         string Mixed(int levels) => Enumerable.Range(0, levels).Aggregate("""{"token":"fakeDeep2"}""",
             (inner, _) => """{"a":"http://x.test/?u=""" + Uri.EscapeDataString(inner) + "\"} z");
         string Strings(int levels) => Enumerable.Range(0, levels).Aggregate("""{"token":"fakeDeep2"}""",
@@ -237,8 +237,8 @@ public sealed class CredentialProbeTests
         {
             "urls" => "see " + Urls(count),
             "url" => Urls(count),
-            "mixed" => Mixed(count == size ? 9 : 4),
-            "strings" => Strings(count == size ? 12 : 10),
+            "mixed" => Mixed(count == size ? 9 : 3),
+            "strings" => Strings(count == size ? 12 : 9),
             _ => "<a b='" + string.Concat(Enumerable.Repeat("<a b=\"", count * 5)) + "token=fakeDeep4",
         };
 
