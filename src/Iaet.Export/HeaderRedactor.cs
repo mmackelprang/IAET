@@ -26,15 +26,9 @@ public static class HeaderRedactor
         if (value.Contains("session=", StringComparison.OrdinalIgnoreCase))
             return "<REDACTED>";
 
-        if (key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("X-CSRF-Token", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase))
-        {
+        // X-CSRF-Token, X-Api-Key and Set-Cookie are known by their words, like any other X-Auth-Token
+        if (SecretNames.IsSecretHeader(key) && value.Length > 0)
             return "<REDACTED>";
-        }
 
         return value;
     }
