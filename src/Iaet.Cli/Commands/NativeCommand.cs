@@ -205,6 +205,8 @@ internal static class NativeCommand
                         Print($"  not analyzed: {ex.Message}");
                         continue;
                     }
+                    // Ctrl+C also stops the decompiler, and what it left is not a result.
+                    ct.ThrowIfCancellationRequested();
                     engineFailed |= app is null && EngineFailed(options.Engine, info);
                     var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                     if (before is not null && before.Sha256 != info.Sha256)

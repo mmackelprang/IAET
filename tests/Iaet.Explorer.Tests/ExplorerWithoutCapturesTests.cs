@@ -71,6 +71,14 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Dashboard_does_not_wait_for_the_internet()
+    {
+        var page = await (await GetAsync("/dashboard")).Content.ReadAsStringAsync();
+
+        page.Should().NotContain("<script src").And.NotContain("<link rel=\"stylesheet\"", "a connection that hangs would hold up the page");
+    }
+
+    [Fact]
     public async Task Style_sheet_of_the_pages_is_part_of_the_tool()
     {
         var response = await GetAsync("/css/site.css");

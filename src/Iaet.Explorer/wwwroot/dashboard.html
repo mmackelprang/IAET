@@ -4,16 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IAET Investigation Dashboard</title>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css">
-<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/languages/json.min.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/languages/yaml.min.js"></script>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
-<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/js-yaml@4/dist/js-yaml.min.js"></script>
 <style>
   :root {color-scheme:dark;--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#6366f1;--green:#22c55e;--amber:#f59e0b;}
   *{margin:0;padding:0;box-sizing:border-box}
@@ -30,9 +20,10 @@
   .nav-bar .selector{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.2);padding:6px 12px;border-radius:6px;font-size:14px;min-width:200px}
   .nav-bar .selector option{background:var(--card);color:var(--text)}
   .tab-tiles{display:flex;gap:8px;margin-bottom:24px;flex-wrap:wrap}
-  .tab-tile{background:var(--card);border-radius:8px;padding:12px 18px;cursor:pointer;border:2px solid transparent;transition:border-color .2s, background .2s;user-select:none;display:flex;flex-direction:column;align-items:center;min-width:110px}
+  .tab-tile{font:inherit;color:inherit;background:var(--card);border-radius:8px;padding:12px 18px;cursor:pointer;border:2px solid transparent;transition:border-color .2s, background .2s;user-select:none;display:flex;flex-direction:column;align-items:center;min-width:110px}
   .tab-tile:hover{border-color:var(--accent);background:#253350}
   .tab-tile.active{border-color:var(--accent);background:rgba(99,102,241,.12)}
+  .tab-tile:focus-visible{outline:3px solid #fff;outline-offset:2px}
   .tab-tile-label{font-size:13px;color:var(--muted);margin-bottom:4px}
   .tab-tile.active .tab-tile-label{color:var(--accent)}
   .tab-tile-value{font-size:22px;font-weight:bold;color:var(--text)}
@@ -78,6 +69,8 @@
   .native-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
   .native-facts dt{color:var(--muted);font-size:12px} .native-facts dd{font-size:14px;overflow-wrap:anywhere}
   .native-list{margin:8px 0 8px 20px;font-size:13px;overflow-wrap:anywhere}
+  .native-list code{white-space:pre-wrap}
+  .plain-text{white-space:pre-wrap;overflow-wrap:anywhere}
   .native-names{font-size:12px;color:var(--text);overflow-wrap:anywhere;padding:6px 0 6px 16px}
   .native-input{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px 12px;border-radius:6px;font-size:14px;width:100%;max-width:420px}
   .native-btn{background:var(--card);color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer;margin-top:8px}
@@ -123,7 +116,61 @@ let contentCache = {};
 let swaggerInited = {};
 
 // -- Init --
-mermaid.initialize({startOnLoad:false, theme:'default', securityLevel:'strict'});
+// These come from the internet and only make things look better. The page must show its data without them, so they are
+// not in the head, where a connection that hangs would hold up everything.
+const CDN = 'https://cdn.jsdelivr.net/';
+const LIBRARY_PATIENCE = 5000;
+const libraries = {
+  mermaid: loadLibrary('mermaid', 'npm/mermaid@11/dist/mermaid.min.js'),
+  marked: loadLibrary('marked', 'npm/marked/marked.min.js'),
+  DOMPurify: loadLibrary('DOMPurify', 'npm/dompurify@3/dist/purify.min.js'),
+  hljs: loadLibrary('hljs', 'gh/highlightjs/cdn-release@11/build/highlight.min.js', 'gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css')
+};
+libraries.mermaid.then(mermaid => { if (mermaid) mermaid.initialize({startOnLoad:false, theme:'default', securityLevel:'strict'}); });
+
+// Gives the library, or null when it cannot be loaded.
+function loadLibrary(name, script, style) {
+  if (style) document.head.append(h('link', {rel: 'stylesheet', href: CDN + style}));
+  return new Promise(resolve => {
+    setTimeout(() => resolve(null), LIBRARY_PATIENCE);
+    document.head.append(h('script', {src: CDN + script, onload: () => resolve(window[name] || null), onerror: () => resolve(null)}));
+  });
+}
+
+// Shows Markdown as text when it cannot be rendered safely. Without DOMPurify its HTML must never reach the page.
+async function renderMarkdown(text, options) {
+  const [marked, purify] = await Promise.all([libraries.marked, libraries.DOMPurify]);
+  if (marked && purify && purify.isSupported)
+    return purify.sanitize(marked.parse(text), {...options, RETURN_DOM_FRAGMENT: true});
+  return h('div', {}, h('p', {class: 'native-note'}, 'Shown as plain text, because the parts of this page that format it could not be loaded from the internet.'),
+    h('pre', {class: 'plain-text', tabindex: '0'}, text));
+}
+
+async function highlight(panel) {
+  const hljs = await libraries.hljs;
+  if (hljs) panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+}
+
+// -- Address: ?project=..&tab=.. keeps the place on reload and Back. The part after # belongs to the report's own links. --
+function placeInAddress() {
+  const query = new URLSearchParams(location.search);
+  return {project: query.get('project'), tab: query.get('tab')};
+}
+
+function rememberPlace(tab, replace) {
+  const place = placeInAddress();
+  if (place.project === currentProject.name && place.tab === tab) return;
+  const address = '?' + new URLSearchParams({project: currentProject.name, tab});
+  if (replace) history.replaceState(null, '', address);
+  else history.pushState(null, '', address);
+}
+
+window.addEventListener('popstate', () => {
+  const place = placeInAddress();
+  if (!currentProject || !projects.some(p => p.name === place.project)) return;
+  if (place.project !== currentProject.name) switchProject(place.project, place.tab, true);
+  else if (document.querySelector('.tab-tile.active')?.dataset.tab !== place.tab) showTab(place.tab, true);
+});
 
 document.addEventListener('DOMContentLoaded', loadProjects);
 
@@ -133,7 +180,9 @@ async function loadProjects() {
     if (!res.ok) throw new Error('Failed to load projects');
     projects = await res.json();
     renderProjectSelector();
-    if (projects.length > 0) switchProject(projects[0].name);
+    const place = placeInAddress();
+    const known = projects.some(p => p.name === place.project);
+    if (projects.length > 0) switchProject(known ? place.project : projects[0].name, known ? place.tab : null, true);
     else document.getElementById('project-area').innerHTML = '<p class="subtitle">No projects found. Create one with <code>iaet project create --name &lt;name&gt; --url &lt;url&gt;</code>.</p>';
   } catch (e) {
     document.getElementById('project-area').innerHTML = '<div class="error-msg">Failed to load projects: ' + escapeHtml(e.message) + '</div>';
@@ -147,9 +196,10 @@ function renderProjectSelector() {
   ).join('');
 }
 
-async function switchProject(name) {
-  currentProject = projects.find(p => p.name === name);
-  if (!currentProject) return;
+async function switchProject(name, tab, fromAddress) {
+  const project = projects.find(p => p.name === name);
+  if (!project) return;
+  currentProject = project;
 
   // Update selector
   document.getElementById('project-selector').value = name;
@@ -165,21 +215,33 @@ async function switchProject(name) {
     }
   }
 
-  renderProjectView();
+  // Another project may have been chosen in the meantime.
+  if (currentProject === project) renderProjectView(tab, fromAddress);
 }
 
 function tabTile(id, label, value, activeTab) {
-  const active = id === activeTab ? ' active' : '';
-  let inner = '<div class="tab-tile-label">' + escapeHtml(label) + '</div>';
+  const active = id === activeTab;
+  let inner = '<span class="tab-tile-label">' + escapeHtml(label) + '</span>';
   if (value !== null && value !== undefined) {
-    inner += '<div class="tab-tile-value">' + escapeHtml(String(value)) + '</div>';
+    inner += '<span class="tab-tile-value">' + escapeHtml(String(value)) + '</span>';
   } else {
-    inner += '<div class="tab-tile-dot"></div>';
+    inner += '<span class="tab-tile-dot"></span>';
   }
-  return '<div class="tab-tile' + active + '" data-tab="' + id + '" onclick="showTab(\'' + id + '\')">' + inner + '</div>';
+  return '<button type="button" role="tab" id="tab-' + id + '" aria-controls="tc-' + id + '" aria-selected="' + active + '" tabindex="' + (active ? 0 : -1) +
+    '" class="tab-tile' + (active ? ' active' : '') + '" data-tab="' + id + '" onclick="showTab(\'' + id + '\')">' + inner + '</button>';
 }
 
-function renderProjectView() {
+// The arrow keys move between the tabs; Enter or Space opens one, because some take a moment to load.
+function moveBetweenTabs(event) {
+  const tabs = [...event.currentTarget.querySelectorAll('[role=tab]')];
+  const at = tabs.indexOf(document.activeElement);
+  const to = {ArrowRight: at + 1, ArrowDown: at + 1, ArrowLeft: at - 1, ArrowUp: at - 1, Home: 0, End: tabs.length - 1}[event.key];
+  if (at < 0 || to === undefined || event.ctrlKey || event.altKey || event.metaKey) return;
+  event.preventDefault();
+  tabs[(to + tabs.length) % tabs.length].focus();
+}
+
+function renderProjectView(wantedTab, fromAddress) {
   const p = currentProject;
   // The panels are rebuilt below, so nothing loaded for an earlier view is on the page any more.
   contentCache = {};
@@ -223,39 +285,39 @@ function renderProjectView() {
   // Default tab selection
   const defaultTab = hasDiagrams ? 'diagrams' : hasNarrative ? 'narrative' : hasReport ? 'report' : hasNative ? 'native' : 'knowledge';
 
-  // Unified tab-tiles
-  html += '<div class="tab-tiles">';
-  if (hasDiagrams) html += tabTile('diagrams', 'Diagrams', dCount, defaultTab);
-  if (hasNarrative) html += tabTile('narrative', 'Narrative', null, defaultTab);
-  if (hasReport) html += tabTile('report', 'Report', null, defaultTab);
-  if (hasNative) html += tabTile('native', 'Native', null, defaultTab);
-  html += tabTile('knowledge', 'Knowledge', kCount, defaultTab);
-  if (hasOpenapi) html += tabTile('openapi', 'OpenAPI', null, defaultTab);
-  if (hasPrompt) html += tabTile('prompt', 'Prompt', null, defaultTab);
-  html += tabTile('nextsteps', 'Next Steps', 'R' + (p.currentRound || 0), defaultTab);
-  html += '</div>';
+  const tabs = [
+    hasDiagrams && ['diagrams', 'Diagrams', dCount],
+    hasNarrative && ['narrative', 'Narrative', null],
+    hasReport && ['report', 'Report', null],
+    hasNative && ['native', 'Native', null],
+    ['knowledge', 'Knowledge', kCount],
+    hasOpenapi && ['openapi', 'OpenAPI', null],
+    hasPrompt && ['prompt', 'Prompt', null],
+    ['nextsteps', 'Next Steps', 'R' + (p.currentRound || 0)]
+  ].filter(Boolean);
+  const openTab = tabs.some(t => t[0] === wantedTab) ? wantedTab : defaultTab;
 
-  // Tab content containers
-  html += '<div id="tc-diagrams" class="tab-content' + (defaultTab === 'diagrams' ? ' active' : '') + '"><div class="loading">Loading diagrams...</div></div>';
-  html += '<div id="tc-narrative" class="tab-content' + (defaultTab === 'narrative' ? ' active' : '') + '"><div class="loading">Loading...</div></div>';
-  html += '<div id="tc-report" class="tab-content' + (defaultTab === 'report' ? ' active' : '') + '"><div class="loading">Loading...</div></div>';
-  html += '<div id="tc-native" class="tab-content' + (defaultTab === 'native' ? ' active' : '') + '"><div class="loading">Loading native findings...</div></div>';
-  html += '<div id="tc-knowledge" class="tab-content' + (defaultTab === 'knowledge' ? ' active' : '') + '"><div class="loading">Loading knowledge...</div></div>';
-  html += '<div id="tc-openapi" class="tab-content"><div class="loading">Loading...</div></div>';
-  html += '<div id="tc-prompt" class="tab-content"><div class="loading">Loading...</div></div>';
-  html += '<div id="tc-nextsteps" class="tab-content"><div class="loading">Analyzing...</div></div>';
+  html += '<div class="tab-tiles" role="tablist" aria-label="Parts of the investigation" onkeydown="moveBetweenTabs(event)">';
+  html += tabs.map(([id, label, value]) => tabTile(id, label, value, openTab)).join('') + '</div>';
+  html += tabs.map(([id]) => '<div id="tc-' + id + '" role="tabpanel" aria-labelledby="tab-' + id + '" tabindex="0" class="tab-content' + (id === openTab ? ' active' : '') +
+    '"><div class="loading">Loading...</div></div>').join('');
 
   document.getElementById('project-area').innerHTML = html;
 
-  // Load the default tab
-  loadTab(defaultTab);
+  rememberPlace(openTab, fromAddress);
+  loadTab(openTab);
 }
 
-function showTab(name) {
-  // Update tab-tile buttons
-  document.querySelectorAll('#project-area .tab-tile').forEach(el => el.classList.remove('active'));
-  const btn = document.querySelector('#project-area .tab-tile[data-tab="' + name + '"]');
-  if (btn) btn.classList.add('active');
+function showTab(name, fromAddress) {
+  const tabs = [...document.querySelectorAll('#project-area .tab-tile')];
+  if (!tabs.some(el => el.dataset.tab === name)) return;
+  for (const el of tabs) {
+    const active = el.dataset.tab === name;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-selected', String(active));
+    el.tabIndex = active ? 0 : -1;
+  }
+  rememberPlace(name, fromAddress);
 
   // Update tab content
   document.querySelectorAll('#project-area .tab-content').forEach(el => el.classList.remove('active'));
@@ -328,9 +390,18 @@ async function loadDiagrams(projectName, diagramFiles, panel) {
   renderMermaid();
 }
 
-function renderMermaid() {
-  const nodes = document.querySelectorAll('#tc-diagrams pre.mermaid:not([data-processed])');
-  if (nodes.length) mermaid.run({nodes: nodes});
+// Without the library, or for a diagram with an error, its source text stays on the page.
+async function renderMermaid() {
+  const mermaid = await libraries.mermaid;
+  const panel = document.querySelector('#tc-diagrams.active');
+  if (!panel) return;
+  if (!mermaid) {
+    if (!panel.querySelector('.offline-note'))
+      panel.prepend(h('p', {class: 'native-note offline-note'}, 'The diagrams are shown as source text, because the part of this page that draws them could not be loaded from the internet.'));
+    return;
+  }
+  const nodes = panel.querySelectorAll('pre.mermaid:not([data-processed])');
+  if (nodes.length) await mermaid.run({nodes: nodes, suppressErrors: true});
 }
 
 async function loadMarkdownOutput(projectName, outputFiles, prefix, panel) {
@@ -341,8 +412,8 @@ async function loadMarkdownOutput(projectName, outputFiles, prefix, panel) {
   const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + encodeURIComponent(file));
   if (!res.ok) { panel.innerHTML = '<p class="subtitle">Could not load ' + escapeHtml(prefix) + '.</p>'; return; }
   const md = await res.text();
-  panel.innerHTML = '<div class="narrative">' + DOMPurify.sanitize(marked.parse(md)) + '</div>';
-  panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+  panel.replaceChildren(h('div', {class: 'narrative'}, await renderMarkdown(md)));
+  highlight(panel);
 }
 
 async function loadKnowledge(projectName, knowledgeFiles, panel) {
@@ -374,7 +445,7 @@ async function loadKnowledge(projectName, knowledgeFiles, panel) {
   }
 
   panel.innerHTML = html || '<p class="subtitle">No knowledge files available.</p>';
-  panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+  highlight(panel);
 }
 
 // -- Native tab --
@@ -411,14 +482,16 @@ async function getNative(projectName, part, query) {
 async function loadNativeReport(projectName, panel) {
   const res = await fetch('/api/projects/' + encodeURIComponent(projectName) + '/output/' + NATIVE_REPORT);
   if (!res.ok) throw new Error('the server answered ' + res.status);
-  const body = DOMPurify.sanitize(marked.parse(await res.text()), {
+  const body = await renderMarkdown(await res.text(), {
     ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a'],
-    ALLOWED_ATTR: ['href'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOWED_URI_REGEXP: /^#/, RETURN_DOM_FRAGMENT: true});
+    ALLOWED_ATTR: ['href'], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOWED_URI_REGEXP: /^#/});
   // The ids get a prefix, so that no heading can take the id of another part of this page.
   body.querySelectorAll('h2').forEach(el => { el.id = 'report-' + el.textContent.trim().toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-'); });
   body.querySelectorAll('a[href]').forEach(el => el.setAttribute('href', '#report-' + el.getAttribute('href').slice(1)));
   body.querySelectorAll('pre').forEach(el => { el.tabIndex = 0; });
   panel.replaceChildren(h('div', {class: 'narrative'}, body));
+  // The browser looked for the section before the report was here.
+  if (location.hash.startsWith('#report-')) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
 
 function plural(count, noun) {
@@ -477,7 +550,7 @@ async function loadNative(projectName, panel) {
     if (request === latest) detail.replaceChildren(content);
   }
 
-  if (data.inventory) parts.push(nativeInventory(data.inventory, path => show(path, true)));
+  if (data.inventory) parts.push(nativeInventory(data.inventory, new Map(data.binaries.map(b => [b.path.toLowerCase(), b.problem])), path => show(path, true)));
   if (data.unknowns.length) {
     parts.push(h('div', {class: 'data-card'}, h('h3', {}, 'Open questions (' + data.unknowns.length + ')'),
       pagedList(data.unknowns, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; },
@@ -492,17 +565,18 @@ async function loadNative(projectName, panel) {
   if (data.binaries.length) await show(data.binaries[0].path);
 }
 
-function nativeInventory(app, open) {
-  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', other: 'other', unreadable: 'not opened'};
+function nativeInventory(app, problems, open) {
+  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', java: null, script: null, other: 'other', unreadable: 'not opened'};
   const row = f => h('tr', {},
     h('td', {}, f.analyzedAs ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
     h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
-      [kinds[f.kind] || f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
+      [f.kind in kinds ? kinds[f.kind] : f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
     h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
-    h('td', {}, f.analyzedAs ? (f.fromEarlierRun ? 'yes, in an earlier run' : 'yes') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
+    h('td', {}, f.analyzedAs ? (problems.get(f.analyzedAs.toLowerCase()) ? 'only in part: ' + problems.get(f.analyzedAs.toLowerCase()) : 'yes') + (f.fromEarlierRun ? ', in an earlier run' : '') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
   const reasons = Object.entries(app.notAnalyzed);
   return h('div', {class: 'data-card'},
     h('h3', {}, 'Application files (' + app.totalFiles + ')'),
+    app.isUnfinished ? h('div', {class: 'error-msg'}, 'Incomplete: the last analysis was stopped before it was finished. Run iaet native analyze again for the rest.') : null,
     h('p', {class: 'native-note'}, app.folder),
     h('p', {class: 'native-note'}, app.mainSelection),
     app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + ' and is not analyzed.') : null,
@@ -589,10 +663,10 @@ async function loadOpenApi(projectName, outputFiles, panel) {
   html += '<div id="' + yamlId + '" class="openapi"><pre><code class="language-yaml">' + escapeHtml(yamlContent) + '</code></pre></div>';
 
   panel.innerHTML = html;
-  panel.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+  highlight(panel);
 }
 
-function toggleSwagger(mode, projectName) {
+async function toggleSwagger(mode, projectName) {
   const safe = projectName.replace(/[^a-zA-Z0-9]/g, '_');
   const yamlEl = document.getElementById('yaml-view-' + safe);
   const swagEl = document.getElementById('swagger-ui-' + safe);
@@ -605,6 +679,15 @@ function toggleSwagger(mode, projectName) {
     btns[1].classList.add('active-btn');
     if (!swaggerInited[projectName]) {
       const yamlText = yamlEl.querySelector('code').textContent;
+      swaggerInited[projectName] = true;
+      // Loaded only now, because Swagger UI takes over the links and the scrolling of the whole page.
+      const [SwaggerUIBundle, jsyaml] = await Promise.all([
+        loadLibrary('SwaggerUIBundle', 'npm/swagger-ui-dist@5/swagger-ui-bundle.js', 'npm/swagger-ui-dist@5/swagger-ui.css'),
+        loadLibrary('jsyaml', 'npm/js-yaml@4/dist/js-yaml.min.js')]);
+      if (!SwaggerUIBundle || !jsyaml) {
+        swagEl.replaceChildren(h('p', {style: 'padding:20px;color:#333'}, 'Swagger UI could not be loaded from the internet. "YAML Source" shows the same content.'));
+        return;
+      }
       try {
         SwaggerUIBundle({
           spec: jsyaml.load(yamlText),
@@ -617,7 +700,6 @@ function toggleSwagger(mode, projectName) {
       } catch (e) {
         swagEl.innerHTML = '<p style="padding:20px;color:red;">Failed to parse OpenAPI spec: ' + escapeHtml(e.message) + '</p>';
       }
-      swaggerInited[projectName] = true;
     }
   } else {
     yamlEl.style.display = 'block';
