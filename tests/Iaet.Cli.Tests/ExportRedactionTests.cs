@@ -116,15 +116,19 @@ public sealed class ExportRedactionTests : IDisposable
         requests.Should().Contain(r => r.RequestBody != null && r.RequestBody.Contains("FakePassword1", StringComparison.Ordinal), "replay needs the real values");
     }
 
-    [Fact]
-    public async Task No_export_holds_the_secret_of_any_probe()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task No_export_holds_the_secret_of_any_probe(int quarter)
     {
         await PrepareAsync();
         var file = Path.Combine(_dir.FullName, "probes.iaet.json");
         await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new
         {
             session = new { id = CredentialProbes.SessionId, name = "probes", targetApplication = "Shop" },
-            requests = CredentialProbes.All.Select(p => p.Request),
+            requests = CredentialProbes.All.Where((_, i) => i % 4 == quarter).Select(p => p.Request),
             streams = Array.Empty<object>(),
         }, JsonSerializerOptions.Web));
         await RunAsync("import", "--file", file);
@@ -134,7 +138,7 @@ public sealed class ExportRedactionTests : IDisposable
             var output = Path.Combine(_dir.FullName, format);
             await RunAsync("export", format, "--session-id", CredentialProbes.SessionId.ToString(), "--output", output);
             var text = await File.ReadAllTextAsync(output);
-            text.Should().Contain("probe01", because: format);
+            text.Should().Contain($"probe0{quarter}", because: format);
             CredentialProbes.FoundIn(text).Should().BeEmpty(because: format);
         }
     }
