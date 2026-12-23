@@ -382,8 +382,8 @@ internal static class NativeCommand
         using var scope = services.CreateScope();
         // People and agents copy these lines, so credentials are hidden as in an export.
         var redactor = await ExportCommand.CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
-        var source = new SourceSearch(scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project), binaries, query, line => redactor.RedactFound("source", line));
-        var hits = Search(binaries, query, redactor.RedactFound).Concat(source.Find(ct)).ToList();
+        var source = new SourceSearch(scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project), binaries, query, code => redactor.RedactFound("source", code));
+        var hits = Search([.. binaries.Select(b => b with { Functions = [.. b.Functions.Select(f => f with { ReferencedStrings = TrafficRedactor.RedactNamed(f.ReferencedStrings, f.Pseudocode) })] })], query, redactor.RedactFound).Concat(source.Find(ct)).ToList();
         var shown = hits.Take(limit).Select(h => $"{redactor.RedactFound("name", h.Binary)}  {h.Kind,-9} {h.Value}").ToList();
         var lines = new List<string>(shown);
         if (hits.Count > 0)
@@ -416,41 +416,49 @@ internal static class NativeCommand
             var project = parseResult.GetRequiredValue(projectOption);
             var name = parseResult.GetRequiredValue(nameOption);
 
-            var binaries = await LoadKnowledgeAsync(services, project, ct).ConfigureAwait(false);
-            if (binaries is null)
-                return;
-
-            var binaryName = parseResult.GetValue(binaryOption);
-            if (binaryName is not null && !binaries.Any(b => Path.GetFileName(b.Path).Equals(binaryName, StringComparison.OrdinalIgnoreCase)))
-            {
-                Print($"There is no binary named '{binaryName}' in this project. It has: {string.Join(", ", binaries.Select(b => Path.GetFileName(b.Path)))}.");
-                return;
-            }
-
-            using var scope = services.CreateScope();
-            var projectDir = scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project);
-            var zword = NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.Zword, ZwordPath = parseResult.GetValue(zwordPathOption) });
-            var lookup = new NativeFunctionLookup(projectDir, zword.Zword, zword.Error, TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)));
-            var dossiers = await lookup.FindAsync(binaries, name, binaryName, ct).ConfigureAwait(false);
-
-            foreach (var dossier in dossiers)
-                Console.WriteLine(dossier);
-            if (dossiers.Count == 0)
-            {
-                foreach (var miss in lookup.Misses)
-                    Print(miss);
-                if (!lookup.IsType)
-                    Console.WriteLine(binaries.Any(b => b.Functions.Count > 0)
-                    ? $"Try `prybar native search --project {project} --query {name}`."
-                    : "No functions in knowledge. Run `prybar native analyze` with zword or Ghidra available (optionally --decompile).");
-            }
-            if (parseResult.GetValue(zwordPathOption) is null && ZwordLocator.EnvironmentWarning() is { } warning)
-                Print($"Warning: {warning}");
-            foreach (var note in lookup.Notes)
-                Print($"Note: {note}");
+            foreach (var text in await DescribeFunctionAsync(services, project, name, parseResult.GetValue(binaryOption), parseResult.GetValue(zwordPathOption),
+                TimeSpan.FromMinutes(parseResult.GetValue(zwordTimeoutOption)), ct).ConfigureAwait(false))
+                Console.WriteLine(text);
         });
 
         return fnCmd;
+    }
+
+    /// <summary>What <c>native function</c> prints. The texts are safe for a terminal, and credentials are hidden as in an export.</summary>
+    internal static async Task<IReadOnlyList<string>> DescribeFunctionAsync(IServiceProvider services, string project, string name, string? binaryName, string? zwordPath, TimeSpan timeout, CancellationToken ct)
+    {
+        var binaries = await LoadKnowledgeAsync(services, project, ct).ConfigureAwait(false);
+        if (binaries is null)
+            return [];
+        if (binaryName is not null && !binaries.Any(b => Path.GetFileName(b.Path).Equals(binaryName, StringComparison.OrdinalIgnoreCase)))
+            return [TerminalText.Escape($"There is no binary named '{binaryName}' in this project. It has: {string.Join(", ", binaries.Select(b => Path.GetFileName(b.Path)))}.")];
+
+        using var scope = services.CreateScope();
+        var redactor = await ExportCommand.CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
+        var projectDir = scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project);
+        var zword = NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.Zword, ZwordPath = zwordPath });
+        var lookup = new NativeFunctionLookup(projectDir, zword.Zword, zword.Error, timeout, redactor.RedactFound);
+        var dossiers = await lookup.FindAsync(binaries, name, binaryName, ct).ConfigureAwait(false);
+
+        var texts = new List<string>(dossiers);
+        if (dossiers.Count == 0)
+        {
+            texts.AddRange(lookup.Misses.Select(Safe));
+            if (!lookup.IsType)
+            {
+                texts.Add(binaries.Any(b => b.Functions.Count > 0)
+                    ? $"Try `prybar native search --project {project} --query {name}`."
+                    : "No functions in knowledge. Run `prybar native analyze` with zword or Ghidra available (optionally --decompile).");
+            }
+        }
+        if (dossiers.Sum(TrafficRedactor.CountHidden) > 0)
+            texts.Add(ExportCommand.DescribeRedaction(string.Join('\n', dossiers), redactor));
+        if (zwordPath is null && ZwordLocator.EnvironmentWarning() is { } warning)
+            texts.Add(TerminalText.Escape($"Warning: {warning}"));
+        texts.AddRange(lookup.Notes.Select(note => $"Note: {Safe(note)}"));
+        return texts;
+
+        string Safe(string text) => TerminalText.Escape(redactor.RedactFound("note", text));
     }
 
     private static Option<string?> CreateZwordPathOption() =>

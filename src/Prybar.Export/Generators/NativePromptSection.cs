@@ -245,8 +245,8 @@ public static class NativePromptSection
             foreach (var assembly in binary.Assemblies.Take(MaxAssemblies))
             {
                 lines.Add($"assembly {assembly.Name} {assembly.Version}, built for {NativeFacts.TargetFramework(assembly)}");
-                foreach (var part in assembly.References.OrderBy(r => r.IsDotNet).Take(MaxReferences).Chunk(10))
-                    lines.Add($"built against: {string.Join(", ", part.Select(r => $"{r.Name} {r.Version}"))}");
+                foreach (var part in assembly.References.OrderBy(r => r.IsDotNet ? 2 : r.CanBePackage ? 1 : 0).Take(MaxReferences).Chunk(10))
+                    lines.Add($"built against: {string.Join(", ", part.Select(r => $"{r.Name} {r.Version}{(r.CanBePackage ? " (from Microsoft, can be a package)" : r.IsDotNet ? " (.NET)" : string.Empty)}"))}");
                 Count("references of .NET assemblies", assembly.ReferenceTotal - Math.Min(MaxReferences, assembly.References.Count), assembly.ReferenceTotal);
             }
             Count(".NET assemblies packed inside the files", binary.Assemblies.Count - MaxAssemblies, binary.Assemblies.Count);

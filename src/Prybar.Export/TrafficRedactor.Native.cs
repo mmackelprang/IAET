@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Export.Generators;
@@ -52,7 +54,7 @@ public sealed partial class TrafficRedactor
     }
 
     /// <summary>What <c>prybar native search</c> prints, by the same rules as in the report.</summary>
-    /// <param name="kind">"url", "string", "source" for a line of code, "note" for a sentence, or anything else for a name.</param>
+    /// <param name="kind">"url", "string", "source" for code, "note" for a sentence, or anything else for a name.</param>
     /// <param name="text">The whole text: half a credential would not be recognized.</param>
     public string RedactFound(string kind, string text)
     {
@@ -135,12 +137,54 @@ public sealed partial class TrafficRedactor
         Dependencies = [.. package.Dependencies.Select(d => new PackageDependency(change(d.Name), change(d.Version)))],
     };
 
+    /// <summary>Hides the texts of a function that its pseudocode gives to the name of a secret.</summary>
+    /// <param name="strings">The texts.</param>
+    /// <param name="pseudocode">The pseudocode, if there is any.</param>
+    public static IReadOnlyList<string> RedactNamed(IReadOnlyList<string> strings, string? pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        if (strings.Count == 0 || pseudocode is null)
+            return strings;
+        var named = SecretRedactor.NamedSecrets(pseudocode);
+        return named.Count == 0 ? strings : [.. strings.Select(s => named.Contains(s) ? Mark : s)];
+    }
+
+    /// <summary>The same for the stored file, which pages show as it is.</summary>
+    private static string RedactNamed(string binariesFile)
+    {
+        try
+        {
+            var changed = false;
+            var root = JsonNode.Parse(binariesFile);
+            foreach (var function in Items(root, "binaries").SelectMany(b => Items(b, "functions")))
+            {
+                if (function?["pseudocode"] is not System.Text.Json.Nodes.JsonValue code || !code.TryGetValue<string>(out var text) || function["referencedStrings"] is not JsonArray strings)
+                    continue;
+                var named = SecretRedactor.NamedSecrets(text);
+                for (var i = 0; named.Count > 0 && i < strings.Count; i++)
+                {
+                    if (strings[i] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var s) && named.Contains(s))
+                        (strings[i], changed) = (Mark, true);
+                }
+            }
+            return changed ? root!.ToJsonString(Indented) : binariesFile;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return binariesFile; // Damaged. It is still searched as text.
+        }
+
+        static IEnumerable<JsonNode?> Items(JsonNode? node, string name) => (node as JsonObject)?[name] as JsonArray ?? [];
+    }
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     private NativeFunction WithoutKnown(NativeFunction function) => function with
     {
         Name = RedactName(function.Name),
         Callers = [.. function.Callers.Select(RedactName)],
         Callees = [.. function.Callees.Select(RedactName)],
-        ReferencedStrings = Known(function.ReferencedStrings),
+        ReferencedStrings = Known(RedactNamed(function.ReferencedStrings, function.Pseudocode)),
         Pseudocode = Known(function.Pseudocode),
     };
 

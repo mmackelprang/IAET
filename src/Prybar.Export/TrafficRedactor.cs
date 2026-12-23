@@ -7,6 +7,7 @@ using Prybar.Core.Abstractions;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Export.Generators;
+using Prybar.Native;
 
 namespace Prybar.Export;
 
@@ -257,6 +258,8 @@ public sealed partial class TrafficRedactor
     {
         ArgumentNullException.ThrowIfNull(fileName);
         ArgumentNullException.ThrowIfNull(content);
+        if (Path.GetFileName(fileName).Equals(NativeKnowledge.BinariesFile, StringComparison.OrdinalIgnoreCase))
+            content = RedactNamed(content);
         return Path.GetExtension(fileName).ToUpperInvariant() switch
         {
             ".JSON" or ".HAR" => RedactBody(content, "application/json"),

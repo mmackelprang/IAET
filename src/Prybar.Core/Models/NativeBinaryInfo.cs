@@ -58,8 +58,9 @@ public sealed record DotNetAssembly
 
 /// <param name="Name">Name of the assembly.</param>
 /// <param name="Version">Version it was built against. The one that comes with the application can be another.</param>
-/// <param name="IsDotNet">Whether it is a part of .NET itself, judged by its name and public key token.</param>
-public sealed record AssemblyReferenceInfo(string Name, string Version, bool IsDotNet);
+/// <param name="IsDotNet">Whether it is a part of .NET itself, judged by its name, version and public key token, and the target framework.</param>
+/// <param name="CanBePackage">Whether it is from Microsoft, but the metadata does not show whether it is a part of .NET or a package.</param>
+public sealed record AssemblyReferenceInfo(string Name, string Version, bool IsDotNet, bool CanBePackage = false);
 
 /// <summary>
 /// A JNI export decoded from its mangled symbol name: <c>Java_com_example_Foo_bar</c> →

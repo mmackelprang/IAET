@@ -512,8 +512,8 @@ public sealed class NativeGeneratorTests
             Name = "Shop",
             Version = "1.2.0.0",
             TargetFramework = ".NETFramework,Version=v4.8",
-            References = [new("System.Windows.Forms", "4.0.0.0", IsDotNet: true), new("Newtonsoft.Json", "13.0.0.0", IsDotNet: false), new(Hostile, "1.0", IsDotNet: false)],
-            ReferenceTotal = 4,
+            References = [new("System.Windows.Forms", "4.0.0.0", IsDotNet: true), new("System.Text.Json", "8.0.0.0", IsDotNet: false, CanBePackage: true), new("Newtonsoft.Json", "13.0.0.0", IsDotNet: false), new(Hostile, "1.0", IsDotNet: false)],
+            ReferenceTotal = 5,
         };
         var binary = Binary("native/app-binaries/Shop.exe") with
         {
@@ -529,9 +529,9 @@ public sealed class NativeGeneratorTests
         var report = NativeReportGenerator.Generate("demo", knowledge);
         var prompt = NativePromptSection.Generate(knowledge);
 
-        report.Should().Contain("`Shop 1.2.0.0`, built for .NET Framework 4.8. Libraries: `Newtonsoft.Json 13.0.0.0`").And.Contain("Parts of .NET: `System.Windows.Forms 4.0.0.0`. 1 more references were not stored.");
+        report.Should().Contain("`Shop 1.2.0.0`, built for .NET Framework 4.8. Libraries: `Newtonsoft.Json 13.0.0.0`").And.Contain("From Microsoft, can be a package: `System.Text.Json 8.0.0.0`. Parts of .NET: `System.Windows.Forms 4.0.0.0`. 1 more references were not stored.");
         report.Should().NotContain("No library list was read").And.Contain("5 doubtful addresses").And.Contain("its end could not be read");
-        prompt.Should().Contain("assembly Shop 1.2.0.0, built for .NET Framework 4.8").And.Contain("built against: Newtonsoft.Json 13.0.0.0").And.Contain("1 of 4 references of .NET assemblies").And.Contain("its end could not be read");
+        prompt.Should().Contain("assembly Shop 1.2.0.0, built for .NET Framework 4.8").And.Contain("built against: Newtonsoft.Json 13.0.0.0").And.Contain("System.Text.Json 8.0.0.0 (from Microsoft, can be a package)").And.Contain("1 of 5 references of .NET assemblies").And.Contain("its end could not be read");
         OutsideCode(report).Should().NotMatchRegex(@"(?<!\\)<img");
         OutsideCode(prompt).Should().NotMatchRegex(@"(?<!\\)<img");
     }
@@ -547,6 +547,19 @@ public sealed class NativeGeneratorTests
     [InlineData(null, null, "not stated")]
     public void Target_frameworks_have_their_usual_names(string? target, string? runtime, string expected) =>
         NativeFacts.TargetFramework(new DotNetAssembly { Name = "a", TargetFramework = target, RuntimeVersion = runtime }).Should().StartWith(expected);
+
+    [Fact]
+    public void A_text_is_hidden_in_the_list_when_the_pseudocode_names_it()
+    {
+        var binary = Binary() with { Functions = [new NativeFunction { Name = "login", EntryAddress = "0x10", Pseudocode = "password = \"hunter2x\"; puts(\"hello you\");", ReferencedStrings = ["hunter2x", "hello you"] }] };
+        var redacted = new TrafficRedactor([]).Redact(new NativeKnowledge { Binaries = [binary] });
+
+        redacted.Binaries[0].Functions[0].ReferencedStrings.Should().Equal("[REDACTED]", "hello you");
+
+        var file = """{"binaries":[{"path":"a.dll","functions":[{"name":"login","pseudocode":"password = \"hunter2x\";","referencedStrings":["hunter2x","hello you"]}]}]}""";
+        new TrafficRedactor([]).RedactFile("native-binaries.json", file).Should().NotContain("hunter2x").And.Contain("hello you").And.Contain("login");
+        new TrafficRedactor([]).RedactFile("native-binaries.json", "{ nope").Should().NotBeNull();
+    }
 
     [Fact]
     public void An_uninstaller_does_not_say_what_the_application_is_for()

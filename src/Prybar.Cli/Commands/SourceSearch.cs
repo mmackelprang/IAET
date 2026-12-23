@@ -9,7 +9,7 @@ namespace Prybar.Cli.Commands;
 /// <param name="projectDirectory">The project.</param>
 /// <param name="binaries">The files whose source is searched.</param>
 /// <param name="query">The text to look for.</param>
-/// <param name="hide">Hides credentials in a line. It gets the whole line, because half a credential is not recognized.</param>
+/// <param name="hide">Hides credentials in a whole file: what a text is can stand in the line before or after it.</param>
 internal sealed class SourceSearch(string projectDirectory, IReadOnlyList<NativeBinaryInfo> binaries, string query, Func<string, string> hide)
 {
     internal const int MaxHits = 1_000;
@@ -44,18 +44,21 @@ internal sealed class SourceSearch(string projectDirectory, IReadOnlyList<Native
                     _gaps.Add($"{name}: {relative} is too large, so it was not searched.");
                     continue;
                 }
-                var number = 0;
-                foreach (var line in File.ReadLines(file.FullName))
+                var source = File.ReadAllText(file.FullName);
+                if (!source.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var lines = source.Split('\n');
+                var shown = hide(source).Split('\n');
+                for (var i = 0; i < lines.Length; i++)
                 {
-                    number++;
-                    if (!line.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    if (!lines[i].Contains(query, StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (hits++ == MaxHits)
                     {
                         _gaps.Add($"the search of the C# source ended after {MaxHits} lines. Search the folder {DotNetAnalyzer.SourceFolder} of the project for the rest.");
                         yield break;
                     }
-                    yield return (name, "source", $"{relative}:{number}: {ShortText.Of(hide(line), MaxLine)}");
+                    yield return (name, "source", $"{relative}:{i + 1}: {ShortText.Of((shown.Length == lines.Length ? shown[i] : hide(lines[i])).TrimEnd('\r'), MaxLine)}");
                 }
             }
         }

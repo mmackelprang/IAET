@@ -220,7 +220,7 @@ public static class NativeReportGenerator
         /// <summary>From the metadata of .NET files. The parts of .NET itself show what kind of program it is.</summary>
         private void Assemblies(List<NativeBinaryInfo> files)
         {
-            Line("**Observed** in the metadata of the .NET files: the target framework, and the assemblies each file was built against, with their versions. The application can come with other versions. Which of them are parts of .NET is **inferred** from the name and the public key token.");
+            Line("**Observed** in the metadata of the .NET files: the target framework, and the assemblies each file was built against, with their versions. The application can come with other versions. Which of them are parts of .NET is **inferred** from the name, the version and the public key token.");
             Line();
             foreach (var binary in files.Take(MaxFiles))
             {
@@ -228,11 +228,12 @@ public static class NativeReportGenerator
                 Line();
                 foreach (var assembly in binary.Assemblies)
                 {
-                    var own = assembly.References.Where(r => !r.IsDotNet).ToList();
+                    var own = assembly.References.Where(r => r is { IsDotNet: false, CanBePackage: false }).ToList();
+                    var open = assembly.References.Where(r => r.CanBePackage).ToList();
                     var parts = assembly.References.Where(r => r.IsDotNet).ToList();
                     Line($"- {NativeFacts.Code($"{assembly.Name} {assembly.Version}".TrimEnd(), 150)}, built for {NativeFacts.Prose(NativeFacts.TargetFramework(assembly))}. "
                         + (assembly.ReferenceTotal == 0 ? "It refers to no other assembly."
-                            : $"Libraries: {(own.Count == 0 ? "none" : List(own))}. Parts of .NET: {(parts.Count == 0 ? "none" : List(parts))}.")
+                            : $"Libraries: {(own.Count == 0 ? "none" : List(own))}.{(open.Count == 0 ? string.Empty : $" From Microsoft, can be a package: {List(open)}.")} Parts of .NET: {(parts.Count == 0 ? "none" : List(parts))}.")
                         + (assembly.ReferenceTotal > assembly.References.Count ? $" {assembly.ReferenceTotal - assembly.References.Count} more references were not stored." : string.Empty));
                 }
                 Line();

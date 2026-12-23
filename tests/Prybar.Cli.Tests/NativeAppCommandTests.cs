@@ -1120,6 +1120,8 @@ public sealed class NativeAppCommandTests : IDisposable
             string orders1 = "AKIAIOSFODNN7EXAMPLE";
             string orders2 = "password=hunter2-orders";
             string orders3 = "Server=db;User=shop;Password=Tr0ub4dor&3;";
+            [DefaultSettingValue("hunter2-setting")]
+            public string OrdersPassword => (string)this["OrdersPassword"];
             """);
 
         async Task<string> SearchAsync(string query) => string.Join('\n', await NativeCommand.SearchAsync(_services, "demo", query, 50, default));
@@ -1128,6 +1130,17 @@ public sealed class NativeAppCommandTests : IDisposable
 
         output.Should().Contain("Client.cs:1").And.Contain("/api/orders").And.Contain("string orders3").And.Contain("that a credential was hidden");
         output.Should().NotContain("FakeQuery99").And.NotContain("AKIAIOSFODNN7EXAMPLE").And.NotContain("hunter2").And.NotContain("Tr0ub4dor");
+        (await SearchAsync("DefaultSettingValue")).Should().Contain("[DefaultSettingValue(\"[REDACTED]\")]").And.NotContain("hunter2");
+
+        // The stored function has a credential that only the pseudocode names.
+        var knowledge = (await LoadAsync())!;
+        var binary = knowledge.Binaries[0] with { Functions = [new NativeFunction { Name = "sign_in", EntryAddress = "0x10", Pseudocode = "password = \"hunter2x\"; puts(\"hello you\");", ReferencedStrings = ["hunter2x", "hello you"] }] };
+        await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.BinariesFile), JsonSerializer.Serialize(new { binaries = new[] { binary } }, NativeBinaryAnalyzer.JsonOptions));
+        (await SearchAsync("hunter2x")).Should().Contain("No matches");
+        (await SearchAsync("hello you")).Should().Contain("hello you");
+        var function = string.Join('\n', await NativeCommand.DescribeFunctionAsync(_services, "demo", "sign_in", null, null, TimeSpan.FromMinutes(1), default));
+        function.Should().Contain("hello you").And.Contain("that a credential was hidden").And.NotContain("hunter2x");
+        string.Join('\n', await NativeCommand.DescribeFunctionAsync(_services, "demo", "gone", null, null, TimeSpan.FromMinutes(1), default)).Should().Contain("no function named 'gone'").And.NotContain("credential");
         (await SearchAsync("NativeAppCommandTests")).Should().NotContain("credential was hidden");
     }
 

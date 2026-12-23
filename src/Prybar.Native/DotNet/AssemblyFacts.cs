@@ -205,7 +205,7 @@ internal sealed class AssemblyFacts
             var value = reader.GetUserString(text);
             if (value.Length > 7)
                 _strings.Add(new ExtractedString(value, reader.GetHeapOffset(text), "user string"));
-            if (value.StartsWith('/') && _paths.Count < MaxPaths)
+            if (value.Contains('/', StringComparison.Ordinal) && _paths.Count < MaxPaths)
                 _paths.Add(value);
         }
     }
@@ -258,14 +258,15 @@ internal sealed class AssemblyFacts
         /// <summary>The version, target framework and references. A list that was cut says so.</summary>
         public DotNetAssembly Describe()
         {
-            var references = Reader.AssemblyReferences.Take(MaxStoredReferences).Select(Reader.GetAssemblyReference)
-                .Select(r => new AssemblyReferenceInfo(Name(r.Name), r.Version.ToString(), DotNetParts.IsPart(Name(r.Name), TokenOf(r.PublicKeyOrToken, r.Flags.HasFlag(AssemblyFlags.PublicKey))))).ToList();
             var assembly = Reader.IsAssembly ? Reader.GetAssemblyDefinition() : (AssemblyDefinition?)null;
+            var target = assembly is { } described ? TargetFramework(described) : null;
+            var references = Reader.AssemblyReferences.Take(MaxStoredReferences).Select(Reader.GetAssemblyReference)
+                .Select(r => DotNetParts.Describe(Name(r.Name), r.Version, TokenOf(r.PublicKeyOrToken, r.Flags.HasFlag(AssemblyFlags.PublicKey)), target)).ToList();
             return new DotNetAssembly
             {
                 Name = Name(assembly?.Name ?? Reader.GetModuleDefinition().Name),
                 Version = assembly?.Version.ToString(),
-                TargetFramework = assembly is { } definition ? TargetFramework(definition) : null,
+                TargetFramework = target,
                 RuntimeVersion = Reader.MetadataVersion is { Length: > 0 and < 64 } version ? version : null,
                 References = references,
                 ReferenceTotal = Reader.AssemblyReferences.Count,

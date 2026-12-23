@@ -20,12 +20,8 @@ internal static partial class CSharpHttpExtractor
 
     /// <param name="source">The source of one file.</param>
     /// <param name="sourceFile">Its name, for the findings.</param>
-    /// <param name="loaded">
-    /// The paths that the code of the program loads. The compiler writes a constant into the code where it is used, so one
-    /// that is not among them is used nowhere. Null when they are not known.
-    /// </param>
-    /// <param name="unused">Receives the constants that were left out for this reason.</param>
-    public static IEnumerable<ExtractedUrl> Extract(string source, string sourceFile, IReadOnlySet<string>? loaded = null, ISet<string>? unused = null)
+    /// <param name="constants">Receives the paths in constants, which are not in the result then: the source of one file does not show whether they are used.</param>
+    public static IEnumerable<ExtractedUrl> Extract(string source, string sourceFile, ICollection<ExtractedUrl>? constants = null)
     {
         var names = FindNames(source);
         var hasRefit = source.Contains("using Refit;", StringComparison.Ordinal);
@@ -82,8 +78,8 @@ internal static partial class CSharpHttpExtractor
                 {
                     if (ReadText(line, match.Index + match.Length, out _) is not { Length: > 2 } url || url.Contains(' ', StringComparison.Ordinal) || !IsServerPath(url))
                         continue;
-                    if (loaded?.Contains(url) == false && line.AsSpan(0, match.Index).Contains("const string ", StringComparison.Ordinal))
-                        unused?.Add(url);
+                    if (constants is not null && line.AsSpan(0, match.Index).Contains("const string ", StringComparison.Ordinal))
+                        constants.Add(Found(url, null, ConfidenceLevel.Low));
                     else
                         yield return Found(url, null, ConfidenceLevel.Low);
                 }
@@ -309,7 +305,7 @@ internal static partial class CSharpHttpExtractor
     }
 
     /// <summary>Not a path on a computer, and not the place of a window or picture inside a WPF program.</summary>
-    private static bool IsServerPath(string url) => url.StartsWith('/') && !LocalFolders.Any(f => url.StartsWith(f, StringComparison.OrdinalIgnoreCase))
+    internal static bool IsServerPath(string url) => url.StartsWith('/') && !LocalFolders.Any(f => url.StartsWith(f, StringComparison.OrdinalIgnoreCase))
         && !url.Contains(";component/", StringComparison.OrdinalIgnoreCase) && !url.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The bracket that closes a part in a format text, which can hold texts itself; -1 when it is not near.</summary>
@@ -339,7 +335,7 @@ internal static partial class CSharpHttpExtractor
     /// A path that a file with HTTP code puts into a variable like <c>relUrl</c>, or gives to a <c>Uri</c> or a method like
     /// <c>CallApi</c>: the call itself may use the variable, or a class of the application around the client.
     /// </summary>
-    [GeneratedRegex(@"(?:(?<![\w.])\w{0,60}(?:url|uri|path|endpoint|route)\w{0,60} = |\bnew Uri\((?:[^()"",]{1,100}, )?|(?<!\w)\w{0,60}(?:http|api|request|endpoint)\w{0,60}\((?:[\w.]{1,60}, ){0,2})(?=\$?""/[A-Za-z0-9{])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:(?<![\w.])\w{0,60}(?:url|uri|path|endpoint|route)\w{0,60} = |\bnew Uri\((?:[^()"",]{1,100}, )?|(?<!\w)\w{0,60}(?:http|api|request|endpoint)\w{0,60}\((?:[\w.]{1,60}, ){0,2})(?:[\w.]{1,100} \+ ){0,3}(?=\$?""/[A-Za-z0-9{])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ServerPath();
 
     /// <summary>A type and a name, as in a field, a variable, a property or a parameter.</summary>
@@ -347,7 +343,7 @@ internal static partial class CSharpHttpExtractor
     private static partial Regex Declaration();
 
     /// <summary>The methods of <c>HttpClient</c> with an address, on a name of this class: <c>_client.GetStringAsync("...")</c>.</summary>
-    [GeneratedRegex(@"(?<![\w.@)\]])(?:(?:this|base)\.)?(?<receiver>@?[A-Za-z_]\w{0,100})\.(?:(?<method>Get)(?:String|Stream|ByteArray|FromJson)?|(?<method>Post|Put|Patch)(?:AsJson)?|(?<method>Delete)(?:FromJson)?)Async(?:<[^()""]{1,200}>)?\((?=\$?"")", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
+    [GeneratedRegex(@"(?<![\w.@)\]])(?:(?:this|base)\.)?(?<receiver>@?[A-Za-z_]\w{0,100})\.(?:(?<method>Get)(?:String|Stream|ByteArray|FromJson)?|(?<method>Post|Put|Patch)(?:AsJson)?|(?<method>Delete)(?:FromJson)?)Async(?:<[^()""]{1,200}>)?\((?:(?=\$?"")|(?:[\w.]{1,100} \+ ){1,3}(?=\$?""/))", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
     private static partial Regex ClientCall();
 
     [GeneratedRegex(@"\bnew (?:System\.Net\.Http\.)?HttpRequestMessage\((?:System\.Net\.Http\.)?HttpMethod\.(?<method>Get|Post|Put|Delete|Patch|Head|Options), (?=\$?"")", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]

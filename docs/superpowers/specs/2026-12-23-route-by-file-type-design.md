@@ -105,8 +105,12 @@ holds one APK and the run would replace it; unpacked Electron applications on ma
 - `ilspycmd` always gets `--disable-updatecheck`, unless it refuses the option.
 - A library in a package is a part of .NET only with a public key token of Microsoft or as "runtimepack" in `.deps.json`. The
   name alone does not count, so an own `System.Shop.dll` is read or named.
-- A constant is left out when its text is not among the texts that the code loads. The compiler copies constants to where
-  they are used, so the metadata shows this without following names.
+- A constant is left out when no text that the code loads contains it. The compiler copies constants to where they are used
+  and joins neighbours, so the metadata shows this without following names. The joined path is reported too.
+- Packages of Microsoft share the public keys of .NET. Lists of the names that come with each framework decide, together
+  with the version and the target framework; otherwise the report says "from Microsoft, can be a package".
+- Credentials in code are found by following brackets and operators, not by a grammar, so parts of a file work too. Weak
+  names such as `token` count only with a value that looks random. Tuned on decompiled Microsoft code for few wrong hits.
 - An `--app` run refuses a folder that is empty, unreadable or lost more than half of the analyzed files, unless
   `--accept-missing` is given. A file with the same name in another folder counts as present, as after an update.
 - A failed save does not end a run. Results stay in memory for the next save, and only the last one is an error.

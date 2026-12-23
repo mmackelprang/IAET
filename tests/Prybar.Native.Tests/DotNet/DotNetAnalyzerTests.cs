@@ -473,6 +473,15 @@ public sealed class DotNetAnalyzerTests : IDisposable
     }
 
     [Fact]
+    public void Packages_of_Microsoft_come_after_all_others()
+    {
+        var types = new Dictionary<string, string> { ["Microsoft.EntityFrameworkCore"] = "package", ["Zeta"] = "package" };
+
+        PackedLibraries.Order(null, ["Microsoft.EntityFrameworkCore.dll", "System.Shop.dll", "Zeta.dll", "Own.dll"], types, default)
+            .Should().Equal("Own.dll", "Zeta.dll", "Microsoft.EntityFrameworkCore.dll", "System.Shop.dll");
+    }
+
+    [Fact]
     public async Task Libraries_that_costura_packed_are_read_or_at_least_named()
     {
         var path = Path.Combine(_dir, "native", "app-binaries", "Shop.dll");
@@ -537,11 +546,73 @@ public sealed class DotNetAnalyzerTests : IDisposable
             (null, "/1.0/content", ConfidenceLevel.Low), (null, "/1.0/library?after={…}&page=1", ConfidenceLevel.Low), (null, "/1.0/orders/{…}", ConfidenceLevel.Low), (null, "/1.0/info", ConfidenceLevel.Low));
         CSharpHttpExtractor.Extract(Code.Replace("using System.Net.Http;", "using System.IO;", StringComparison.Ordinal), "a.cs").Should().BeEmpty();
 
-        var unused = new HashSet<string>();
-        CSharpHttpExtractor.Extract(Code, "a.cs", new HashSet<string> { "/1.0/library?after=" }, unused).Should().HaveCount(3).And.NotContain(u => u.Url == "/1.0/content");
-        unused.Should().Equal("/1.0/content");
-        CSharpHttpExtractor.Extract(Code, "a.cs", new HashSet<string> { "/1.0/content" }, unused).Should().HaveCount(4);
+        var constants = new List<ExtractedUrl>();
+        CSharpHttpExtractor.Extract(Code, "a.cs", constants).ToList().Should().HaveCount(3).And.NotContain(u => u.Url == "/1.0/content");
+        constants.Select(u => u.Url).Should().Equal("/1.0/content");
     }
+
+    private const string BasePath = "/api/v1";
+    private const string OrdersPath = "/orders";
+
+    /// <summary>The compiler makes one text of the last three parts, and this assembly is what the next test reads.</summary>
+    private static string OrdersAddress(string host) => host + BasePath + OrdersPath + "/";
+
+    [Fact]
+    public async Task Constants_that_the_compiler_joined_are_used()
+    {
+        OrdersAddress("a").Should().HaveLength(16);
+        var never = "/never/" + _dir.Length;
+        var source = $$"""
+            using System.Net.Http;
+            private const string BasePath = "/api/v1";
+            private const string OrdersPath = "/orders";
+            private const string OldPath = "{{never}}";
+            """;
+        var ilspy = new FakeIlspy { OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "Client.cs"), source) };
+
+        var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, await OptionsAsync(ilspy));
+
+        info.Urls.Select(u => u.Url).Should().Contain(["/api/v1", "/orders", "/api/v1/orders/"]).And.NotContain(never);
+        info.Urls.Single(u => u.Url == "/api/v1/orders/").SourceFile.Should().Be("Client.cs");
+        info.Limitations.Should().Contain(l => l.StartsWith("1 constant with a path is not among the addresses, because no use was recognized."));
+    }
+
+    [Fact]
+    public void A_constant_is_used_when_a_loaded_text_contains_it()
+    {
+        ExtractedUrl[] constants = [new() { Url = "/api" }, new() { Url = "/v1/items" }, new() { Url = "/gone" }];
+
+        var (used, joined) = LoadedTexts.Find(constants, ["https://a.test/api", "/apiary", "x/v1/items?a=", "/v2/api/b", "/api and more", "/go"]);
+        used.Select(u => u.Url).Should().Equal("/api", "/v1/items");
+        joined.Select(u => u.Url).Should().Equal("/v2/api/b");
+
+        LoadedTexts.Find(constants, ["/none", "/api"], maxSteps: 2).Used.Should().HaveCount(3, "what was not checked is not called unused");
+    }
+
+    [Theory]
+    [InlineData("""string url = host + "/api/v1/orders/" + id;""", null, "/api/v1/orders/{…}")]
+    [InlineData("""HttpClient _c; _c.GetAsync(_options.Host + "/api/v1/orders/")""", "GET", "/api/v1/orders/")]
+    [InlineData("""CallApi(host + "/a/b")""", null, "/a/b")]
+    public void Paths_behind_the_name_of_a_server_are_read(string line, string? method, string expected) =>
+        CSharpHttpExtractor.Extract("using System.Net.Http;\n" + line, "a.cs").Select(u => (u.HttpMethod, u.Url)).Distinct().Should().Equal((method, expected));
+
+    [Theory]
+    [InlineData("System.Runtime", "8.0.0.0", "b03f5f7f11d50a3a", ".NETCoreApp,Version=v8.0", true, false)]
+    [InlineData("System.Windows.Forms", "8.0.0.0", "b77a5c561934e089", ".NETCoreApp,Version=v8.0", true, false)]
+    [InlineData("System.Text.Json", "8.0.0.0", "cc7b13ffcd2ddd51", ".NETCoreApp,Version=v8.0", true, false)]
+    [InlineData("System.Text.Json", "9.0.0.0", "cc7b13ffcd2ddd51", ".NETCoreApp,Version=v8.0", false, true)]
+    [InlineData("System.Text.Json", "8.0.0.0", "cc7b13ffcd2ddd51", ".NETFramework,Version=v4.8", false, true)]
+    [InlineData("System.Net.Http", "4.0.0.0", "b03f5f7f11d50a3a", ".NETFramework,Version=v4.8", true, false)]
+    [InlineData("System.Net.Http", "4.2.0.0", "b03f5f7f11d50a3a", ".NETFramework,Version=v4.8", false, true)]
+    [InlineData("System", "2.0.0.0", "b77a5c561934e089", null, true, false)]
+    [InlineData("Microsoft.Extensions.Logging", "8.0.0.0", "adb9793829ddae60", ".NETCoreApp,Version=v8.0", false, true)]
+    [InlineData("System.Memory", "4.0.1.1", "cc7b13ffcd2ddd51", ".NETStandard,Version=v2.0", false, true)]
+    [InlineData("netstandard", "2.0.0.0", "cc7b13ffcd2ddd51", ".NETStandard,Version=v2.0", true, false)]
+    [InlineData("Microsoft.EntityFrameworkCore", "8.0.0.0", "adb9793829ddae60", ".NETCoreApp,Version=v8.0", false, false)]
+    [InlineData("Microsoft.EntityFrameworkCore.Sqlite", "8.0.0.0", "adb9793829ddae60", ".NETCoreApp,Version=v8.0", false, false)]
+    [InlineData("System.Shop", "1.0.0.0", "", ".NETCoreApp,Version=v8.0", false, false)]
+    public void Packages_of_Microsoft_are_not_called_a_part_of_NET(string name, string version, string token, string? target, bool isDotNet, bool canBePackage) =>
+        DotNetParts.Describe(name, new Version(version), token, target).Should().Be(new AssemblyReferenceInfo(name, version, isDotNet, canBePackage));
 
     [Theory]
     [InlineData("""relUrl = "/1.0/content/" + asin + "/licenserequest";""", "/1.0/content/{…}/licenserequest")]

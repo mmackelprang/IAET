@@ -19,6 +19,8 @@ internal static class PackedLibraries
         "Telerik.", "TagLibSharp", "Microsoft.", "System.", "Xceed.", "YamlDotNet",
     ];
 
+    private static readonly string[] MicrosoftNames = ["Microsoft.", "System."];
+
     private static bool StartsWith(string path, string[] names) => names.Any(n => Path.GetFileName(path).StartsWith(n, StringComparison.OrdinalIgnoreCase));
 
     /// <param name="main">The main assembly, or null when it is not known.</param>
@@ -40,7 +42,8 @@ internal static class PackedLibraries
             var type = types.GetValueOrDefault(Path.GetFileNameWithoutExtension(file));
             if (type is not null and not "package" || (company is not null && company.Equals(CompanyOf(file), StringComparison.OrdinalIgnoreCase)) || (family is { Length: > 2 } && family.Equals(FamilyOf(file), StringComparison.OrdinalIgnoreCase)))
                 return 1;
-            return type == "package" || StartsWith(file, KnownNames) ? 3 : 2;
+            // Everyone can look up what these do.
+            return StartsWith(file, MicrosoftNames) ? 4 : type == "package" || StartsWith(file, KnownNames) ? 3 : 2;
         }
     }
 

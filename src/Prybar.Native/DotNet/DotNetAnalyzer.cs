@@ -167,7 +167,6 @@ public static partial class DotNetAnalyzer
         private readonly List<string> _unread = [];
         private readonly List<DotNetAssembly> _assemblies = [];
         private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _unused = new(StringComparer.Ordinal);
         private readonly FoundAddresses _addresses = new();
         private readonly string _name = Path.GetFileName(path);
         private int _typeTotal;
@@ -177,7 +176,7 @@ public static partial class DotNetAnalyzer
         private int _unreadFiles;
         private int _references;
 
-        /// <summary>Whether <see cref="_loaded"/> has every path that the code loads.</summary>
+        /// <summary>Whether <see cref="_loaded"/> has every text with a slash that the code loads.</summary>
         private bool _isLoadedComplete = true;
 
         /// <summary>Relative to the project: one folder per file name, and in it one per content and version.</summary>
@@ -566,6 +565,7 @@ public static partial class DotNetAnalyzer
             long total = 0;
             var calls = _addresses.Calls;
             var paths = 0;
+            var constants = _isLoadedComplete ? new List<ExtractedUrl>() : null;
             foreach (var file in new DirectoryInfo(root).EnumerateFiles("*.cs", SearchOption.AllDirectories).OrderBy(f => f.FullName, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested();
@@ -578,9 +578,18 @@ public static partial class DotNetAnalyzer
                 var source = await File.ReadAllTextAsync(file.FullName, ct).ConfigureAwait(false);
                 if (source.Contains("ICSharpCode.Decompiler.DecompilerException", StringComparison.Ordinal))
                     _incompleteFiles++;
-                var found = CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/'), _isLoadedComplete ? _loaded : null, _unused).ToList();
+                var found = CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/'), constants).ToList();
                 paths += found.Count(u => u.HttpMethod is null && u.Url.StartsWith('/'));
                 _addresses.Add(found);
+            }
+            var unused = 0;
+            if (constants is not null)
+            {
+                var (used, joined) = LoadedTexts.Find(constants, _loaded);
+                unused = constants.Select(c => c.Url).Except(used.Select(c => c.Url), StringComparer.Ordinal).Count();
+                paths += used.Count + joined.Count;
+                _addresses.Add(used);
+                _addresses.Add(joined);
             }
 
             List<string> limits = ["Decompiled source is a reconstruction: comments and some names are lost, and it need not compile."];
@@ -588,8 +597,8 @@ public static partial class DotNetAnalyzer
                 limits.Add($"ILSpy could not decompile a part of {_incompleteFiles} of {_sourceFiles} source files; they say where.");
             if (_unreadFiles > 0)
                 limits.Add($"{_unreadFiles} of {_sourceFiles} source files were too large to be searched for addresses.");
-            if (_unused.Count > 0)
-                limits.Add($"{NumberOf(_unused.Count, "constant with a path is", "constants with paths are")} not among the addresses, because this file does not use {(_unused.Count == 1 ? "it" : "them")} itself.");
+            if (unused > 0)
+                limits.Add($"{NumberOf(unused, "constant with a path is", "constants with paths are")} not among the addresses, because no use was recognized. The C# source has {(unused == 1 ? "it" : "them")}.");
             if (_isWithoutReferences)
                 limits.Add("ILSpy did not look at the other files of the application, because one of them refers to a file by a path or could not be checked. The source is less exact.");
             _limitations.AddRange(limits);
