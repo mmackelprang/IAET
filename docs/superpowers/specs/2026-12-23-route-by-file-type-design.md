@@ -66,7 +66,7 @@ and texts are still read, and the missing source is a limitation and an open que
 | Files per kind | `--max-files` (25) for native, .NET and Electron each. System and Microsoft assemblies come last |
 | ILSpy, per process | `--ilspy-timeout` (10 minutes), 1 GB and 100,000 files on disk, 1 MB of kept messages |
 | Single-file program | Its main assembly and up to 9 others that are not from System or Microsoft |
-| Archive | 64 MB header, 200,000 entries, 100 folders deep, 32 MB per script, 256 MB of scripts |
+| Archive | 2 GB, 64 MB header, 200,000 entries, 100 folders deep, 32 MB per script, 256 MB of scripts |
 | Stored | 5,000 types, 5,000 P/Invoke declarations and 2,000 addresses per file |
 
 Everything over a limit is counted in the limitations.
@@ -84,6 +84,6 @@ Everything over a limit is counted in the limitations.
 
 ## Non-goals
 
-Java, scripts, V8 snapshots and compiled JavaScript; packages in `node_modules` and files in `app.asar.unpacked` (counted);
+Java, scripts, V8 snapshots and compiled JavaScript; packages in `node_modules` and scripts in `app.asar.unpacked` (counted);
 GraphQL and configuration values, which have no place in this store; running `prybar apk` automatically, because a project
 holds one APK and the run would replace it; unpacked Electron applications on macOS; `--binary` with a .NET file.

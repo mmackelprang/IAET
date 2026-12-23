@@ -389,6 +389,7 @@ public static class DotNetAnalyzer
             var full = new Dictionary<string, string>(info.Engine?.FullMessages ?? new Dictionary<string, string>(), StringComparer.Ordinal);
             foreach (var text in _full.Where(t => Hide(t) != t))
                 full.TryAdd(Hide(text), text);
+            var known = urls.Select(u => u.Url).ToHashSet(StringComparer.Ordinal);
             var limitations = info.Limitations.Concat(_limitations).Distinct(StringComparer.Ordinal).ToList();
             return info with
             {
@@ -396,7 +397,7 @@ public static class DotNetAnalyzer
                 TypeTotal = _typeTotal,
                 Imports = [.. info.Imports, .. _imports],
                 NeededLibraries = info.NeededLibraries.Union(_imports.Select(i => i.Library!), StringComparer.OrdinalIgnoreCase).ToList(),
-                Urls = urls.Concat(info.Urls).DistinctBy(u => (u.HttpMethod, u.Url)).ToList(),
+                Urls = [.. urls, .. info.Urls.Where(u => !known.Contains(u.Url))],
                 SourceFolder = folder,
                 SourceFileCount = _sourceFiles,
                 Providers = info.Providers.Union(_evidence.Where(e => e.Kind != EvidenceKind.Unknown).Select(e => e.Provider), StringComparer.Ordinal).ToList(),

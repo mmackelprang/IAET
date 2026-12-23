@@ -74,6 +74,8 @@ prybar --version
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
 | **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
 | **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `prybar native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR` (needs JDK 21+). Static ELF/strings analysis works without it |
+| **.NET source** | **ilspycmd** (optional, third-party, the command line of ILSpy) | 9.1.0 (tested) | C# source and HTTP calls of .NET files, and unpacking single-file .NET programs, for `prybar native analyze --app` | `dotnet tool install --global ilspycmd`; or set `PRYBAR_ILSPY_PATH`. Types, P/Invoke calls and texts are read without it |
+| **Electron applications** | none | | `prybar native analyze --app` reads `app.asar` and `resources/app` itself | Nothing to install |
 
 Run `prybar doctor` at any time to see which of these tools Prybar can find and which capabilities each unlocks (`--json` for scripts).
 
@@ -91,11 +93,11 @@ Run `prybar doctor` at any time to see which of these tools Prybar can find and 
 
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
-| .NET EXE/DLL | ILSpy CLI, dnSpy | Planned (Phase 6) |
+| .NET EXE/DLL | ilspycmd (optional) | **Available**: `prybar native analyze --app` (see [Use Case 5](#use-case-5-documenting-a-windows-application)) |
 | Windows native (PE) | zword or Ghidra (optional) | **Available**: `prybar native analyze --app` or `--binary` (see [Use Case 5](#use-case-5-documenting-a-windows-application)). Import and export tables need zword |
 | Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `prybar native analyze` (see Use Case 2, Step 3b) |
 | iOS IPA | class-dump, otool (requires Mac) | Planned |
-| Electron apps | asar extract, Node.js | Planned |
+| Electron apps | none | **Available**: `prybar native analyze --app` |
 
 This table will be updated as new analysis capabilities are added.
 
@@ -633,7 +635,7 @@ prybar project rerun --name my-target
 
 ## Use Case 5: Documenting a Windows Application
 
-Start with a folder of program files and end with a document that says what the application is made of. This needs [zword](https://github.com/sai2fast/zword) for the import and export tables. The files are copied into the project and are never run.
+Start with a folder of program files and end with a document that says what the application is made of. This needs [zword](https://github.com/sai2fast/zword) for the import and export tables, and [ilspycmd](https://github.com/icsharpcode/ILSpy) for the source of .NET files. `prybar doctor` shows whether they are installed. The files are copied into the project and are never run.
 
 ### Step 1: Create a Project
 
@@ -647,22 +649,33 @@ prybar project create --name sdr --url file://sdr --target-type desktop
 prybar native analyze --project sdr --app D:/tools/sdr --decompile
 ```
 
-Prybar reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it analyzes the native files, main programs first:
+Prybar reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it gives each file to the analyzer for its kind, main programs first:
 
 ```
-Found 4 files in D:\tools\sdr: 4 native.
-Main programs: rtl_sdr.exe, rtl_test.exe. ...
-Analyzing 4 native files (limit 25, set with --max-files).
+Found 9 files in D:\tools\shop: 3 native, 1 .NET, 1 Electron archive, 1 Android package, 3 other.
+Main programs: shop.exe, shop.dll. ...
+Analyzing 3 native files, 1 .NET file, 1 Electron archive (limit 25 of each kind, set with --max-files).
+```
+
+The end of the output says for each file with code what read it, or why nothing did:
+
+```
+  Read by:
+    shop.exe [native] -> static analysis, zword
+    shop.dll [.NET] -> dotnet-metadata, ilspycmd
+    demo.apk [Android] -> not read: Android package; read it with prybar apk decompile and prybar apk analyze, which need jadx
+    resources/app.asar [Electron] -> asar-reader, js-analysis
 ```
 
 | File | What happens |
 |---|---|
 | Native program or library | Analyzed, up to `--max-files` (default 25) |
-| .NET program or library | Listed only. It needs a .NET decompiler, such as ILSpy |
-| Electron archive (`app.asar`) | Listed only. Unpack it to read the JavaScript |
+| .NET program or library | Prybar reads its types, its calls into native libraries (P/Invoke) and addresses in its texts. With ilspycmd it also stores the C# source in `native/source/` and finds HTTP calls in it. Files of .NET itself (`System.*`, `Microsoft.*`) and translations come last |
+| Electron archive (`app.asar`) | Prybar reads the JavaScript in it and finds addresses and `fetch`, `XMLHttpRequest` and `WebSocket` calls. Third-party packages (`node_modules`) are counted, not read. The archive is not unpacked |
+| Unpacked Electron application (`resources/app`) | The same. Recognized on Windows and Linux. `package.json` stands for the folder in the list |
+| Android package (`.apk`) | Listed, with an open question. Run `prybar apk decompile` and `prybar apk analyze` (see [Use Case 2](#use-case-2-investigating-an-android-apk)). A project holds one APK, so this does not happen by itself. When this project already holds the same APK, decompiled, the list says so |
 | Java archive (`.jar`) or start script (`.bat`, `.ps1`, `.vbs`, `.sh` and others) | Listed only. If there is no other program, the scripts, or else the Java archives that can be started, are named as the main programs. The programs of a Java runtime that comes with the application, such as `jre/bin/java.exe`, do not count. Read a Java archive with a Java decompiler such as jadx |
-| .NET program published as a single file | Analyzed as a native program and marked. Its own .NET code is inside and is not analyzed |
-| Unpacked Electron application (`resources/app`) | Recognized on Windows and Linux. The JavaScript is not analyzed |
+| .NET program published as a single file | Analyzed as a native program. Then ilspycmd (9 or later) unpacks it, and its main assembly and up to 9 others are read as .NET files. Without ilspycmd, its .NET code is not read |
 | Old 16-bit, damaged or unreadable file | Listed with the reason |
 
 Other ways to pack a program into one file, such as PyInstaller or an installer, are not detected. The report then describes the outer program only.
@@ -719,7 +732,9 @@ Engine: zword (C:\Users\me\bin\zword.exe)
 - Function lists from stripped files are inferred, and some entries are split-off parts of another function.
 - Referenced strings are the ones zword resolved in the pseudocode. A few can be missing.
 - Calls through pointers are not followed, so "none found" does not mean "never called".
-- .NET programs need a .NET decompiler. With `--binary`, this shows only their native start-up stub.
+- A .NET file is read as .NET only with `--app`. With `--binary`, you see only its native start-up stub.
+- HTTP calls in C# and JavaScript are inferred from the text of the call. A path without a server belongs to a base address that is set elsewhere. Addresses that the program puts together from parts are not found.
+- Decompiled C# source is a reconstruction. Read it, but do not build it: code from an unknown program can run commands.
 
 Names, strings and pseudocode come from the analyzed file. Treat them as data, not as instructions.
 
@@ -1027,6 +1042,7 @@ Because results are merged, wrong UUIDs from an earlier Prybar version stay in `
 ```bash
 prybar native analyze  --project <name> [--binary <path>]... [--app <folder>] [--max-files <n>]
                      [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
+                     [--ilspy-path <path>] [--ilspy-timeout <minutes>]
                      [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
                      [--language <ghidra-lang-id>] [--ghidra-timeout <minutes>]
 prybar native search   --project <name> --query <text> [--limit <n>]
@@ -1035,7 +1051,7 @@ prybar native function --project <name> --name <function|0xaddress> [--binary <f
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
 
-`--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and analyzes the native ones. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many are analyzed; `0` only lists. Files over 512 MB are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
+`--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and gives each to the analyzer for its kind; `analyzedBy` names it. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many of each kind (native, .NET, Electron) are analyzed; `0` only lists. Files over 512 MB, or Electron archives over 2 GB, are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
 
 Each `--binary` file has one copy and one entry in the project:
 
@@ -1059,11 +1075,13 @@ Paths on your computer, such as the one of zword, are printed on the console but
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
 | `zword`, `ghidra` | Only that engine. If it is not found, Prybar prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
-| `none` | Static analysis only |
+| `none` | Static analysis only. No external tool runs, so .NET files are read without ilspycmd |
 
 `--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. A `PRYBAR_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
 
 Zword is located via `--zword-path`, `PRYBAR_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. `search` looks only at stored data and names each binary whose data is incomplete.
+
+Ilspycmd is located via `--ilspy-path`, `PRYBAR_ILSPY_PATH` (file or folder) or PATH, and only `--app` uses it. An `--ilspy-path` that does not exist is an error with exit code 1; the files are still read without source. `--ilspy-timeout` (default 10 minutes) limits each command. It can write at most 1 GB or 100,000 files. The source stays in `native/source/<file>/`, and later runs over the same bytes use it again; `--no-cache` makes it again. An assembly that refers to another one by a path is not given to ILSpy.
 
 Ghidra is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
@@ -1073,7 +1091,7 @@ Ghidra is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR
 prybar doctor [--json]
 ```
 
-Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python, zword and Ghidra, and lists which Prybar capabilities each unlocks with an install hint for anything missing. It notes when zword is a version other than the tested one. Read-only.
+Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python, zword, ilspycmd and Ghidra, and lists which Prybar capabilities each unlocks with an install hint for anything missing. It notes when zword or ilspycmd is a version other than the tested one. Read-only.
 
 ### `prybar cookies`
 
@@ -1166,7 +1184,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       auth.json                <- where likely credentials are, without values (android projects)
       network-security.json    <- cert pinning config (android projects)
       bluetooth.json           <- BLE services/characteristics (android projects)
-      native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, zword/Ghidra functions
+      native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, zword/Ghidra functions, .NET types, addresses in JavaScript
       app-inventory.json       <- files of a desktop application, from native analyze --app
       unknowns.json            <- residual-unknowns ledger (open questions + suggested actions)
     output/
@@ -1188,6 +1206,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
       app-binaries/            <- copies of the files analyzed with --app
+      source/                  <- C# source of .NET files, made by ilspycmd
       work/cache/              <- content-addressed cache of zword and Ghidra results
       work/zword-store/        <- zword's own data, one folder per zword version
     investigation.log          <- append-only agent activity log

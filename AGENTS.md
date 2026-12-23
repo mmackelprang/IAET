@@ -30,12 +30,12 @@ prybar analyze correlate --project my-target --session-id <guid>
 
 # Native code (APK lib/*.so, desktop binaries): static analysis, plus zword or Ghidra when installed
 prybar native analyze --project my-target [--decompile] [--engine auto|zword|ghidra|none]
-prybar native analyze --project my-target --app <folder> [--max-files <n>] [--decompile]   # a whole desktop application
+prybar native analyze --project my-target --app <folder> [--max-files <n>] [--decompile]   # a whole desktop application: native, .NET and Electron files
 prybar native search  --project my-target --query <text>
 prybar native function --project my-target --name <fn>
 prybar export native-report --project my-target   # readable document about the native code
 
-# Check which external tools (jadx, apktool, zword, Ghidra, Java, Node, Playwright) are available
+# Check which external tools (jadx, apktool, zword, ilspycmd, Ghidra, Java, Node, Playwright) are available
 prybar doctor [--json]
 
 # Research state management
@@ -85,7 +85,7 @@ Each investigation lives in `.prybar-projects/{name}/` with:
 - `knowledge/` — accumulated structured findings (endpoints, cookies, protocols, dependencies, BLE profiles, correlations, native binaries)
 - `knowledge/app-inventory.json`: files of a desktop application, with a reason for each one that was not analyzed
 - `knowledge/unknowns.json` — residual-unknowns ledger: open questions with suggested actions, merged by id, never silently dropped
-- `native/` — copied binaries, zword and Ghidra working data and the content-addressed analysis cache
+- `native/` — copied binaries, C# source of .NET files, zword and Ghidra working data and the content-addressed analysis cache
 - `output/` — final exports and diagrams (canonical filenames when using `--project` flag)
 - `apk/` — decompiled source (android projects)
 - `captures/` — compressed `.prybar.json.gz` archives
