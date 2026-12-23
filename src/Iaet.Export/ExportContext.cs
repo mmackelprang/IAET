@@ -28,6 +28,13 @@ public sealed class ExportContext
     public required IReadOnlyDictionary<string, SchemaResult> SchemasByEndpoint { get; init; }
 
     /// <summary>
+    /// Gets schemas inferred from captured request bodies, keyed by <see cref="EndpointSignature.Normalized"/>.
+    /// Their C# records can quote captured values in comments, so export only the schema fragments.
+    /// </summary>
+    public IReadOnlyDictionary<string, SchemaResult> RequestSchemasByEndpoint { get; init; }
+        = new Dictionary<string, SchemaResult>(StringComparer.Ordinal);
+
+    /// <summary>
     /// Loads all data for the given <paramref name="sessionId"/> and infers schemas for
     /// every endpoint that has recorded response bodies.
     /// </summary>
@@ -61,15 +68,34 @@ public sealed class ExportContext
         var streams  = await streamCatalog.GetStreamsBySessionAsync(sessionId, ct).ConfigureAwait(false);
 
         var schemas = new Dictionary<string, SchemaResult>(StringComparer.Ordinal);
+        var requestSchemas = new Dictionary<string, SchemaResult>(StringComparer.Ordinal);
+        var bySignature = EndpointShape.GroupBySignature(requests);
         foreach (var group in groups)
         {
-            var bodies = await catalog.GetResponseBodiesAsync(
-                sessionId, group.Signature.Normalized, ct).ConfigureAwait(false);
+            var observed = bySignature[group.Signature.Normalized];
+
+            // Error bodies must not be mixed into the schema of a successful response
+            IReadOnlyList<string> bodies = [.. EndpointShape.SchemaSources(observed).Select(r => r.ResponseBody!)];
+            if (bodies.Count == 0)
+            {
+                bodies = await catalog.GetResponseBodiesAsync(
+                    sessionId, group.Signature.Normalized, ct).ConfigureAwait(false);
+            }
 
             if (bodies.Count > 0)
             {
                 var schema = await schemaInferrer.InferAsync(bodies, ct).ConfigureAwait(false);
                 schemas[group.Signature.Normalized] = schema;
+            }
+
+            var requestBodies = observed
+                .Where(r => !string.IsNullOrEmpty(r.RequestBody))
+                .Select(r => r.RequestBody!)
+                .ToList();
+            if (requestBodies.Count > 0)
+            {
+                requestSchemas[group.Signature.Normalized] =
+                    await schemaInferrer.InferAsync(requestBodies, ct).ConfigureAwait(false);
             }
         }
 
@@ -80,6 +106,7 @@ public sealed class ExportContext
             EndpointGroups   = groups,
             Streams          = streams,
             SchemasByEndpoint = schemas,
+            RequestSchemasByEndpoint = requestSchemas,
         };
     }
 }

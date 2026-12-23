@@ -153,19 +153,81 @@ public sealed class CrossEndpointCorrelatorTests
     }
 
     [Fact]
-    public void Correlate_deduplicates_by_source_position()
+    public void Correlate_keeps_every_consumer_and_removes_repeats()
     {
         var requests = new List<CapturedRequest>
         {
             MakeRequest("POST", "/api/auth", responseBody: """["token_repeated_value"]"""),
             MakeRequest("GET", "/api/a", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
             MakeRequest("GET", "/api/b", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
+            MakeRequest("GET", "/api/b", requestHeaders: new() { ["Authorization"] = "token_repeated_value" }),
         };
 
         var result = CrossEndpointCorrelator.Correlate(requests);
 
-        // Should deduplicate — same source endpoint + position
-        result.Where(c => c.SourceEndpoint.Contains("/auth", StringComparison.Ordinal)).Should().HaveCount(1);
+        result.Select(c => c.ConsumedBy).Should().Equal("GET /api/a", "GET /api/b");
+    }
+
+    [Fact]
+    public void Correlate_counts_values_that_share_a_position_and_stores_one()
+    {
+        var requests = new List<CapturedRequest>
+        {
+            MakeRequest("GET", "/api/rows", responseBody: """[["first_row_id"],["second_row_id"]]"""),
+            MakeRequest("GET", "/api/item?id=first_row_id"),
+            MakeRequest("GET", "/api/item?id=second_row_id"),
+        };
+
+        var link = CrossEndpointCorrelator.Correlate(requests).Should().ContainSingle().Subject;
+        link.Value.Should().Be("first_row_id");
+        link.MatchCount.Should().Be(2);
+    }
+
+    [Fact]
+    public void Correlate_stores_no_more_than_one_value_per_source_position()
+    {
+        var requests = new List<CapturedRequest>
+        {
+            MakeRequest("GET", "/api/rows", responseBody: """[["first_row_id"],["second_row_id"]]"""),
+            MakeRequest("GET", "/api/item?id=first_row_id"),
+            MakeRequest("GET", "/api/other?id=second_row_id"),
+        };
+
+        var links = CrossEndpointCorrelator.Correlate(requests);
+
+        links.Select(c => (c.ConsumedBy, c.Value)).Should().BeEquivalentTo(
+            [("GET /api/item", "first_row_id"), ("GET /api/other", (string?)null)]);
+    }
+
+    [Fact]
+    public void Correlate_links_of_long_shared_lists_do_not_multiply()
+    {
+        var ids = Enumerable.Range(0, 100).Select(i => $"\"id-value-{i:D6}\"").ToList();
+        var requests = Enumerable.Range(0, 5)
+            .Select(i => MakeRequest("GET", $"/list{i}", responseBody: $"[[{string.Join("],[", ids)}]]"))
+            .Concat(Enumerable.Range(0, 4).Select(i => MakeRequest("POST", $"/use{i}", requestBody: $"[{string.Join(',', ids)}]")))
+            .ToList();
+
+        var links = CrossEndpointCorrelator.Correlate(requests);
+
+        links.Should().HaveCount(5 * 4).And.OnlyContain(l => l.MatchCount == 100);
+        links.Select(l => l.Value).Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Merge_keeps_request_and_stream_links_from_one_source()
+    {
+        var requests = new List<CapturedRequest>
+        {
+            MakeRequest("GET", "/api/me", responseBody: """["user-abc-12345"]"""),
+            MakeRequest("GET", "/api/items?owner=user-abc-12345"),
+        };
+        var fromRequests = CrossEndpointCorrelator.Correlate(requests);
+        var fromStreams = CrossEndpointCorrelator.CorrelateWithStreams(
+            requests, [MakeStream(StreamProtocol.WebSocket, [MakeFrame("hello user-abc-12345")])]);
+
+        CrossEndpointCorrelator.Merge(fromRequests, fromStreams).Select(c => c.ConsumedBy)
+            .Should().BeEquivalentTo("GET /api/items", "stream:WebSocket");
     }
 
     [Fact]

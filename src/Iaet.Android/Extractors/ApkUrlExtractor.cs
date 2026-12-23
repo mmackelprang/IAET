@@ -11,6 +11,16 @@ public static partial class ApkUrlExtractor
         ".css", ".woff", ".woff2", ".ttf", ".eot", ".mp3", ".mp4",
     };
 
+    /// <summary>Hosts whose URLs name an XML namespace or parser feature. Nothing is ever requested from them.</summary>
+    private static readonly HashSet<string> NamespaceHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ns.adobe.com", "purl.org", "schemas.android.com", "schemas.google.com", "schemas.microsoft.com",
+        "schemas.openxmlformats.org", "schemas.xmlsoap.org", "www.w3.org", "xml.org", "xmlpull.org",
+    };
+
+    private static readonly string[] NamespacePrefixes =
+        ["http://apache.org/xml/", "http://java.sun.com/xml/", "http://javax.xml.", "http://xml.apache.org/"];
+
     public static IReadOnlyList<ExtractedUrl> Extract(string javaSource, string sourceFile)
     {
         if (string.IsNullOrEmpty(javaSource))
@@ -92,7 +102,9 @@ public static partial class ApkUrlExtractor
             if (url.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        return false;
+
+        return NamespacePrefixes.Any(p => url.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+            || (Uri.TryCreate(url, UriKind.Absolute, out var uri) && NamespaceHosts.Contains(uri.Host));
     }
 
     [GeneratedRegex("""@(GET|POST|PUT|DELETE|PATCH|HEAD)\("([^"]+)"\)""")]

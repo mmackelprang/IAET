@@ -176,6 +176,46 @@ public sealed class BleServiceExtractorTests
     }
 
     [Fact]
+    public void Extract_ignores_offsets_in_jadx_comments_and_masks_in_code()
+    {
+        var java = """
+            /* JADX WARN: Removed duplicated region for block: B:22:0x0052  */
+            public class DrawableManager {
+                // block: B:25:0x0058, block: B:31:0x2a37
+                String url = "http://x"; /* 0x0069
+                   0x006D */
+                BluetoothGatt gatt;
+                int flags = 0x00FF;
+                int offset = 0x00002A37;
+                int id = (int) (uuid.getMostSignificantBits() >> 32) & 0xFFFF;
+            }
+            """;
+
+        var result = BleServiceExtractor.Extract(java, "DrawableManager.java");
+
+        result.Services.Should().BeEmpty();
+        result.Characteristics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Extract_keeps_short_uuids_in_ble_code()
+    {
+        var java = """
+            public class ShortUuids {
+                String doc = "http://example.com"; int measurement = 0x2A37;
+                BluetoothGattService heart = find(0x180D);
+                UUID vendor = shortUuid(0xFFE1);
+            }
+            """;
+
+        var result = BleServiceExtractor.Extract(java, "ShortUuids.java");
+
+        result.Services.Should().ContainSingle(s => s.Uuid == "0000180D-0000-1000-8000-00805f9b34fb");
+        result.Characteristics.Select(c => c.Uuid).Should().BeEquivalentTo(
+            "00002A37-0000-1000-8000-00805f9b34fb", "0000FFE1-0000-1000-8000-00805f9b34fb");
+    }
+
+    [Fact]
     public void Extract_handles_empty_input()
     {
         var result = BleServiceExtractor.Extract("", "empty.java");
@@ -358,5 +398,81 @@ public sealed class BleServiceExtractorTests
 
         result.Characteristics.Should().Contain(c => c.Uuid == "12345678-abcd-ef01-2345-6789abcdef01");
         result.AudioEffectUuids.Should().NotContain("12345678-abcd-ef01-2345-6789abcdef01");
+    }
+
+    [Theory]
+    [InlineData("int CSC_MEASUREMENT = 0x2A5B;", "2A5B")]
+    [InlineData("int a = 0x2A63;", "2A63")]
+    [InlineData("int a = 0x2AD2;", "2AD2")]
+    [InlineData("int a = 0xFFE1;", "FFE1")]
+    [InlineData("int a = 0xFEE7;", "FEE7")]
+    [InlineData("static final int HM10_CHARACTERISTIC = 0xABF1;", "ABF1")]
+    [InlineData("x = service.getCharacteristic(fromInt(0x1235));", "1235")]
+    public void Extract_keeps_short_uuids_that_are_not_in_the_name_table(string line, string expected)
+    {
+        var result = BleServiceExtractor.Extract("BluetoothGatt gatt;\n" + line, "a.java");
+
+        var found = result.Characteristics.Should().ContainSingle().Subject;
+        found.Uuid.Should().StartWith("0000" + expected);
+        found.Confidence.Should().Be(ConfidenceLevel.Medium);
+    }
+
+    [Theory]
+    [InlineData("static final int HM10_SERVICE = 0xFFE0;", "FFE0")]
+    [InlineData("x = gatt.getService(fromInt(0xFFF0));", "FFF0")]
+    public void Extract_keeps_vendor_services(string line, string expected)
+    {
+        var result = BleServiceExtractor.Extract("BluetoothGatt gatt;\n" + line, "a.java");
+
+        result.Services.Should().ContainSingle().Which.Uuid.Should().StartWith("0000" + expected);
+        result.Services[0].Confidence.Should().Be(ConfidenceLevel.Medium);
+    }
+
+    [Fact]
+    public void Extract_marks_numbers_that_nothing_calls_a_uuid_as_low_confidence()
+    {
+        var result = BleServiceExtractor.Extract("BluetoothGatt gatt;\nint a = 0x1234;", "a.java");
+
+        result.Characteristics.Should().ContainSingle().Which.Confidence.Should().Be(ConfidenceLevel.Low);
+    }
+
+    [Theory]
+    [InlineData("int x = uuid.hash() ^ 0xFFFF;")]
+    [InlineData("int x = uuid.hash() & 0xFFF0;")]
+    [InlineData("int x = 0xFFF0 & bits;")]
+    [InlineData("int size = 0x0024;")]
+    [InlineData("int x = 1; // offset 0x2A37")]
+    public void Extract_drops_masks_sizes_and_comments(string line)
+    {
+        var result = BleServiceExtractor.Extract("BluetoothGatt gatt;\n" + line, "a.java");
+
+        result.Services.Should().BeEmpty();
+        result.Characteristics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("int mask = 0xFF00;", ConfidenceLevel.Low)]
+    [InlineData("int poly = 0xFFFE;", ConfidenceLevel.Low)]
+    [InlineData("char c = 0x2A2A;", ConfidenceLevel.Low)]
+    [InlineData("int n = 0x180D;", ConfidenceLevel.Low)]
+    [InlineData("Object s = context.getSystemService(\"power\"); int n = 0xFFE0;", ConfidenceLevel.Low)]
+    [InlineData("static final int UART_SERVICE = 0xFFE0;", ConfidenceLevel.Medium)]
+    [InlineData("static final int RX_CHARACTERISTIC = 0xFFE1;", ConfidenceLevel.Medium)]
+    [InlineData("int n = 0xFFE1;\nUUID serviceUuid;", ConfidenceLevel.Medium)]
+    [InlineData("int n = 0x180D;\nBluetoothGatt gatt;", ConfidenceLevel.High)]
+    public void Extract_needs_a_mention_of_gatt_for_more_than_low_confidence(string code, ConfidenceLevel expected)
+    {
+        var result = BleServiceExtractor.Extract("UUID id = UUID.fromString(text);\n" + code, "a.java");
+
+        result.Services.Select(s => s.Confidence).Concat(result.Characteristics.Select(c => c.Confidence))
+            .Should().ContainSingle().Which.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Extract_keeps_the_best_confidence_of_several_places()
+    {
+        var result = BleServiceExtractor.Extract("BluetoothGatt gatt;\nint a = 0x1234;\nUUID b = uuid(0x1234);", "a.java");
+
+        result.Characteristics.Should().ContainSingle().Which.Confidence.Should().Be(ConfidenceLevel.Medium);
     }
 }

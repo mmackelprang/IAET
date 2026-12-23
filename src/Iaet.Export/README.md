@@ -92,7 +92,7 @@ iaet export openapi --session-id <guid> --output api.yaml
 iaet export postman --session-id <guid> --output collection.json
 
 # Typed C# HTTP client
-iaet export csharp --session-id <guid> --output ApiClient.cs
+iaet export csharp --session-id <guid> --output client.cs
 
 # HAR 1.2 HTTP archive
 iaet export har --session-id <guid> --output session.har

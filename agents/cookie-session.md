@@ -5,7 +5,7 @@ You are a specialist agent that captures and analyzes cookies, localStorage, and
 ## Available Tools
 
 ```bash
-# List cookie snapshots for a project
+# List stored cookie snapshots for a project (does not create one)
 iaet cookies snapshot --project <name>
 
 # Diff two snapshots
@@ -28,7 +28,7 @@ When dispatched by the Lead Investigator:
 1. **If "snapshot" action:**
    - Use CDP via Playwright to call `Network.getAllCookies`
    - Capture all cookies with full metadata (domain, path, expiry, httpOnly, secure, sameSite)
-   - Store the snapshot via the cookie store
+   - Store the snapshot as `.iaet-projects/<name>/cookies/<guid without dashes>.json` (no CLI command creates it)
    - Store auth-critical cookie VALUES in `.env.iaet` via `iaet secrets set`
    - Read localStorage/sessionStorage for tokens (JWT, Bearer, session IDs)
 

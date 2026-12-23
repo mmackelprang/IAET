@@ -4,17 +4,24 @@ using System.Text.Json;
 using Iaet.Core.Models;
 
 /// <summary>
-/// A single value correlation between an endpoint response and a consumption site.
+/// A link between a position in an endpoint response and a place that uses its values.
 /// </summary>
 public sealed record ValueCorrelation
 {
-    public required string Value { get; init; }
+    /// <summary>
+    /// An example of the shared value. <see langword="null"/> when another link from the same position has the example.
+    /// </summary>
+    public required string? Value { get; init; }
+
     public required string SourceEndpoint { get; init; }
     public required int SourcePosition { get; init; }
     public required string ConsumedBy { get; init; }
     public required string ConsumedContext { get; init; }
     public required string SuggestedName { get; init; }
     public required ConfidenceLevel Confidence { get; init; }
+
+    /// <summary>How often a value from this position was found in this context.</summary>
+    public int MatchCount { get; init; } = 1;
 }
 
 /// <summary>
@@ -63,7 +70,7 @@ public static class CrossEndpointCorrelator
         var valueLookup = BuildValueLookup(responseValues);
 
         // Phase 3: Check if any response value appears in request contexts
-        var correlations = new List<ValueCorrelation>();
+        var correlations = new LinkCollector();
 
         foreach (var req in requests)
         {
@@ -73,7 +80,7 @@ public static class CrossEndpointCorrelator
             MatchRequestBody(req, endpoint, valueLookup, correlations);
         }
 
-        return Deduplicate(correlations);
+        return KeepOneValuePerSource(correlations.Links);
     }
 
     /// <summary>
@@ -101,7 +108,7 @@ public static class CrossEndpointCorrelator
         }
 
         var valueLookup = BuildValueLookup(responseValues);
-        var correlations = new List<ValueCorrelation>();
+        var correlations = new LinkCollector();
 
         // Check stream frames for response values
         foreach (var stream in streams)
@@ -133,14 +140,15 @@ public static class CrossEndpointCorrelator
             }
         }
 
-        return Deduplicate(correlations);
+        return KeepOneValuePerSource(correlations.Links);
     }
 
     private static Dictionary<string, List<(string Endpoint, int Position)>> BuildValueLookup(
         List<(string Value, string Endpoint, int Position)> responseValues)
     {
         var valueLookup = new Dictionary<string, List<(string Endpoint, int Position)>>(StringComparer.Ordinal);
-        foreach (var (value, endpoint, position) in responseValues)
+        // Lists and repeated captures give the same value at the same position many times
+        foreach (var (value, endpoint, position) in responseValues.Distinct())
         {
             if (value.Length < MinValueLength || value.Length > MaxValueLength)
                 continue;
@@ -161,7 +169,7 @@ public static class CrossEndpointCorrelator
         CapturedRequest req,
         string endpoint,
         Dictionary<string, List<(string Endpoint, int Position)>> valueLookup,
-        List<ValueCorrelation> correlations)
+        LinkCollector correlations)
     {
         foreach (var header in req.RequestHeaders)
         {
@@ -194,7 +202,7 @@ public static class CrossEndpointCorrelator
         CapturedRequest req,
         string endpoint,
         Dictionary<string, List<(string Endpoint, int Position)>> valueLookup,
-        List<ValueCorrelation> correlations)
+        LinkCollector correlations)
     {
         if (!req.Url.Contains('?', StringComparison.Ordinal))
             return;
@@ -231,7 +239,7 @@ public static class CrossEndpointCorrelator
         CapturedRequest req,
         string endpoint,
         Dictionary<string, List<(string Endpoint, int Position)>> valueLookup,
-        List<ValueCorrelation> correlations)
+        LinkCollector correlations)
     {
         if (req.RequestBody is null)
             return;
@@ -364,12 +372,58 @@ public static class CrossEndpointCorrelator
             : value;
     }
 
-    private static List<ValueCorrelation> Deduplicate(List<ValueCorrelation> correlations)
+    /// <summary>
+    /// Combines correlation results. Every link stays: one value from one position can be used by several consumers.
+    /// </summary>
+    public static IReadOnlyList<ValueCorrelation> Merge(
+        IReadOnlyList<ValueCorrelation> first,
+        IReadOnlyList<ValueCorrelation> second)
     {
-        // Deduplicate by source endpoint + position (keep highest confidence)
-        return correlations
-            .GroupBy(c => $"{c.SourceEndpoint}:{c.SourcePosition}", StringComparer.Ordinal)
-            .Select(g => g.OrderBy(c => c.Confidence).First()) // High=0 is best
-            .ToList();
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+
+        var links = new LinkCollector();
+        foreach (var link in first.Concat(second))
+            links.Add(link);
+        return KeepOneValuePerSource(links.Links);
+    }
+
+    /// <summary>
+    /// Values are captured data, so only one is kept for each source position: that of its best link. Other links
+    /// keep it if it is theirs too.
+    /// </summary>
+    private static List<ValueCorrelation> KeepOneValuePerSource(IEnumerable<ValueCorrelation> links)
+    {
+        var all = links.ToList();
+        var kept = all
+            .Where(l => l.Value is not null)
+            .GroupBy(l => (l.SourceEndpoint, l.SourcePosition))
+            .ToDictionary(g => g.Key, g => g.OrderBy(l => l.Confidence).First().Value); // High=0 is best
+        return all.ConvertAll(l =>
+            l.Value == kept.GetValueOrDefault((l.SourceEndpoint, l.SourcePosition)) ? l : l with { Value = null });
+    }
+
+    /// <summary>
+    /// Collects links by source, position, consumer and context. Lists share many values, so matches are counted
+    /// as they are found and not stored one by one.
+    /// </summary>
+    private sealed class LinkCollector
+    {
+        private readonly Dictionary<(string, int, string, string), ValueCorrelation> _links = [];
+
+        public IEnumerable<ValueCorrelation> Links => _links.Values;
+
+        public void Add(ValueCorrelation link)
+        {
+            var key = (link.SourceEndpoint, link.SourcePosition, link.ConsumedBy, link.ConsumedContext);
+            if (!_links.TryGetValue(key, out var known))
+            {
+                _links[key] = link;
+                return;
+            }
+
+            var best = link.Confidence < known.Confidence ? link : known;
+            _links[key] = best with { MatchCount = known.MatchCount + link.MatchCount };
+        }
     }
 }

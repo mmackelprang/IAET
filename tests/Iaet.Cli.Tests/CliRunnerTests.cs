@@ -251,6 +251,101 @@ public sealed class CliRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Apk_analyze_writes_where_credentials_are_and_keeps_edits()
+    {
+        await CreateProjectAsync("app");
+        WriteFile("projects/app/apk/decompiled/A.java", """class A { static final String AES_KEY = "FAKESECRET1"; }""");
+        var auth = WriteFile("projects/app/knowledge/auth.json",
+            """{"entries":[{"name":"AES_KEY","type":"constant","source":"A.java","line":1,"note":"rotated"},{"name":"by hand"}]}""");
+
+        (await RunAsync("apk", "analyze", "--project", "app")).Exit.Should().Be(0);
+
+        var text = await File.ReadAllTextAsync(auth);
+        text.Should().Contain("rotated").And.Contain("by hand").And.Contain("\"confidence\": \"medium\"").And.NotContain("FAKESECRET1");
+        using var json = JsonDocument.Parse(text);
+        json.RootElement.GetProperty("entries").GetArrayLength().Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData("int a = 0x1234;", "Generate a complete, production-ready **C#** client for this REST API.", false)]
+    [InlineData("int a = 0x1;", "Generate a complete, production-ready **C#** client for this REST API.", false)]
+    [InlineData("int a = 0xFFE1;", "client for this hybrid (REST API + BLE).", true)]
+    public async Task Only_likely_ble_findings_make_the_smart_prompt_ask_for_ble(string line, string expected, bool expectBle)
+    {
+        await CreateProjectAsync("app");
+        WriteFile("projects/app/apk/decompiled/A.java", $"class A {{ BluetoothGatt gatt;\n{line} }}");
+        WriteFile("projects/app/knowledge/endpoints.json", """{"endpoints":[{"signature":"GET /a"}]}""");
+
+        (await RunAsync("apk", "ble", "--project", "app")).Exit.Should().Be(0);
+        (await RunAsync("export", "smart-client-prompt", "--project", "app")).Exit.Should().Be(0);
+
+        var prompt = await File.ReadAllTextAsync(
+            Path.Combine(Projects.GetProjectDirectory("app"), "output", "smart-client-prompt.md"));
+        prompt.Should().Contain(expected);
+        prompt.Contains("BLE", StringComparison.Ordinal).Should().Be(expectBle);
+    }
+
+    [Theory]
+    [InlineData("""{"services":[],"characteristics":[{"uuid":"1","confidence":"low"}],"hciLog":null}""", false, 1)]
+    [InlineData("""{"services":[],"characteristics":[],"correlation":{"staticOnlyCount":0},"note":"none"}""", false, 0)]
+    [InlineData("""{"characteristics":[{"uuid":"1"}]}""", true, 0)]
+    [InlineData("""{"services":[],"hciLog":{"totalPackets":4}}""", true, 0)]
+    [InlineData("""{"commands":[{"name":"by hand"}]}""", true, 0)]
+    public async Task Ble_evidence_ignores_low_confidence_and_empty_results(string json, bool expected, int lowConfidence) =>
+        (await ExportCommand.FindBleEvidenceAsync(WriteFile("bluetooth.json", json))).Should().Be((expected, lowConfidence));
+
+    [Fact]
+    public async Task Smart_client_prompt_says_that_it_leaves_out_unsure_ble()
+    {
+        await CreateProjectAsync("app");
+        WriteFile("projects/app/knowledge/bluetooth.json", """{"characteristics":[{"uuid":"1","confidence":"low"},{"uuid":"2","confidence":"low"}]}""");
+
+        var (exit, error) = await RunAsync("export", "smart-client-prompt", "--project", "app");
+
+        exit.Should().Be(1);
+        error.Should().Contain("Left out 2 Bluetooth finding(s)").And.Contain("bluetooth.json").And.NotContain("No knowledge found");
+    }
+
+    [Fact]
+    public async Task Apk_ble_raises_a_low_confidence_when_the_code_becomes_clear()
+    {
+        await CreateProjectAsync("app");
+        WriteFile("projects/app/apk/decompiled/A.java", "class A { BluetoothGatt gatt;\nint BUF = 0x1234; }");
+        (await RunAsync("apk", "ble", "--project", "app")).Exit.Should().Be(0);
+        WriteFile("projects/app/apk/decompiled/A.java", "class A { BluetoothGatt gatt;\nUUID CUSTOM = uuid16(0x1234); }");
+        (await RunAsync("apk", "ble", "--project", "app")).Exit.Should().Be(0);
+
+        (await ExportCommand.FindBleEvidenceAsync(Path.Combine(Projects.GetProjectDirectory("app"), "knowledge", "bluetooth.json")))
+            .Should().Be((true, 0));
+    }
+
+    [Fact]
+    public async Task Apk_analyze_moves_a_credential_with_its_line_and_marks_a_lost_one()
+    {
+        await CreateProjectAsync("app");
+        var auth = Path.Combine(Projects.GetProjectDirectory("app"), "knowledge", "auth.json");
+        const string Key = """static final String AES_KEY = "FAKESECRET1";""";
+        foreach (var source in (string[])[$"class A {{\n{Key} }}", $"class A {{\n\n{Key} }}"])
+        {
+            WriteFile("projects/app/apk/decompiled/A.java", source);
+            (await RunAsync("apk", "analyze", "--project", "app")).Exit.Should().Be(0);
+        }
+
+        using (var moved = JsonDocument.Parse(await File.ReadAllTextAsync(auth)))
+        {
+            var entry = moved.RootElement.GetProperty("entries").EnumerateArray().Should().ContainSingle().Subject;
+            entry.GetProperty("line").GetInt32().Should().Be(3);
+            entry.TryGetProperty("notFound", out _).Should().BeFalse();
+        }
+
+        WriteFile("projects/app/apk/decompiled/A.java", "class A { }");
+        (await RunAsync("apk", "analyze", "--project", "app")).Exit.Should().Be(0);
+
+        using var lost = JsonDocument.Parse(await File.ReadAllTextAsync(auth));
+        lost.RootElement.GetProperty("entries")[0].GetProperty("notFound").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Native_analyze_fails_for_a_missing_binary()
     {
         await CreateProjectAsync("app");

@@ -311,7 +311,7 @@ public sealed class NativeAppCommandTests : IDisposable
         await ExportAsync("smart-client-prompt");
 
         (await LoadAsync())!.Binaries.Single().Functions.Should().ContainSingle();
-        foreach (var file in new[] { "native-report.md", "client-prompt.md" })
+        foreach (var file in new[] { "native-report.md", "smart-client-prompt.md" })
         {
             (await File.ReadAllTextAsync(Path.Combine(Project, "output", file))).Should()
                 .Contain("open_port").And.Contain("1 of 9 functions stored").And.Contain("from an earlier run on the same bytes");
@@ -430,7 +430,7 @@ public sealed class NativeAppCommandTests : IDisposable
         await ExportAsync("smart-client-prompt");
 
         (await LoadAsync())!.Binaries.Should().OnlyContain(b => b.SourcePath != null);
-        foreach (var file in new[] { "native-report.md", "client-prompt.md" })
+        foreach (var file in new[] { "native-report.md", "smart-client-prompt.md" })
         {
             var text = await File.ReadAllTextAsync(Path.Combine(Project, "output", file));
             text.Should().Contain("core.so (stored as private-b_core.so)").And.NotContain("private-a").And.NotContainEquivalentOf("shared copy").And.NotContainEquivalentOf("isSharedCopy").And.NotContain(Path.GetFileName(_dir));
@@ -495,7 +495,7 @@ public sealed class NativeAppCommandTests : IDisposable
         (await ExportAsync("smart-client-prompt")).Should().Be(0);
         (await ExportAsync("native-report")).Should().Be(0);
 
-        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "client-prompt.md"));
+        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "smart-client-prompt.md"));
         prompt.Should().Contain("client for this native application").And.Contain("## Native Code Findings").And.Contain("P/Invoke");
         (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("# Demo: what its files show");
     }
@@ -514,17 +514,19 @@ public sealed class NativeAppCommandTests : IDisposable
 
         (await ExportAsync("smart-client-prompt")).Should().Be(0);
 
-        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "client-prompt.md"));
+        var prompt = await File.ReadAllTextAsync(Path.Combine(Project, "output", "smart-client-prompt.md"));
         prompt.ReplaceLineEndings("\n").Should().Be(HybridPrompt.ReplaceLineEndings("\n") + "\n");
     }
 
-    /// <summary>What the command wrote for this project before it knew about native code.</summary>
+    /// <summary>What the command writes for a project without native knowledge.</summary>
     private const string HybridPrompt = """
             # Client Generation Request — Demo
 
             Generate a complete, production-ready **C#** client for this hybrid (REST API + BLE).
 
             ## BLE Protocol
+
+            Entries with confidence `low` are unverified numbers from the code. Do not build on them.
 
             ```json
             {"services":["180A"]}

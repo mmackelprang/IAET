@@ -50,6 +50,7 @@ Implement this interface and register it in DI to inject fresh credentials (e.g.
 |---|---|---|
 | `RequestsPerMinute` | 10 | Per-minute rate limit |
 | `RequestsPerDay` | 100 | Per-day rate limit |
+| `WaitForRateLimit` | false | Wait for the next minute instead of failing when the per-minute limit is reached (the CLI sets this) |
 | `TimeoutSeconds` | 30 | Per-request HTTP timeout |
 | `DryRun` | false | Skip HTTP calls; return empty result |
 
@@ -57,7 +58,7 @@ Implement this interface and register it in DI to inject fresh credentials (e.g.
 
 ## Rate Limiting
 
-Two independent `FixedWindowRateLimiter` windows (per-minute and per-day) guard all outbound requests. When either limit is exceeded an `InvalidOperationException` is thrown and the request is not sent. Configure the limits via `ReplayOptions` when calling `AddIaetReplay`.
+Two independent `FixedWindowRateLimiter` windows (per-minute and per-day) guard all outbound requests. `ReplayRateLimiter` holds both and is shared by every engine in the process. Retries count too: a retry with no permit left is not sent, and the last response is returned. When either limit is exceeded an `InvalidOperationException` is thrown and the request is not sent, unless `WaitForRateLimit` is set for the per-minute limit. Configure the limits via `ReplayOptions` when calling `AddIaetReplay`.
 
 ---
 
@@ -70,11 +71,12 @@ services.AddIaetReplay();
 // Custom options
 services.AddIaetReplay(opts =>
 {
-    opts = opts with { RequestsPerMinute = 5, RequestsPerDay = 50 };
+    opts.RequestsPerMinute = 5;
+    opts.RequestsPerDay = 50;
 });
 ```
 
-`AddIaetReplay` wires up `HttpReplayEngine` with `IHttpClientFactory` and attaches the standard Microsoft resilience handler (Polly retry + circuit breaker).
+`AddIaetReplay` wires up `HttpReplayEngine` with `IHttpClientFactory` and attaches the standard Microsoft resilience handler (Polly retry + circuit breaker). Only safe methods such as GET and HEAD are retried, because sending a POST again can repeat its effect.
 
 Register an optional auth provider:
 
