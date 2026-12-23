@@ -1196,11 +1196,15 @@ Everything that leaves IAET passes through one redaction: all `iaet export` form
 
 A value is hidden when
 
-- it is stored with `iaet secrets set` in any project, also URL-encoded, JSON-escaped or in Base64. Values with fewer than 4 characters are skipped, and the export says how many were
-- its name says so: `password`, `access_token`, `client_secret`, `csrf`, `session_id`, `pin`, `Authorization`, `Cookie` and similar names, in headers, URLs, JSON, forms, HTML fields, stream messages and `name=value` text
+- it is stored with `iaet secrets set` in any project under `.iaet-projects` of the current folder, also URL-encoded, JSON-escaped, HTML-escaped or in Base64
+- its name says so: `password`, `access_token`, `client_secret`, `csrf`, `session_id`, `pin`, `Authorization`, `Cookie` and similar names, in headers, URLs, JSON, forms, multipart, XML, HTML fields and server-sent events
 - it has a known form, such as a JWT, a private key, or a key of AWS, GitHub, Google, Slack or Stripe
-- it was hidden for one of these reasons elsewhere in the same session, is at least 12 characters long and has letters and digits. So an access token is also hidden in a path or in an array
-- it is a long random part of a path (32 characters or more), or follows a part such as `reset` or `verify`
+- it was hidden for one of these reasons elsewhere in the same session, has at least 12 characters and looks random. So an access token is also hidden in a path or in an array. For files of a project (`knowledge/`, `output/`), IAET looks in all sessions of the catalog. Without a catalog, only the other rules apply there
+- it is a long random part of a path (32 characters or more), or a code after a part such as `reset` or `verify`
+
+Stored values have limits. Fewer than 4 characters, or only the address of a server, are not looked for, and the export says how many that were. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types or Base64.
+
+**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. IAET finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
 
 | Where | What you see instead |
 |---|---|
@@ -1215,8 +1219,11 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 **Not hidden:**
 
 - personal data, such as names, phone numbers, email addresses and messages
-- a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session. Store it with `iaet secrets set`
+- a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `iaet secrets set`
+- a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts
 - names in other languages than English
+- a hash of 32, 40 or 64 hex digits, or a GUID, in a path: these are nearly always ids
+- in `.env.iaet` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `iaet secrets set` for a secret that begins like that
 - what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), log files in `logs/`, and the **Native** tab of the Explorer
 
 A harmless value can be hidden too. **Read a file before you share it.**
