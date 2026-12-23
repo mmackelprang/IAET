@@ -77,7 +77,7 @@ public sealed class NativeGeneratorTests
         var report = NativeReportGenerator.Generate("x", new NativeKnowledge { Binaries = [Binary() with { Limitations = ["Tables were not read"] }] });
 
         report.Should().Contain("No library list was read. That does not prove that there is none");
-        report.Should().Contain("No functions were recovered, because no decompiler ran or it failed.");
+        report.Should().Contain("No functions were recovered. [What is not known](#what-is-not-known) gives the reason");
         report.Should().Contain("Tables were not read");
     }
 

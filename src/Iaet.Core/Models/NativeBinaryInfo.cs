@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Iaet.Core.Models;
 
 public enum BinaryFormat
@@ -82,6 +84,9 @@ public sealed record NativeBinaryInfo
 
     /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
     public string? SourcePath { get; init; }
+
+    /// <summary>Files from other paths use this copy too, so it stays when the file at <see cref="SourcePath"/> changes.</summary>
+    public bool IsSharedCopy { get; init; }
     public long SizeBytes { get; init; }
     public required BinaryFormat Format { get; init; }
     public string Architecture { get; init; } = "unknown";
@@ -112,4 +117,8 @@ public sealed record NativeBinaryInfo
     public IReadOnlyList<Evidence> Evidence { get; init; } = [];
     public IReadOnlyList<ResidualUnknown> Unknowns { get; init; } = [];
     public IReadOnlyList<string> Limitations { get; init; } = [];
+
+    /// <summary>Set by the run that analyzed the file, never read from knowledge.</summary>
+    [JsonIgnore]
+    public EngineReport? Engine { get; init; }
 }

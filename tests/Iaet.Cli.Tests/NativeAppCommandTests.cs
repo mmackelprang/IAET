@@ -318,6 +318,106 @@ public sealed class NativeAppCommandTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Results_that_another_run_stored_in_the_meantime_stay(bool app)
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        var knowledge = Path.Combine(Project, "knowledge");
+        var copies = Path.Combine(Project, "native", app ? "app-binaries" : "binaries", "main");
+        Directory.CreateDirectory(Path.Combine(Project, "native"));
+
+        Task<int> run;
+        using (await KnowledgeLock.AcquireAsync("x", Path.Combine(Project, "native", "knowledge.lock"), TimeSpan.Zero, default))
+        {
+            run = Task.Run(() => app ? RunNativeAsync("analyze", "--app", App) : RunNativeAsync("analyze", "--binary", Path.Combine(App, "main")));
+            // The copy is made after the run has read the old, empty knowledge.
+            while (!File.Exists(copies))
+                await Task.Delay(10);
+            await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.BinariesFile),
+                """{"binaries":[{"path":"native/binaries/other.so","sha256":"1","format":"elf"}]}""");
+            await File.WriteAllTextAsync(Path.Combine(knowledge, NativeKnowledge.UnknownsFile),
+                """{"unknowns":[{"id":"zword-failed-other.so","question":"q","source":"zword","context":"native/binaries/other.so"}]}""");
+            run.IsCompleted.Should().BeFalse("the lock is held");
+        }
+
+        (await run).Should().Be(0);
+        var stored = (await LoadAsync())!;
+        stored.Binaries.Select(b => Path.GetFileName(b.Path)).Should().BeEquivalentTo("main", "other.so");
+        stored.OpenUnknowns.Should().ContainSingle(u => u.Id == "zword-failed-other.so");
+    }
+
+    [Fact]
+    public async Task Parallel_runs_lose_nothing()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("m", type: 2));
+        Put("lib.so", Elf("l"));
+        var singles = Enumerable.Range(0, 6).Select(i => Path.Combine(_dir, $"s{i}.so")).ToList();
+        foreach (var single in singles)
+            await File.WriteAllBytesAsync(single, Elf(single));
+
+        var exits = await Task.WhenAll(singles.Select(s => Task.Run(() => RunNativeAsync("analyze", "--binary", s)))
+            .Append(Task.Run(() => RunNativeAsync("analyze", "--app", App))));
+
+        exits.Should().OnlyContain(e => e == 0);
+        (await LoadAsync())!.Binaries.Should().HaveCount(8);
+        (await LoadAsync())!.Inventory!.Files.Should().HaveCount(2).And.OnlyContain(f => f.AnalyzedAs != null);
+    }
+
+    [Fact]
+    public async Task Second_app_run_at_the_same_time_stops_before_it_changes_the_copies()
+    {
+        await CreateProjectAsync();
+        Put("main", Elf("a", type: 2));
+        Directory.CreateDirectory(Path.Combine(Project, "native"));
+
+        using (KnowledgeLock.AcquireForApp(Path.Combine(Project, "native")))
+            (await RunNativeAsync("analyze", "--app", App)).Should().Be(1);
+
+        _error.Should().Contain("Another --app run");
+        Directory.Exists(Path.Combine(Project, "native", "app-binaries")).Should().BeFalse();
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("found,nocode", null)]
+    [InlineData("found,nothing", null)]
+    [InlineData("nocode,nocode", null)]
+    [InlineData("", null)]
+    [InlineData("nothing,nocode", "did not find functions in any file with code")]
+    [InlineData("found,failed", "failed on f1.dll")]
+    [InlineData("found,crash", "failed on f1.dll")]
+    public void Named_engine_fails_an_app_run_only_for_a_reason(string outcomes, string? expected)
+    {
+        ArgumentNullException.ThrowIfNull(outcomes);
+        var files = outcomes.Split(',', StringSplitOptions.RemoveEmptyEntries).Select((o, i) => (Path: $"native/app-binaries/f{i}.dll", Outcome: o)).ToList();
+        var results = files.Where(f => f.Outcome != "crash").Select(f => new NativeBinaryInfo
+        {
+            Path = f.Path,
+            Sha256 = "1",
+            Format = BinaryFormat.Pe,
+            Engine = new EngineReport(f.Outcome switch
+            {
+                "found" => EngineOutcome.FunctionsFound,
+                "nocode" => EngineOutcome.NoCode,
+                "nothing" => EngineOutcome.NothingFound,
+                _ => EngineOutcome.Failed,
+            }, []),
+        }).ToList();
+        var crashed = files.Where(f => f.Outcome == "crash").Select(f => f.Path).ToList();
+
+        var error = NativeCommand.AppEngineError(NativeEngine.Zword, results, crashed);
+
+        if (expected is null)
+            error.Should().BeNull();
+        else
+            error.Should().Contain(expected);
+        NativeCommand.AppEngineError(NativeEngine.Auto, results, crashed).Should().BeNull();
+    }
+
     [Fact]
     public async Task Renamed_copy_shows_its_real_name_and_never_its_folder()
     {
@@ -333,7 +433,7 @@ public sealed class NativeAppCommandTests : IDisposable
         foreach (var file in new[] { "native-report.md", "client-prompt.md" })
         {
             var text = await File.ReadAllTextAsync(Path.Combine(Project, "output", file));
-            text.Should().Contain("core.so (stored as private-b_core.so)").And.NotContain("private-a").And.NotContain(Path.GetFileName(_dir));
+            text.Should().Contain("core.so (stored as private-b_core.so)").And.NotContain("private-a").And.NotContainEquivalentOf("shared copy").And.NotContainEquivalentOf("isSharedCopy").And.NotContain(Path.GetFileName(_dir));
         }
     }
 

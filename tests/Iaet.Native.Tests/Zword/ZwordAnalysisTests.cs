@@ -107,11 +107,43 @@ public sealed class ZwordAnalysisTests : IDisposable
         kept.Unknowns.Should().BeEmpty();
         NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("zword");
         kept.Evidence.Where(e => e.Provider == "zword").Should().HaveCount(3).And.OnlyContain(e => e.Limitations.Any(l => l.Contains("earlier run", StringComparison.Ordinal)));
-        kept.Limitations.Should().OnlyHaveUniqueItems().And.Contain(l => l.Contains("Functions (2, by zword) are from an earlier run"))
-            .And.Contain(l => l.StartsWith("zword run failed")).And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
+        kept.Limitations.Should().OnlyHaveUniqueItems().And.ContainSingle(l => l.StartsWith("Functions (2, by zword) and import and export tables are from an earlier run")
+                && l.Contains("did not recover them again: zword run failed")).And.NotContain(l => l.StartsWith("zword run failed")).And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
 
         EarlierResults.Keep(first with { Sha256 = "other" }, bare).Should().BeSameAs(bare, "the bytes changed");
         EarlierResults.Keep(bare, first).Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task Kept_results_keep_every_limitation_that_applies_to_them()
+    {
+        var zword = new FakeZword { Tsv = FakeZword.Row(0x1000, "complete", "x") }.On("--version", "zword 0.3.0").On("sweep-export", FakeZword.SweepReply(1));
+        var first = await AnalyzeAsync(Options(zword));
+        first.Limitations.Should().Contain(l => l.StartsWith("zword function names incomplete")).And.OnlyHaveUniqueItems();
+        var bare = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.None });
+
+        var kept = EarlierResults.Keep(EarlierResults.Keep(first, bare), bare);
+
+        foreach (var start in new[] { "Callers and callees are not stored", "Pseudocode not exported", "zword 0.3.0 has not been tested", "zword function names incomplete" })
+            kept.Limitations.Should().ContainSingle(l => l.StartsWith(start));
+    }
+
+    [Fact]
+    public async Task Ghidra_without_functions_is_a_failure_and_replaces_nothing()
+    {
+        var first = await AnalyzeAsync(Options(FakeZword.ForPe()));
+        var empty = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Ghidra, GhidraPath = await SeedGhidraAsync("""{"functionCount":0,"functions":[]}""") });
+
+        empty.Providers.Should().NotContain("ghidra");
+        empty.Unknowns.Should().Contain(u => u.Id == "ghidra-failed-radio.dll");
+        empty.Limitations.Should().Contain(l => l.StartsWith("Ghidra run failed") && l.Contains("no functions"));
+
+        var kept = EarlierResults.Keep(first, empty);
+        kept.Functions.Should().BeEquivalentTo(first.Functions);
+        NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("zword");
+
+        // An entry that an earlier version stored.
+        NativeBinaryAnalyzer.FunctionEngine(empty with { Providers = ["ghidra"] }).Should().BeNull();
     }
 
     [Fact]
@@ -220,6 +252,29 @@ public sealed class ZwordAnalysisTests : IDisposable
     }
 
     [Fact]
+    public async Task File_without_code_is_no_failure_and_starts_no_ghidra()
+    {
+        await File.WriteAllBytesAsync(_pe, CodeCheckTests.Pe(sectionFlags: 0x4000_0040));
+
+        var info = await AnalyzeAsync(Options(FailingSweep()) with { GhidraPath = await SeedGhidraAsync() });
+
+        info.Engine!.Outcome.Should().Be(EngineOutcome.NoCode);
+        info.Functions.Should().BeEmpty();
+        info.Imports.Should().NotBeEmpty("zword still reads the tables");
+        info.Unknowns.Should().BeEmpty();
+        info.Limitations.Should().Contain(NativeBinaryAnalyzer.NoCode).And.NotContain(l => l.Contains("failed"));
+    }
+
+    [Fact]
+    public async Task Engine_outcome_tells_an_empty_result_from_a_breakdown()
+    {
+        (await AnalyzeAsync(Options(FakeZword.ForPe()))).Engine!.Outcome.Should().Be(EngineOutcome.FunctionsFound);
+        (await AnalyzeAsync(Options(FailingSweep()) with { UseCache = false })).Engine!.Outcome.Should().Be(EngineOutcome.Failed);
+        (await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Ghidra, GhidraPath = await SeedGhidraAsync("""{"functionCount":0,"functions":[]}""") }))
+            .Engine!.Outcome.Should().Be(EngineOutcome.NothingFound);
+    }
+
+    [Fact]
     public async Task Failed_zword_falls_back_to_ghidra_under_auto_but_not_when_named()
     {
         var options = Options(FailingSweep()) with { GhidraPath = await SeedGhidraAsync() };
@@ -302,13 +357,13 @@ public sealed class ZwordAnalysisTests : IDisposable
         .On("pe-exports", FakeZword.EmptyPage);
 
     /// <summary>Puts a Ghidra export in the cache, so the Ghidra path runs without Ghidra or Java.</summary>
-    private async Task<string> SeedGhidraAsync()
+    private async Task<string> SeedGhidraAsync(string export = """{"functionCount":1,"functions":[{"name":"FUN_1","entry":"0x1000","callers":["main"]}]}""")
     {
         var launcher = Path.Combine(_dir, "analyzeHeadless");
         await File.WriteAllTextAsync(launcher, string.Empty);
         var sha = await NativeAnalysisCache.HashFileAsync(_pe);
         var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, new GhidraRunOptions().ParameterKey());
-        await new NativeAnalysisCache(Path.Combine(_dir, "work", "cache")).PutAsync(key, """{"functionCount":1,"functions":[{"name":"FUN_1","entry":"0x1000","callers":["main"]}]}""");
+        await new NativeAnalysisCache(Path.Combine(_dir, "work", "cache")).PutAsync(key, export);
         return launcher;
     }
 

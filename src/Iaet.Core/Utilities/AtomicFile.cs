@@ -10,11 +10,28 @@ public static class AtomicFile
         try
         {
             await File.WriteAllTextAsync(temporary, content, ct).ConfigureAwait(false);
-            File.Move(temporary, path, overwrite: true);
+            await ReplaceAsync(temporary, path, ct).ConfigureAwait(false);
         }
         finally
         {
             File.Delete(temporary); // Does nothing after a successful move.
+        }
+    }
+
+    /// <summary>Windows refuses to replace a file while another program reads it, which is over in a moment.</summary>
+    private static async Task ReplaceAsync(string temporary, string path, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporary, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < 40 && ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
         }
     }
 }

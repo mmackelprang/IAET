@@ -32,7 +32,8 @@ public static class ExplorerApp
         if (dbPath is not null)
             ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
 
-        var builder = WebApplication.CreateBuilder();
+        // Without this, every settings file in the working directory is watched for changes, and a folder that disappears there can end the process.
+        var builder = WebApplication.CreateBuilder(["--hostBuilder:reloadConfigOnChange=false"]);
         // A failed start, such as a port in use, reaches the caller as an exception; the log would add its stack trace.
         builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.None);
 

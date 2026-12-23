@@ -391,7 +391,7 @@ public static class NativeReportGenerator
             var detailed = _distinct.Where(b => b.Functions.Count > 0).ToList();
             if (detailed.Count == 0)
             {
-                Line("No functions were recovered, because no decompiler ran or it failed.");
+                Line("No functions were recovered. [What is not known](#what-is-not-known) gives the reason for each file.");
                 Line();
                 return;
             }

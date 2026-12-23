@@ -15,6 +15,7 @@ internal sealed class EngineRun(
     string artifact,
     string sha,
     BinaryFormat format,
+    bool hasNoCode,
     NativeAnalysisOptions options,
     List<string> providers,
     List<Evidence> evidence,
@@ -22,8 +23,12 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "iaet native analyze --project <name> --decompile";
+    private const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
+    private readonly List<string> _zwordNotes = [];
+    private readonly List<EngineGap> _gaps = [];
+    private EngineOutcome _outcome;
     private readonly string _workDir = options.WorkDirectory ?? Path.Combine(Path.GetTempPath(), "iaet-native");
 
     public IReadOnlyList<NativeFunction> Functions { get; private set; } = [];
@@ -33,18 +38,38 @@ internal sealed class EngineRun(
     /// <summary>PE or Mach-O tables read by zword; null when none could be read.</summary>
     public ZwordTables? Tables { get; private set; }
 
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps);
+
+    /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
+    private void AddGap(string limitation, string? reason)
+    {
+        limitations.Add(limitation);
+        _gaps.Add(new EngineGap(limitation, reason));
+    }
+
     public async Task ExecuteAsync(CancellationToken ct)
     {
         if (options.Engine == NativeEngine.None)
         {
-            limitations.Add("Functions, call graph and pseudocode were not looked for (--engine none).");
+            AddGap("Functions, call graph and pseudocode were not looked for (--engine none).", "they were not looked for (--engine none).");
             return;
         }
 
         var selection = NativeEngineSelection.Select(options);
+        if (hasNoCode)
+        {
+            // Zword still reads the tables: a library can consist of forwarded exports only.
+            if (selection.Zword is not null && await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false) is null)
+                return;
+            _outcome = EngineOutcome.NoCode;
+            AddGap(NativeBinaryAnalyzer.NoCode, NativeBinaryAnalyzer.NoCode);
+            return;
+        }
+
+        _outcome = EngineOutcome.Failed;
         if (selection.MissingEngine is not null)
         {
-            limitations.Add($"{selection.Error} Functions, call graph and pseudocode were not recovered.");
+            AddGap($"{selection.Error} Functions, call graph and pseudocode were not recovered.", selection.Error);
             AddUnknown($"{selection.MissingEngine}-missing", $"What does the native code in {_fileName} actually do? (no decompiler ran)", selection.MissingEngine,
                 $"{selection.Error} Then re-run `{AnalyzeCommand}`.");
             return;
@@ -56,13 +81,13 @@ internal sealed class EngineRun(
             zwordError = await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
             if (zwordError is null)
                 return;
-            limitations.Add($"zword run failed: {zwordError}");
+            AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
         }
 
         if (selection.GhidraLauncher is not null)
         {
             if (zwordError is not null)
-                limitations.Add("Fell back to Ghidra for functions because zword failed.");
+                AddGap("Fell back to Ghidra for functions because zword failed.", null);
             await RunGhidraAsync(selection.GhidraLauncher, ct).ConfigureAwait(false);
         }
         else if (zwordError is not null)
@@ -72,7 +97,9 @@ internal sealed class EngineRun(
         }
         else
         {
-            limitations.Add($"No decompiler ran ({(options.UseGhidra ? "zword and Ghidra not available" : "zword not available, Ghidra ruled out by --no-ghidra")}), so functions, call graph and pseudocode were not recovered.");
+            _outcome = EngineOutcome.NotRun;
+            var reason = $"No decompiler ran ({(options.UseGhidra ? "zword and Ghidra not available" : "zword not available, Ghidra ruled out by --no-ghidra")})";
+            AddGap(reason + ", so functions, call graph and pseudocode were not recovered.", reason);
             AddUnknown("decompiler-missing", $"What does the native code in {_fileName} actually do? (no decompiler ran)", "decompiler",
                 MissingDecompilerAction(options.UseGhidra));
         }
@@ -105,7 +132,10 @@ internal sealed class EngineRun(
         if (version is null)
             return versionError;
         if (ZwordClient.UntestedVersionNote(version) is { } note)
+        {
             limitations.Add(note);
+            _zwordNotes.Add(note);
+        }
 
         using var run = new RunDirectory(_workDir);
         // Zword returns stored results from an existing store, so only an empty one really analyzes again.
@@ -138,6 +168,8 @@ internal sealed class EngineRun(
         var imageId = summary?.ImageId ?? sha;
         if (sweep?.TotalFunctions == 0)
         {
+            if (sweep.MalformedRows == 0)
+                _outcome = EngineOutcome.NothingFound;
             sweepError = $"the zword export has no readable function rows ({sweep.MalformedRows} malformed)";
             sweep = null;
         }
@@ -148,11 +180,9 @@ internal sealed class EngineRun(
         if (sweep is not null)
         {
             var (names, namesError) = await client.ReadFunctionNamesAsync(imageId, options.MaxFunctions, ct).ConfigureAwait(false);
-            if (namesError is not null)
-                limitations.Add($"zword function names incomplete: {namesError}");
             Functions = ApplyNames(sweep.Functions, names);
             FunctionTotal = sweep.TotalFunctions;
-            RecordFunctions(summary!, sweep, version);
+            RecordFunctions(summary!, sweep, version, namesError);
         }
 
         if (Tables is not null || sweep is not null)
@@ -231,7 +261,7 @@ internal sealed class EngineRun(
                 .ToList(),
         };
         AddEvidence(EvidenceKind.Observation, "zword", $"zword {version}, import and export tables",
-            tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, tables.Problems);
+            tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, [.. _zwordNotes, .. tables.Problems]);
     }
 
     private List<NativeFunction> ApplyNames(IReadOnlyList<NativeFunction> functions, IReadOnlyDictionary<string, string> names)
@@ -245,7 +275,7 @@ internal sealed class EngineRun(
             .ToList();
     }
 
-    private void RecordFunctions(ZwordSweepSummary summary, ZwordSweep sweep, string version)
+    private void RecordFunctions(ZwordSweepSummary summary, ZwordSweep sweep, string version, string? namesError)
     {
         var found = new List<string>();
         if (summary.SliceArchitecture is { } slice)
@@ -262,8 +292,14 @@ internal sealed class EngineRun(
             found.Add(string.Create(CultureInfo.InvariantCulture, $"Read {sweep.TotalFunctions} of {summary.Exported} exported functions ({sweep.MalformedRows} malformed rows skipped)."));
         if (sweep.TotalFunctions > sweep.Functions.Count)
             found.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {sweep.Functions.Count} of {sweep.TotalFunctions} (raise --max-functions)."));
+        if (namesError is not null)
+            found.Add($"zword function names incomplete: {namesError}");
+        found.Add("Callers and callees are not stored for zword; `iaet native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
+        if (!options.Decompile)
+            found.Add(NoPseudocode);
 
-        string[] general = ["Static analysis; function starts, types and call arguments are inferred, also where the status is complete", "Referenced strings are those zword resolved in the pseudocode; others can be missing"];
+        // Everything a reader must know about the functions goes into the evidence too, because that is what a later run keeps.
+        string[] general = [.. _zwordNotes, "Static analysis; function starts, types and call arguments are inferred, also where the status is complete", "Referenced strings are those zword resolved in the pseudocode; others can be missing"];
         if (sweep.Complete > 0)
         {
             AddEvidence(EvidenceKind.Derivation, "zword", string.Create(CultureInfo.InvariantCulture, $"zword {version}, {sweep.Complete} functions with status complete"),
@@ -278,14 +314,16 @@ internal sealed class EngineRun(
         }
 
         limitations.AddRange(found);
-        limitations.Add("Callers and callees are not stored for zword; `iaet native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
-        if (!options.Decompile)
-            limitations.Add("Pseudocode not exported — re-run with --decompile to include it.");
     }
 
     private async Task RunGhidraAsync(string launcher, CancellationToken ct)
     {
         var ghidra = await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
+        if (ghidra.Export is { Functions.Count: 0 })
+        {
+            _outcome = EngineOutcome.NothingFound;
+            ghidra = new GhidraOutcome(null, false, "the export has no functions");
+        }
         if (ghidra.Export is not null)
         {
             providers.Add("ghidra");
@@ -296,11 +334,11 @@ internal sealed class EngineRun(
             if (ghidra.Export.Truncated)
                 limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
             if (!options.Decompile)
-                limitations.Add("Pseudocode not exported — re-run with --decompile to include it.");
+                limitations.Add(NoPseudocode);
         }
         else
         {
-            limitations.Add($"Ghidra run failed: {ghidra.Error}");
+            AddGap($"Ghidra run failed: {ghidra.Error}", $"Ghidra run failed: {ghidra.Error}");
             AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
                 format == BinaryFormat.Unknown
                     ? FailureAction(null, string.Empty, string.Empty)
@@ -313,6 +351,8 @@ internal sealed class EngineRun(
         var list = new List<string> { "Static analysis — call graph edges are resolved calls only; indirect/virtual calls are not followed" };
         if (export.Truncated)
             list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}"));
+        if (!options.Decompile)
+            list.Add(NoPseudocode);
         if (fromCache)
             list.Add("Served from snapshot cache (same bytes, options and script version)");
         return list;

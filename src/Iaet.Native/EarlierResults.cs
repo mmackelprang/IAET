@@ -24,11 +24,18 @@ public static class EarlierResults
             .Where(e => (keepTables && IsTables(e)) || (keepFunctions && IsFunctions(e)))
             .Select(e => e with { Limitations = e.Limitations.Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
             .ToList();
-        var limitations = fresh.Limitations.Where(l => !keepTables || !l.Contains(NativeBinaryAnalyzer.TablesNotRead, StringComparison.Ordinal)).ToList();
-        if (keepFunctions)
-            limitations.Add($"Functions ({earlier.Functions.Count}, by {NativeBinaryAnalyzer.FunctionEngine(earlier)}) are from an earlier run on the same bytes; this run did not recover any.");
-        if (keepTables)
-            limitations.Add("Import and export tables are from an earlier run on the same bytes.");
+        var gaps = keepFunctions ? fresh.Engine?.Gaps ?? [] : [];
+        var limitations = fresh.Limitations
+            .Where(l => !keepTables || !l.Contains(NativeBinaryAnalyzer.TablesNotRead, StringComparison.Ordinal))
+            .Except(gaps.Select(g => g.Limitation), StringComparer.Ordinal)
+            .ToList();
+        // One statement, because "not recovered" next to functions reads like a contradiction.
+        var what = keepFunctions ? $"Functions ({earlier.Functions.Count}, by {NativeBinaryAnalyzer.FunctionEngine(earlier)})" : null;
+        var tables = keepTables ? "import and export tables" : null;
+        var subject = what is null ? "Import and export tables" : tables is null ? what : $"{what} and {tables}";
+        var reasons = string.Join(' ', gaps.Select(g => g.Reason).OfType<string>().Select(r => r.EndsWith('.') ? r : r + "."));
+        limitations.Add($"{subject} are from an earlier run on the same bytes."
+            + (keepFunctions ? $" A later run did not recover them again{(reasons.Length > 0 ? ": " + reasons : ".")}" : string.Empty));
         limitations.AddRange(kept.SelectMany(e => e.Limitations).Where(l => l != Marker).Distinct(StringComparer.Ordinal).Except(limitations, StringComparer.Ordinal).ToList());
 
         var result = fresh with

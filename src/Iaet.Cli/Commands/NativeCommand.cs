@@ -107,6 +107,8 @@ internal static class NativeCommand
             Directory.CreateDirectory(nativeDir);
             options = options with { WorkDirectory = Path.Combine(nativeDir, "work") };
 
+            using var appLock = appFolder is null ? null : KnowledgeLock.AcquireForApp(nativeDir);
+
             // Both files are merged and written back at the end, so a damaged one is found before the work, not after it.
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
             var knowledgePath = Path.Combine(knowledgeDir, KnowledgeFile);
@@ -146,7 +148,7 @@ internal static class NativeCommand
             }
             else if (binaries.Length > 0)
             {
-                foreach (var b in binaries)
+                foreach (var b in binaries.OrderByDescending(copies.IsOwn))
                 {
                     if (!b.Exists)
                         throw new CliException($"Binary not found: {b.FullName}. Nothing was analyzed.");
@@ -179,6 +181,7 @@ internal static class NativeCommand
 
             var results = new List<NativeBinaryInfo>();
             var engineFailed = false;
+            var crashed = new List<string>();
             foreach (var (path, abi) in targets)
             {
                 var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
@@ -193,15 +196,15 @@ internal static class NativeCommand
 #pragma warning restore CA1031
                 {
                     app.RecordFailure(path, ex);
-                    engineFailed |= options.Engine is NativeEngine.Zword or NativeEngine.Ghidra;
+                    crashed.Add(rel);
                     Print($"  not analyzed: {ex.Message}");
                     continue;
                 }
-                engineFailed |= EngineFailed(options.Engine, info);
+                engineFailed |= app is null && EngineFailed(options.Engine, info);
                 var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                 if (before is not null && before.Sha256 != info.Sha256)
                     Print("  the file changed since the last analysis, so its earlier results are replaced");
-                info = EarlierResults.Keep(before, info) with { SourcePath = copies.SourceOf(rel) };
+                info = copies.Describe(EarlierResults.Keep(before, info));
                 results.Add(info);
                 app?.RecordResult(path, rel);
                 Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Iaet.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
@@ -212,12 +215,17 @@ internal static class NativeCommand
             }
 
             Directory.CreateDirectory(knowledgeDir);
+            // From here on another run waits, so what it stored in the meantime is read again and merged, not overwritten.
+            using var knowledgeLock = await KnowledgeLock.AcquireAsync(knowledgePath, Path.Combine(nativeDir, "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
+            var stored = await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
+            results = results.Select(r => EarlierResults.Keep(stored.Find(s => s.Path.Equals(r.Path, StringComparison.OrdinalIgnoreCase)), r)).ToList();
+
             // The inventory describes one application, so results of an earlier --app run do not stay next to it.
             var unchanged = app?.Kept ?? [];
-            var kept = app is null ? existing : [.. existing.Where(b => !NativeKnowledge.IsAppCopy(b.Path)), .. unchanged];
-            var dropped = existing.Count(b => !kept.Concat(results).Any(r => r.Path.Equals(b.Path, StringComparison.OrdinalIgnoreCase)));
+            var kept = app is null ? stored : [.. stored.Where(b => !NativeKnowledge.IsAppCopy(b.Path)), .. unchanged];
+            var dropped = stored.Count(b => !kept.Concat(results).Any(r => r.Path.Equals(b.Path, StringComparison.OrdinalIgnoreCase)));
             var merged = MergeBinaries(kept, results);
-            if (merged.Count > 0 || existing.Count > 0)
+            if (merged.Count > 0 || stored.Count > 0)
             {
                 await AtomicFile.WriteAllTextAsync(
                     knowledgePath,
@@ -235,9 +243,9 @@ internal static class NativeCommand
                 unknownsPath,
                 results.SelectMany(r => r.Unknowns),
                 results.Select(r => r.Path),
-                results.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null).Select(r => r.Path),
+                results.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null || r.Engine?.Outcome == EngineOutcome.NoCode).Select(r => r.Path),
                 ct,
-                app is null ? null : path => IsFromEarlierAppRun(path, existing, [.. results, .. unchanged])).ConfigureAwait(false);
+                app is null ? null : path => IsFromEarlierAppRun(path, stored, [.. results, .. unchanged])).ConfigureAwait(false);
 
             // Diagram: Java ↔ native bridge, when JNI bindings exist.
             var jniBindings = results.SelectMany(r => r.JniBindings.Select(j => (Library: Path.GetFileName(r.Path), Binding: j))).ToList();
@@ -272,6 +280,11 @@ internal static class NativeCommand
             }
 
             await projectStore.RefreshStatusAsync(project, ct).ConfigureAwait(false);
+            if (app is not null && selection.Error is null && AppEngineError(options.Engine, results, crashed) is { } appError)
+            {
+                await Console.Error.WriteLineAsync($"Error: {TerminalText.Escape(appError)}").ConfigureAwait(false);
+                return 1;
+            }
             if (engineFailed && selection.Error is null)
                 await Console.Error.WriteLineAsync($"Error: {EngineLabel(options.Engine == NativeEngine.Ghidra ? "ghidra" : "zword")} did not recover functions from every file; see the limitations above.").ConfigureAwait(false);
             return selection.Error is null && !engineFailed ? 0 : 1;
@@ -383,6 +396,23 @@ internal static class NativeCommand
     internal static bool EngineFailed(NativeEngine engine, NativeBinaryInfo info) =>
         engine is NativeEngine.Zword or NativeEngine.Ghidra && NativeBinaryAnalyzer.FunctionEngine(info) is null;
 
+    /// <summary>
+    /// Why a named engine failed for an application, or null. An application has many files, so one in which the engine
+    /// finds nothing is no error, and a file without code never is. An engine that breaks down on a file is.
+    /// </summary>
+    internal static string? AppEngineError(NativeEngine engine, IReadOnlyList<NativeBinaryInfo> results, IReadOnlyList<string> crashed)
+    {
+        if (engine is not (NativeEngine.Zword or NativeEngine.Ghidra))
+            return null;
+        var name = engine == NativeEngine.Ghidra ? "Ghidra" : "zword";
+        var failed = results.Where(r => r.Engine?.Outcome == EngineOutcome.Failed).Select(r => r.Path).Concat(crashed).Select(p => Path.GetFileName(p)).ToList();
+        if (failed.Count > 0)
+            return $"{name} failed on {string.Join(", ", failed.Take(5))}{(failed.Count > 5 ? $" and {failed.Count - 5} more" : string.Empty)}; see the limitations above.";
+        var withCode = results.Where(r => r.Engine?.Outcome != EngineOutcome.NoCode).ToList();
+        return withCode.Count > 0 && withCode.All(r => r.Engine?.Outcome != EngineOutcome.FunctionsFound)
+            ? $"{name} did not find functions in any file with code; see the limitations above." : null;
+    }
+
     private const int MaxTimeoutMinutes = 7 * 24 * 60;
 
     private static Option<int> InRange(Option<int> option, int min, int max)
@@ -450,7 +480,9 @@ internal static class NativeCommand
     internal static IEnumerable<string> SearchGaps(NativeBinaryInfo binary)
     {
         var name = Path.GetFileName(binary.Path);
-        if (binary.Functions.Count == 0)
+        if (binary.Functions.Count == 0 && binary.Limitations.Contains(NativeBinaryAnalyzer.NoCode))
+            yield return $"{name}: holds no code, so there are no functions to search.";
+        else if (binary.Functions.Count == 0)
             yield return $"{name}: no functions are stored, so function names and the strings they use were not searched.";
         else if (binary.FunctionTotal > binary.Functions.Count)
             yield return $"{name}: only {binary.Functions.Count} of {binary.FunctionTotal} functions are stored (raise --max-functions in `iaet native analyze`).";
