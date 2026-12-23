@@ -1,5 +1,6 @@
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Export;
 using Iaet.Export.Generators;
 using Iaet.Native;
 using Microsoft.AspNetCore.Builder;
@@ -10,7 +11,7 @@ namespace Iaet.Explorer.Api;
 
 /// <summary>
 /// Native findings in parts: an overview, one binary, one function. The knowledge file can hold the pseudocode of
-/// many thousand functions, which is too much for one page.
+/// many thousand functions, which is too much for one page. Credentials are hidden as in the native report.
 /// </summary>
 internal static class NativeApi
 {
@@ -21,11 +22,12 @@ internal static class NativeApi
 
     internal static void Map(IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/projects/{name}/native", async (string name, IProjectStore store, CancellationToken ct) =>
+        app.MapGet("/api/projects/{name}/native", async (string name, IProjectStore store, RedactedCatalog catalog, CancellationToken ct) =>
         {
             var knowledge = await LoadAsync(name, store, ct).ConfigureAwait(false);
             if (knowledge is null)
                 return NoKnowledge();
+            knowledge = (await catalog.CreateForFilesAsync(ct).ConfigureAwait(false)).RedactOverview(knowledge);
             return Json(new
             {
                 knowledge.Inventory,
@@ -36,18 +38,23 @@ internal static class NativeApi
             });
         });
 
-        app.MapGet("/api/projects/{name}/native/binary", async (string name, string path, IProjectStore store, CancellationToken ct) =>
+        app.MapGet("/api/projects/{name}/native/binary", async (string name, string path, IProjectStore store, RedactedCatalog catalog, CancellationToken ct) =>
         {
             var knowledge = await LoadAsync(name, store, ct).ConfigureAwait(false);
-            if (Find(knowledge, path) is not { } binary)
+            var redactor = await catalog.CreateForFilesAsync(ct).ConfigureAwait(false);
+            if (Find(knowledge, redactor, path) is not { } original)
                 return NoKnowledge();
+            // The label is looked up by the path, and both are redacted in the overview.
+            var overview = redactor.RedactOverview(knowledge! with { Binaries = [original] });
+            var binary = redactor.RedactDetails(original);
 
             var exported = NativeFacts.ExportedNames(binary);
-            var ordered = NativeFacts.NotableFunctions(binary).Concat(binary.Functions).Distinct(ReferenceEqualityComparer.Instance).Cast<NativeFunction>();
+            var ordered = NativeFacts.NotableFunctions(original).Concat(original.Functions).Distinct(ReferenceEqualityComparer.Instance).Cast<NativeFunction>()
+                .Select(f => f with { Name = redactor.RedactFieldPath(f.Name) });
             return Json(new
             {
                 binary.Path,
-                Name = knowledge!.Label(binary),
+                Name = overview.Label(binary),
                 Format = NativeFacts.FormatName(binary.Format),
                 binary.Architecture,
                 binary.Bitness,
@@ -72,11 +79,13 @@ internal static class NativeApi
             });
         });
 
-        app.MapGet("/api/projects/{name}/native/function", async (string name, string path, string address, IProjectStore store, CancellationToken ct) =>
+        app.MapGet("/api/projects/{name}/native/function", async (string name, string path, string address, IProjectStore store, RedactedCatalog catalog, CancellationToken ct) =>
         {
             var knowledge = await LoadAsync(name, store, ct).ConfigureAwait(false);
-            if (Find(knowledge, path) is not { } binary || binary.Functions.FirstOrDefault(f => f.EntryAddress == address) is not { } function)
+            var redactor = await catalog.CreateForFilesAsync(ct).ConfigureAwait(false);
+            if (Find(knowledge, redactor, path) is not { } binary || binary.Functions.FirstOrDefault(f => f.EntryAddress == address) is not { } original)
                 return NoKnowledge();
+            var function = redactor.RedactDetails(original);
             // Zword's stored functions never hold callers or callees, so an empty list there means "not asked".
             var callsKnown = NativeBinaryAnalyzer.FunctionEngine(binary) != "zword";
             return Json(new
@@ -101,8 +110,8 @@ internal static class NativeApi
             yield return new { Library = (string?)null, Purpose = (string?)null, Names = byLibrary[null] };
     }
 
-    private static NativeBinaryInfo? Find(NativeKnowledge? knowledge, string path) =>
-        knowledge?.Binaries.FirstOrDefault(b => b.Path.Equals(path, StringComparison.Ordinal));
+    private static NativeBinaryInfo? Find(NativeKnowledge? knowledge, TrafficRedactor redactor, string path) =>
+        knowledge?.Binaries.FirstOrDefault(b => redactor.RedactBinaryPath(b.Path).Equals(path, StringComparison.Ordinal));
 
     private static IResult Json(object value) => Results.Json(value, NativeBinaryAnalyzer.JsonOptions);
 

@@ -26,4 +26,8 @@
     <ProjectReference Include="..\..\src\Iaet.Cli\Iaet.Cli.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\CredentialProbes.cs" Link="Shared\CredentialProbes.cs" />
+  </ItemGroup>
+
 </Project>

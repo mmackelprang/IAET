@@ -9,7 +9,7 @@ Version: **1.0**
 ## Encoding Rules
 
 - **Encoding**: UTF-8, no BOM.
-- **Credential redaction**: All header values that were redacted during capture appear as the literal string `"<REDACTED>"`. Consumers must treat any `<REDACTED>` value as absent data, not as an actual header value.
+- **Credentials**: a capture file holds passwords and tokens, so do not share it. The Playwright capture replaces a few header values, the browser extension none. All header values that were redacted during capture appear as the literal string `"<REDACTED>"`. Consumers must treat any `<REDACTED>` value as absent data, not as an actual header value.
 - **Source identification**: The `session.capturedBy` field SHOULD contain the IAET version string that produced the file. Consumers use this to detect forward-compatibility issues.
 - **Timestamps**: All timestamps are ISO 8601 strings with UTC offset (`2025-03-26T14:00:00.000Z`).
 - **Optional fields**: Fields marked optional may be `null` or omitted entirely. Consumers must treat absent and `null` identically.
@@ -57,13 +57,13 @@ Each element represents one completed HTTP exchange:
   "timestamp": "<timestamp>",          // When the request was initiated
   "httpMethod": "GET",                 // HTTP verb, uppercase
   "url": "https://example.com/api/v1/users/42",  // Full URL including query string
-  "requestHeaders": {                  // Sanitized request headers (key: value)
+  "requestHeaders": {                  // Request headers (key: value)
     "Content-Type": "application/json",
     "Authorization": "<REDACTED>"
   },
   "requestBody": null,                 // Request body as UTF-8 string (optional)
   "responseStatus": 200,              // HTTP response status code
-  "responseHeaders": {                 // Sanitized response headers
+  "responseHeaders": {                 // Response headers
     "Content-Type": "application/json"
   },
   "responseBody": "{ ... }",          // Response body as UTF-8 string (optional)

@@ -55,4 +55,12 @@ public sealed class SecretsRedactorTests : IDisposable
         var result = await _redactor.RedactAsync("ab is fine", "proj");
         result.Should().Be("ab is fine");
     }
+
+    [Fact]
+    public async Task Redact_finds_encoded_values()
+    {
+        await _secretsStore.SetAsync("proj", "TOKEN", "fake/value+1");
+        var result = await _redactor.RedactAsync("?t=fake%2Fvalue%2B1", "proj");
+        result.Should().Be("?t=<REDACTED:TOKEN>");
+    }
 }

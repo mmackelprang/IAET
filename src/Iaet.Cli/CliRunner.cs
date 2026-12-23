@@ -79,8 +79,7 @@ internal static class CliRunner
         if (!ProjectNames.IsValid(name))
             throw new CliException($"Invalid project name '{name}'. {ProjectNames.Rule}");
 
-        // Secrets can be stored before the project is created.
-        var mayBeNew = group == "secrets" || (group == "project" && command.Name == "create");
+        var mayBeNew = group == "project" && command.Name == "create";
         if (!mayBeNew && !File.Exists(Path.Combine(projects.GetProjectDirectory(name), "project.json")))
             throw new CliException($"Project '{name}' not found. Create it with: iaet project create --name {name} --url <target-url>");
     }

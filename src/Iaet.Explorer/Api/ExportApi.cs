@@ -26,15 +26,16 @@ internal static class ExportApi
     internal static void Map(IEndpointRouteBuilder app)
     {
         app.MapGet("/api/sessions/{id:guid}/export/{format}",
-            async (Guid id, string format, IEndpointCatalog catalog, IStreamCatalog streamCatalog, ISchemaInferrer schemaInferrer, CancellationToken ct) =>
+            async (Guid id, string format, IEndpointCatalog catalog, IStreamCatalog streamCatalog, ISchemaInferrer schemaInferrer, HttpContext context, CancellationToken ct) =>
             {
                 if (!Formats.TryGetValue(format, out var entry))
                     return Results.BadRequest(new { message = $"Unknown format '{format}'. Supported: {string.Join(", ", Formats.Keys)}." });
 
+                var redactor = await RedactedCatalog.CreateRedactorAsync(context.RequestServices, ct).ConfigureAwait(false);
                 ExportContext ctx;
                 try
                 {
-                    ctx = await ExportContext.LoadAsync(id, catalog, streamCatalog, schemaInferrer, ct).ConfigureAwait(false);
+                    ctx = await ExportContext.LoadAsync(id, catalog, streamCatalog, schemaInferrer, redactor, ct).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException ex)
                 {

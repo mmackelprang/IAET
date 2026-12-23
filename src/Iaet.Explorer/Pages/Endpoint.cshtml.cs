@@ -1,4 +1,3 @@
-using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -8,8 +7,7 @@ namespace Iaet.Explorer.Pages;
 /// <summary>Page model for the endpoint detail view showing requests and inferred schema.</summary>
 public sealed class EndpointModel : PageModel
 {
-    private readonly IEndpointCatalog _catalog;
-    private readonly ISchemaInferrer _schemaInferrer;
+    private readonly RedactedCatalog _catalog;
 
     /// <summary>Gets the capture session info.</summary>
     public CaptureSessionInfo? Session { get; private set; }
@@ -24,10 +22,9 @@ public sealed class EndpointModel : PageModel
     public SchemaResult? Schema { get; private set; }
 
     /// <summary>Initializes a new instance of <see cref="EndpointModel"/>.</summary>
-    public EndpointModel(IEndpointCatalog catalog, ISchemaInferrer schemaInferrer)
+    public EndpointModel(RedactedCatalog catalog)
     {
         _catalog = catalog;
-        _schemaInferrer = schemaInferrer;
     }
 
     /// <summary>Handles GET requests.</summary>
@@ -37,30 +34,13 @@ public sealed class EndpointModel : PageModel
         Session = sessions.FirstOrDefault(s => s.Id == id);
         if (Session is null) return NotFound();
 
-        Sig = EndpointSignature.Read(HttpContext, sig, segment: 2);
-
-        var allRequests = await _catalog.GetRequestsBySessionAsync(id, ct).ConfigureAwait(false);
-        Requests = allRequests
-            .Where(r => MatchesSig(r, Sig))
+        var signature = EndpointSignature.Read(HttpContext, sig, segment: 2);
+        Sig = await _catalog.RedactSignatureAsync(id, signature, ct).ConfigureAwait(false);
+        Requests = (await _catalog.GetRequestsAsync(id, signature, ct).ConfigureAwait(false))
             .OrderByDescending(r => r.Timestamp)
             .ToList();
-
-        var bodies = await _catalog.GetResponseBodiesAsync(id, Sig, ct).ConfigureAwait(false);
-        if (bodies.Count > 0)
-        {
-            Schema = await _schemaInferrer.InferAsync(bodies, ct).ConfigureAwait(false);
-        }
+        Schema = await _catalog.InferSchemaAsync(id, signature, ct).ConfigureAwait(false);
 
         return Page();
-    }
-
-    private static bool MatchesSig(CapturedRequest request, string sig)
-    {
-        var parts = sig.Split(' ', 2);
-        if (parts.Length != 2) return false;
-        var method = parts[0];
-        var path = parts[1];
-        return string.Equals(request.HttpMethod, method, StringComparison.OrdinalIgnoreCase)
-            && PathNormalizer.NormalizePath(request.Url).Equals(path, StringComparison.OrdinalIgnoreCase);
     }
 }

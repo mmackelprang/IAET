@@ -156,7 +156,7 @@ sequence · data flow · state machine"]
 
     Browser --> Cdp
     Browser --> Extension
-    Extension -->|import| Sanitizer
+    Extension -->|import, headers as they are| CapturedReq
     Cdp --> Sanitizer
     Sanitizer --> CapturedReq
     CapturedReq --> Catalog
@@ -196,8 +196,14 @@ EF Core was chosen for migration management and LINQ query composition. The trad
 ### System.CommandLine (preview)
 The CLI uses the `System.CommandLine` library for structured argument parsing, typed options, and built-in `--help` generation. The `System.CommandLine.Hosting` integration is not used; instead the DI host is built once in `Program.cs` and passed into each command factory, which keeps the host lifetime aligned with the process rather than the command.
 
-### Header sanitization as a hard invariant
-`RequestSanitizer` is not configurable. Any future opt-in mechanism would require an explicit allowlist, not a blocklist, to prevent accidental credential exposure in shared capture databases.
+### Redaction at the output, not in the catalog
+The catalog holds the raw capture, because replay, schema inference and the comparison of a repeated import need the real values. `TrafficRedactor` in `Iaet.Export` hides credentials at every way out. `ExportContext.LoadAsync` infers schemas from the original data and gives the generators a redacted copy, so a generator cannot forget it. The Explorer reads the catalog through `RedactedCatalog` only, and a test calls every route that the application has. The static dashboard is generated from redacted copies of the project files.
+
+Redaction must not change what a document says about the API. Only values change, JSON is edited in place, and a hidden id in a path stays an id, so requests still match their endpoint. When something cannot be read, it is hidden as a whole and the marker says so.
+
+`TrafficRedactor` decides the format of a text once and gives it to one reader: JSON, form, multipart, HTTP message, server-sent events, markup, or plain text and scripts. A value that is a document of its own goes one level deeper, up to 8 levels, which bounds time and stack. `SecretNames` is the only list of names, `SecretValues` decides whether a value looks random, `KnownForms` has the token formats, and `KnownSecrets` finds stored and learned values. A mark is used wherever the type allows it. Only a JSON number becomes 0, because schemas and importers need a number there. The signature of an endpoint is made from the redacted URL, and the differences of a replay from two redacted bodies, so neither has rules of its own.
+
+`RequestSanitizer` removes a few headers during a Playwright capture. It is not configurable. `iaet import` does not use it, so captures from the browser extension keep all headers.
 
 ### Playwright for capture
 Playwright (Chromium via CDP) was chosen over raw proxy interception because it can capture traffic from single-page applications that make XHR/fetch calls inside complex authentication flows without requiring SSL certificate trust overrides on the host machine.

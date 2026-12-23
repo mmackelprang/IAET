@@ -8,8 +8,9 @@ Generates documentation and API artifacts from captured IAET session data.
 
 `Iaet.Export` aggregates HTTP requests, endpoint groups, WebSocket/SSE streams, and
 inferred JSON schemas from a capture session into an `ExportContext`, then renders
-that context to one of six output formats. All exports redact credential headers
-(`Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens).
+that context to one of six output formats. `LoadAsync` hides credentials with
+`TrafficRedactor` after it has inferred the schemas, so generators only see redacted data. What is found and
+what is not: `docs/user-guide.md`, "What Is Hidden and What Is Not".
 
 ---
 

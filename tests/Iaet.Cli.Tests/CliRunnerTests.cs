@@ -427,6 +427,42 @@ public sealed class CliRunnerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("set", "--key", "A", "--value", "x")]
+    [InlineData("get", "--key", "A")]
+    [InlineData("list")]
+    [InlineData("audit")]
+    public async Task Secrets_of_an_unknown_project_are_refused(params string[] command)
+    {
+        var (exit, error) = await RunAsync(["secrets", .. command, "--project", "nosuch"]);
+
+        exit.Should().Be(1);
+        error.Should().Contain("Project 'nosuch' not found.");
+        Directory.Exists(Projects.GetProjectDirectory("nosuch")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("A=B")]
+    [InlineData("A\nB")]
+    public async Task A_secret_name_that_cannot_be_stored_is_refused(string key)
+    {
+        await CreateProjectAsync("app");
+
+        var (exit, error) = await RunAsync("secrets", "set", "--project", "app", "--key", key, "--value", "x");
+
+        exit.Should().Be(1);
+        error.Should().StartWith("Error: Invalid --key.");
+    }
+
+    [Fact]
+    public void The_audit_says_nothing_about_a_value()
+    {
+        var lines = SecretsCommand.AuditLines(new Dictionary<string, string> { ["A"] = "fake-value", ["B"] = "abc" }).ToList();
+
+        lines[0].Should().StartWith("A ").And.EndWith(" removed from exports").And.NotContain("fake").And.NotContain("10");
+        lines[1].Should().StartWith("B ").And.EndWith("too short to be removed from exports");
+    }
+
+    [Theory]
     [InlineData("secrets get --project app --key NOPE", "Secret 'NOPE' not found")]
     [InlineData("native analyze --project app", "nothing was analyzed")]
     public async Task Finding_nothing_is_a_failure(string commandLine, string message)

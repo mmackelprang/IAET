@@ -1,12 +1,17 @@
+using System.Text.Json;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Secrets;
 
 /// <summary>
-/// Reads and writes secrets as KEY=value lines in {rootDirectory}/{projectName}/.env.iaet files.
+/// Reads and writes secrets as KEY=value lines in {rootDirectory}/{projectName}/.env.iaet files. A value that a line
+/// cannot hold as it is, such as one with a line break, is written as KEY=json:"...".
 /// </summary>
 public sealed class DotEnvSecretsStore : ISecretsStore
 {
+    private const string JsonPrefix = "json:\"";
+
     private readonly string _rootDirectory;
 
     public DotEnvSecretsStore(string rootDirectory)
@@ -35,11 +40,35 @@ public sealed class DotEnvSecretsStore : ISecretsStore
 
             var key = trimmed[..eq].Trim();
             var value = trimmed[(eq + 1)..];
-            dict[key] = value;
+            dict[key] = Decode(value);
         }
 
         return dict;
     }
+
+    /// <summary>Loading trims a line, and a value that looks encoded must not be decoded.</summary>
+    private static string Encode(string value) =>
+        value.AsSpan().IndexOfAny("\r\n\u0085\u2028\u2029") >= 0 || value.Trim().Length != value.Length || value.StartsWith(JsonPrefix, StringComparison.Ordinal)
+            ? $"json:{JsonSerializer.Serialize(value)}"
+            : value;
+
+    private static string Decode(string value)
+    {
+        if (!value.StartsWith(JsonPrefix, StringComparison.Ordinal))
+            return value;
+        try
+        {
+            return JsonSerializer.Deserialize<string>(value.AsSpan(JsonPrefix.Length - 1)) ?? value;
+        }
+        catch (JsonException)
+        {
+            return value; // Written by hand.
+        }
+    }
+
+    /// <summary>Whether a name can be stored in a line and read back.</summary>
+    public static bool IsValidKey(string? key) =>
+        !string.IsNullOrWhiteSpace(key) && key.Trim().Length == key.Length && key[0] != '#' && !key.Any(c => c == '=' || char.IsControl(c) || c is '\u2028' or '\u2029');
 
     private static async Task WriteFileAsync(string path, Dictionary<string, string> entries)
     {
@@ -54,13 +83,18 @@ public sealed class DotEnvSecretsStore : ISecretsStore
         };
 
         foreach (var (key, value) in entries.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-            lines.Add($"{key}={value}");
+            lines.Add($"{key}={Encode(value)}");
 
-        await File.WriteAllLinesAsync(path, lines).ConfigureAwait(false);
+        lines.Add(string.Empty);
+        await AtomicFile.WriteAllTextAsync(path, string.Join(Environment.NewLine, lines)).ConfigureAwait(false);
     }
 
     public async Task SetAsync(string projectName, string key, string value, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(value);
+        if (!IsValidKey(key))
+            throw new ArgumentException("The name of a secret cannot be empty, begin with '#', have spaces around it, or contain '=' or a line break.", nameof(key));
+
         var path = EnvFilePath(projectName);
         var entries = ParseFile(path);
         entries[key] = value;

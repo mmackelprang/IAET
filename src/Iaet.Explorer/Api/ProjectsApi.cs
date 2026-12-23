@@ -1,10 +1,12 @@
 using System.Text.RegularExpressions;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
+using Iaet.Export;
 using Iaet.Projects;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Explorer.Api;
 
@@ -16,10 +18,11 @@ internal static partial class ProjectsApi
     internal static void Map(IEndpointRouteBuilder app)
     {
         // List projects (summary view); archived ones only on request
-        app.MapGet("/api/projects", async (IProjectStore store, bool includeArchived = false) =>
+        app.MapGet("/api/projects", async (IProjectStore store, HttpContext context, bool includeArchived = false) =>
         {
             var projects = await store.ListAsync().ConfigureAwait(false);
-            return Results.Ok(projects.Where(p => includeArchived || p.Status != ProjectStatus.Archived).Select(p => new
+            var redactor = await RedactorAsync(context).ConfigureAwait(false);
+            return Results.Ok(projects.Where(p => includeArchived || p.Status != ProjectStatus.Archived).Select(redactor.Redact).Select(p => new
             {
                 p.Name,
                 p.DisplayName,
@@ -32,11 +35,11 @@ internal static partial class ProjectsApi
         });
 
         // Get single project details
-        app.MapGet("/api/projects/{name}", async (string name, IProjectStore store) =>
+        app.MapGet("/api/projects/{name}", async (string name, IProjectStore store, HttpContext context) =>
         {
             if (!IsValidFileName(name)) return Results.BadRequest("Invalid project name");
             var config = await store.LoadAsync(name).ConfigureAwait(false);
-            return config is null ? Results.NotFound() : Results.Ok(config);
+            return config is null ? Results.NotFound() : Results.Ok((await RedactorAsync(context).ConfigureAwait(false)).Redact(config));
         });
 
         // List available files for a project
@@ -63,7 +66,7 @@ internal static partial class ProjectsApi
         });
 
         // Get project knowledge file
-        app.MapGet("/api/projects/{name}/knowledge/{file}", async (string name, string file, IProjectStore store) =>
+        app.MapGet("/api/projects/{name}/knowledge/{file}", async (string name, string file, IProjectStore store, HttpContext context) =>
         {
             if (!IsValidFileName(name)) return Results.BadRequest("Invalid project name");
             if (!IsValidFileName(file))
@@ -74,12 +77,12 @@ internal static partial class ProjectsApi
             if (!File.Exists(path))
                 return Results.NotFound();
 
-            var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+            var content = await ReadAsync(path, context).ConfigureAwait(false);
             return Results.Content(SourcePath().Replace(content, "$1null"), "application/json");
         });
 
         // Get project output file (narrative.md, api.yaml, client-prompt.md, etc.)
-        app.MapGet("/api/projects/{name}/output/{file}", async (string name, string file, IProjectStore store) =>
+        app.MapGet("/api/projects/{name}/output/{file}", async (string name, string file, IProjectStore store, HttpContext context) =>
         {
             if (!IsValidFileName(name)) return Results.BadRequest("Invalid project name");
             if (!IsValidFileName(file))
@@ -90,7 +93,7 @@ internal static partial class ProjectsApi
             if (!File.Exists(path))
                 return Results.NotFound();
 
-            var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+            var content = await ReadAsync(path, context).ConfigureAwait(false);
             var contentType = file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? "application/json"
                 : file.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase) ? "text/yaml"
                 : file.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ? "text/plain"
@@ -99,7 +102,7 @@ internal static partial class ProjectsApi
         });
 
         // Get diagram file
-        app.MapGet("/api/projects/{name}/diagrams/{file}", async (string name, string file, IProjectStore store) =>
+        app.MapGet("/api/projects/{name}/diagrams/{file}", async (string name, string file, IProjectStore store, HttpContext context) =>
         {
             if (!IsValidFileName(name)) return Results.BadRequest("Invalid project name");
             if (!IsValidFileName(file))
@@ -110,12 +113,12 @@ internal static partial class ProjectsApi
             if (!File.Exists(path))
                 return Results.NotFound();
 
-            var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+            var content = await ReadAsync(path, context).ConfigureAwait(false);
             return Results.Content(content, "text/plain");
         });
 
         // Update project status
-        app.MapPost("/api/projects/{name}/status", async (string name, StatusUpdate update, IProjectStore store) =>
+        app.MapPost("/api/projects/{name}/status", async (string name, StatusUpdate update, IProjectStore store, HttpContext context) =>
         {
             if (!IsValidFileName(name)) return Results.BadRequest("Invalid project name");
             var config = await store.LoadAsync(name).ConfigureAwait(false);
@@ -127,9 +130,17 @@ internal static partial class ProjectsApi
 
             var updated = config with { Status = status, LastActivityAt = DateTimeOffset.UtcNow };
             await store.SaveAsync(updated).ConfigureAwait(false);
-            return Results.Ok(updated);
+            return Results.Ok((await RedactorAsync(context).ConfigureAwait(false)).Redact(updated));
         });
     }
+
+    private static Task<TrafficRedactor> RedactorAsync(HttpContext context) =>
+        context.RequestServices.GetRequiredService<RedactedCatalog>().CreateForFilesAsync(context.RequestAborted);
+
+    /// <summary>Reads a file without the credentials in it, also when an earlier version of IAET or an agent wrote them.</summary>
+    private static async Task<string> ReadAsync(string path, HttpContext context) =>
+        (await RedactorAsync(context).ConfigureAwait(false))
+            .RedactFile(Path.GetFileName(path), await File.ReadAllTextAsync(path, context.RequestAborted).ConfigureAwait(false));
 
     /// <summary>Where a binary was copied from on this computer. Works on the text, so a damaged file is covered too.</summary>
     [GeneratedRegex("""("sourcePath"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|\\?$)""", RegexOptions.IgnoreCase)]

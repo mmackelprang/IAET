@@ -1,15 +1,14 @@
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Secrets;
 
 /// <summary>
-/// Replaces secret values found in a string with &lt;REDACTED:KEY&gt; markers.
-/// Skips values shorter than 4 characters to avoid false positives.
+/// Replaces secret values found in a string with &lt;REDACTED:KEY&gt; markers, in the forms that
+/// <see cref="KnownSecrets"/> knows. Skips values shorter than 4 characters to avoid false positives.
 /// </summary>
 public sealed class SecretsRedactor : ISecretsRedactor
 {
-    private const int MinSecretLength = 4;
-
     private readonly ISecretsStore _store;
 
     public SecretsRedactor(ISecretsStore store)
@@ -25,16 +24,6 @@ public sealed class SecretsRedactor : ISecretsRedactor
         ArgumentNullException.ThrowIfNull(input);
 
         var secrets = await _store.ListAsync(projectName, ct).ConfigureAwait(false);
-
-        // Sort longest value first to avoid partial replacements masking longer matches
-        var ordered = secrets
-            .Where(kv => kv.Value.Length >= MinSecretLength)
-            .OrderByDescending(kv => kv.Value.Length);
-
-        var result = input;
-        foreach (var (key, value) in ordered)
-            result = result.Replace(value, $"<REDACTED:{key}>", StringComparison.Ordinal);
-
-        return result;
+        return new KnownSecrets(secrets).Replace(input, key => $"<REDACTED:{key}>");
     }
 }

@@ -21,6 +21,7 @@
     <ProjectReference Include="..\Iaet.Export\Iaet.Export.csproj" />
     <ProjectReference Include="..\Iaet.Native\Iaet.Native.csproj" />
     <ProjectReference Include="..\Iaet.Projects\Iaet.Projects.csproj" />
+    <ProjectReference Include="..\Iaet.Secrets\Iaet.Secrets.csproj" />
   </ItemGroup>
 
 </Project>

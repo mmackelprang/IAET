@@ -509,13 +509,15 @@ internal static class InvestigateCommand
 
         Console.WriteLine($"  Building {formatName}...");
 
+        var redactor = await ExportCommand.CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false);
         var ctx = await ExportContext.LoadAsync(
-            sessionId, catalog, streamCatalog, schemaInferrer).ConfigureAwait(false);
+            sessionId, catalog, streamCatalog, schemaInferrer, redactor).ConfigureAwait(false);
 
         var output = generator(ctx);
         await File.WriteAllTextAsync(outputPath, output).ConfigureAwait(false);
 
         Console.WriteLine($"  {formatName} written to: {outputPath}");
+        Console.WriteLine($"  {ExportCommand.DescribeRedaction(output, redactor)}");
     }
 
     private static void LaunchExplorer(string targetName, string startingUrl)

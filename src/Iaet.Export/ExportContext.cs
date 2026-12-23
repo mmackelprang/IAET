@@ -5,7 +5,8 @@ namespace Iaet.Export;
 
 /// <summary>
 /// Aggregates all session data — requests, endpoint groups, streams, and inferred schemas —
-/// into a single context object for use by export generators.
+/// into a single context object for use by export generators. <see cref="LoadAsync(Guid, IEndpointCatalog, IStreamCatalog, ISchemaInferrer, CancellationToken)"/>
+/// hides credentials in all of it, so a generator never sees them.
 /// </summary>
 public sealed class ExportContext
 {
@@ -36,7 +37,8 @@ public sealed class ExportContext
 
     /// <summary>
     /// Loads all data for the given <paramref name="sessionId"/> and infers schemas for
-    /// every endpoint that has recorded response bodies.
+    /// every endpoint that has recorded response bodies. Removes no stored secrets, see
+    /// <see cref="TrafficRedactor.CreateAsync"/>.
     /// </summary>
     /// <param name="sessionId">The session to load.</param>
     /// <param name="catalog">Source of HTTP request / endpoint data.</param>
@@ -47,13 +49,27 @@ public sealed class ExportContext
     /// <exception cref="InvalidOperationException">
     /// Thrown when <paramref name="sessionId"/> does not match any session in the catalog.
     /// </exception>
+    public static Task<ExportContext> LoadAsync(
+        Guid sessionId,
+        IEndpointCatalog catalog,
+        IStreamCatalog streamCatalog,
+        ISchemaInferrer schemaInferrer,
+        CancellationToken ct = default) =>
+        LoadAsync(sessionId, catalog, streamCatalog, schemaInferrer, new TrafficRedactor(), ct);
+
+    /// <summary>
+    /// Loads the data of a session, infers schemas from the captured values, and then hides the credentials that
+    /// <paramref name="redactor"/> finds. The catalog is not changed.
+    /// </summary>
     public static async Task<ExportContext> LoadAsync(
         Guid sessionId,
         IEndpointCatalog catalog,
         IStreamCatalog streamCatalog,
         ISchemaInferrer schemaInferrer,
+        TrafficRedactor redactor,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(redactor);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(streamCatalog);
         ArgumentNullException.ThrowIfNull(schemaInferrer);
@@ -69,23 +85,24 @@ public sealed class ExportContext
 
         var schemas = new Dictionary<string, SchemaResult>(StringComparer.Ordinal);
         var requestSchemas = new Dictionary<string, SchemaResult>(StringComparer.Ordinal);
-        var bySignature = EndpointShape.GroupBySignature(requests);
-        foreach (var group in groups)
+        redactor = redactor.WithSecretsOf(requests, streams);
+        var endpoints = redactor.RedactEndpoints(groups, requests);
+        foreach (var endpoint in endpoints)
         {
-            var observed = bySignature[group.Signature.Normalized];
+            var observed = endpoint.Observed;
 
             // Error bodies must not be mixed into the schema of a successful response
-            IReadOnlyList<string> bodies = [.. EndpointShape.SchemaSources(observed).Select(r => r.ResponseBody!)];
+            List<string> bodies = [.. EndpointShape.SchemaSources(observed).Select(r => r.ResponseBody!)];
             if (bodies.Count == 0)
             {
-                bodies = await catalog.GetResponseBodiesAsync(
-                    sessionId, group.Signature.Normalized, ct).ConfigureAwait(false);
+                foreach (var signature in endpoint.Originals)
+                    bodies.AddRange(await catalog.GetResponseBodiesAsync(sessionId, signature, ct).ConfigureAwait(false));
             }
 
             if (bodies.Count > 0)
             {
                 var schema = await schemaInferrer.InferAsync(bodies, ct).ConfigureAwait(false);
-                schemas[group.Signature.Normalized] = schema;
+                schemas[endpoint.Signature] = redactor.Redact(schema);
             }
 
             var requestBodies = observed
@@ -94,17 +111,17 @@ public sealed class ExportContext
                 .ToList();
             if (requestBodies.Count > 0)
             {
-                requestSchemas[group.Signature.Normalized] =
-                    await schemaInferrer.InferAsync(requestBodies, ct).ConfigureAwait(false);
+                requestSchemas[endpoint.Signature] =
+                    redactor.Redact(await schemaInferrer.InferAsync(requestBodies, ct).ConfigureAwait(false));
             }
         }
 
         return new ExportContext
         {
-            Session          = session,
-            Requests         = requests,
-            EndpointGroups   = groups,
-            Streams          = streams,
+            Session          = redactor.Redact(session),
+            Requests         = [.. requests.AsParallel().AsOrdered().Select(redactor.Redact)],
+            EndpointGroups   = [.. endpoints.Select(e => e.Group)],
+            Streams          = [.. streams.Select(redactor.Redact)],
             SchemasByEndpoint = schemas,
             RequestSchemasByEndpoint = requestSchemas,
         };

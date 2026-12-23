@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Utilities;
+using Iaet.Export;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
@@ -49,24 +50,23 @@ internal static class DashboardCommand
 
             Console.WriteLine("Generating dashboard...");
 
-            var (exitCode, log) = await RunScriptAsync(python, project is null ? null : projectDir).ConfigureAwait(false);
-            if (exitCode != 0)
-                throw new CliException($"Dashboard generation failed: {log}");
+            var redactor = await ExportCommand.CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
+            var dashboardPath = Path.Combine(project is null ? projectDir : Path.Combine(projectDir, "output"), "dashboard.html");
+            var root = project is null ? projectDir : Path.GetDirectoryName(projectDir)!;
+            var (html, log) = await GenerateAsync(python, root, project, redactor).ConfigureAwait(false);
 
-            Console.WriteLine(log);
+            Directory.CreateDirectory(Path.GetDirectoryName(dashboardPath)!);
+            await File.WriteAllTextAsync(dashboardPath, html).ConfigureAwait(false);
+
+            if (log.Length > 0)
+                Console.WriteLine(log);
+            Console.WriteLine($"Dashboard: {dashboardPath} ({html.Length / 1024}KB)");
+            Console.WriteLine(ExportCommand.DescribeRedaction(html, redactor));
 
             if (open)
             {
-                var outputDir = project is not null
-                    ? Path.Combine(projectDir, "output")
-                    : Path.Combine(Directory.GetCurrentDirectory(), ".iaet-projects");
-                var dashboardPath = Path.Combine(outputDir, "dashboard.html");
-
-                if (File.Exists(dashboardPath))
-                {
-                    Process.Start(new ProcessStartInfo(dashboardPath) { UseShellExecute = true });
-                    Console.WriteLine("Dashboard opened in browser.");
-                }
+                Process.Start(new ProcessStartInfo(Path.GetFullPath(dashboardPath)) { UseShellExecute = true });
+                Console.WriteLine("Dashboard opened in browser.");
             }
         });
 
@@ -82,13 +82,40 @@ internal static class DashboardCommand
         return reader.ReadToEnd();
     }
 
-    private static async Task<(int ExitCode, string Log)> RunScriptAsync(string python, string? projectDir)
+    /// <summary>
+    /// Copies what the generator reads, without credentials. Captures are not copied: the generator only lists their
+    /// names and sizes.
+    /// </summary>
+    internal static async Task CopyRedactedAsync(string projectDir, string targetDir, TrafficRedactor redactor)
+    {
+        foreach (var (folder, pattern) in ((string, string)[])[("", "project.json"), ("knowledge", "*.json"), ("cookies", "*.json"), ("output", "*.md"), ("output", "api.yaml"), ("output/diagrams", "*.mmd")])
+        {
+            var source = Path.Combine(projectDir, folder);
+            if (!Directory.Exists(source))
+                continue;
+            Directory.CreateDirectory(Path.Combine(targetDir, folder));
+            foreach (var file in Directory.EnumerateFiles(source, pattern))
+            {
+                var name = Path.GetFileName(file);
+                var content = await File.ReadAllTextAsync(file).ConfigureAwait(false);
+                await File.WriteAllTextAsync(Path.Combine(targetDir, folder, name), redactor.RedactFile(name, content)).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<(string Html, string Log)> GenerateAsync(string python, string root, string? project, TrafficRedactor redactor)
     {
         var folder = Directory.CreateTempSubdirectory("iaet-dashboard-");
         try
         {
             var script = Path.Combine(folder.FullName, "generate-dashboard.py");
             await File.WriteAllTextAsync(script, ReadScript()).ConfigureAwait(false);
+
+            // The name that the generator looks for in the current folder.
+            var copies = Path.Combine(folder.FullName, ".iaet-projects");
+            Directory.CreateDirectory(copies);
+            foreach (var directory in project is not null ? [Path.Combine(root, project)] : Directory.Exists(root) ? Directory.GetDirectories(root) : [])
+                await CopyRedactedAsync(directory, Path.Combine(copies, Path.GetFileName(directory)), redactor).ConfigureAwait(false);
 
             var psi = new ProcessStartInfo(python)
             {
@@ -97,17 +124,25 @@ internal static class DashboardCommand
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
                 UseShellExecute = false,
+                WorkingDirectory = folder.FullName,
             };
+            psi.Environment["IAET_CAPTURES_ROOT"] = Path.GetFullPath(root);
             psi.Environment["PYTHONIOENCODING"] = "utf-8";
             psi.ArgumentList.Add(script);
-            if (projectDir is not null)
-                psi.ArgumentList.Add(projectDir);
+            if (project is not null)
+                psi.ArgumentList.Add(Path.Combine(copies, project));
 
             using var proc = Process.Start(psi) ?? throw new CliException($"{python} could not be started.");
             var stdout = proc.StandardOutput.ReadToEndAsync();
             var stderr = proc.StandardError.ReadToEndAsync();
             await proc.WaitForExitAsync().ConfigureAwait(false);
-            return (proc.ExitCode, (await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false)).Trim());
+            var log = (await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false)).Trim();
+            if (proc.ExitCode != 0)
+                throw new CliException($"Dashboard generation failed: {log}");
+
+            var html = await File.ReadAllTextAsync(Path.Combine(copies, project is null ? "" : Path.Combine(project, "output"), "dashboard.html")).ConfigureAwait(false);
+            // The generator ends with the path of its file, which is only the copy.
+            return (html, string.Join(Environment.NewLine, log.Split('\n', StringSplitOptions.TrimEntries).Where(l => !l.StartsWith("Dashboard:", StringComparison.Ordinal))));
         }
         finally
         {

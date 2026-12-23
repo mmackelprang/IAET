@@ -661,7 +661,7 @@ iaet export native-report --project sdr
 
 This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
 
-Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted.
+Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted, and neither is the **Native** tab of the Explorer.
 
 ### Step 4: Look Closer
 
@@ -806,6 +806,8 @@ iaet dashboard --project my-target --open         # generate and open in browser
 ```
 
 Archived projects are left out, unless you name one with `--project`.
+
+Credentials are hidden in the file, see [What is hidden](#what-is-hidden-and-what-is-not). Running `scripts/generate-dashboard.py` yourself does not hide them.
 
 ### Swagger UI for OpenAPI Specs
 
@@ -1067,8 +1069,10 @@ iaet cookies analyze  --project <name>               # lifecycle + rotation anal
 iaet secrets set   --project <name> --key <key> --value <value>
 iaet secrets get   --project <name> --key <key>
 iaet secrets list  --project <name>                  # shows keys only, values hidden
-iaet secrets audit --project <name>
+iaet secrets audit --project <name>                  # says which values are too short to be removed from exports
 ```
+
+The project must exist. A name cannot contain `=` or a line break, or begin with `#`. A value can be any text.
 
 Secrets are stored in `.iaet-projects/<name>/.env.iaet`. This file is added to `.gitignore` automatically on first project creation.
 
@@ -1195,7 +1199,56 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 - The file is added to `.gitignore` automatically when a project is created
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
-- All exports pass through credential redaction regardless. For text from native code this is best effort: read `native-report.md` and `smart-client-prompt.md` before you share them
+- A line break or a space at the end of a value is stored as `KEY=json:"..."`. Files from earlier versions load as before
+- Stored values are removed from all exports, see below. So storing a secret is the way to hide one that IAET does not recognize
+
+### What Is Hidden and What Is Not
+
+Everything that leaves IAET passes through one redaction: all `iaet export` formats, both client prompts, `iaet dashboard`, and the pages and API of `iaet explore`. The files on your disk are not changed. **`catalog.db`, `.iaet.json` files, `captures/` and `knowledge/` hold the raw data**, because replay needs the real values. Do not share them.
+
+This lowers the risk that a file gives away a secret. It does not replace reading the file: IAET recognizes names and forms, and does not understand what a text says.
+
+A value is hidden when
+
+- it is stored with `iaet secrets set` in any project under `.iaet-projects` of the current folder, also URL-encoded, JSON-escaped, HTML-escaped or in Base64
+- its name says so: `password`, `access_token`, `client_secret`, `csrf`, `session_id`, `pin`, `Authorization`, `Cookie` and similar names, in headers, URLs, JSON, forms, multipart, XML, HTML fields and server-sent events
+- it has a known form, such as a JWT, a private key, or a key of AWS, GitHub, Google, Slack or Stripe
+- it was hidden for one of these reasons elsewhere in the same session, has at least 12 characters and looks random. So an access token is also hidden in a path or in an array. For files of a project (`knowledge/`, `output/`), IAET looks in all sessions of the catalog. Without a catalog, only the other rules apply there
+- it is a long random part of a path (32 characters or more), or a code after a part such as `reset`, `verify`, `invite` or `activate`: digits (4 to 8), capitals, groups such as `WDJB-MJHT`, or letters and digits mixed (6 characters or more). A code of letters only is found when it has 8 or more and changes often between small and capital. Others look like words and stay, and so do groups in mixed case, such as `Ab3-dE9-xY2`
+
+Stored values have limits. Fewer than 4 characters, or only the address of a server such as `https://api.example.com`, are not looked for, and the export says how many that were. From a connection string such as `postgres://user:password@server/db`, the password is also looked for on its own. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types, Base64 or the name of a server.
+
+In the **Native** tab, `native-report` and the native part of the smart prompt, stored and learned values are hidden, and what looks like a credential in texts and pseudocode.
+
+**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. IAET finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
+
+| Where | What you see instead |
+|---|---|
+| Headers | `<REDACTED>` |
+| Bodies and text | `[REDACTED]`, or `[REDACTED:KEY]` for a stored secret |
+| URLs | `REDACTED_SECRET`, or `redacted-secret` in the name of a server |
+| Ids in a path, numbers in JSON | zeros. So a `0` can stand for a hidden number |
+| Content that is not text, such as protobuf | a sentence that says it was not searched |
+
+Names, JSON structure and types stay, and schemas are inferred from the real values. After each export, IAET prints how many places show that something was hidden.
+
+**Not hidden:**
+
+- personal data, such as names, phone numbers, email addresses and messages
+- a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `iaet secrets set`
+- a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts
+- a second copy of a secret that does not look random. A GUID (often a session id), short groups such as `A1b2-C3d4-E5f6`, letters only, or a value that begins with `/` are hidden next to their name, but stay visible in other places. The same goes for the password inside `Authorization: Basic`, and for parts of other `Authorization` values. Store such a value with `iaet secrets set`
+- a one-time code under the plain name `code` in JSON, and one of 4 digits in a form. A number of up to 3 digits under `pin` stays too, because boards have pins
+- in best-effort text: a Markdown table or CSV file with a "Password" column, YAML lists, `curl -u name:password`, and "the session id is `x`"
+- what follows a mistake in JSON, such as `NaN`, is read as text too, so lists of tokens and objects with cookies can stay visible there
+- in XML, a value that comes before the element with its name
+- in the **Native** tab, `set("X-Api-Key", "x")` and `csrf = "x"` in pseudocode
+- names in other languages than English
+- a hash of 32, 40, 56, 64, 96 or 128 hex digits, or a GUID, in a path: these are nearly always ids
+- in `.env.iaet` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `iaet secrets set` for a secret that begins like that
+- what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), and log files in `logs/`
+
+A harmless value can be hidden too. **Read a file before you share it.**
 
 ### Capture Archival
 
@@ -1263,7 +1316,7 @@ Register adapters in DI alongside the core services. The catalog calls `Describe
 ## Legal & Ethical Guidelines
 
 - **Rate limiting** — introduce deliberate delays between automated actions; never hammer an endpoint.
-- **Credential handling** — IAET redacts `Authorization`, `Cookie`, `Set-Cookie`, and CSRF token headers before persisting. Do not disable sanitization.
+- **Credential handling**: `catalog.db`, `.iaet.json` files and `captures/` hold the raw traffic, passwords and tokens included. Only the Playwright capture leaves out a few headers (`Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens). The browser extension and `iaet import` leave out nothing. Exports, prompts, dashboards and the Explorer hide credentials when they are written or shown. See [What is hidden](#what-is-hidden-and-what-is-not).
 - **Single-account research** — only use accounts you own or have explicit written permission to test.
 - **No credential publishing** — never commit capture databases, session files, `.env.iaet`, or logs that contain authentication material.
 
