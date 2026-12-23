@@ -1,21 +1,21 @@
-# IAET — brand guide
+# Prybar — brand guide
 
-**Proposed display name:** IAET
+**Display name:** Prybar
 **Tagline:** *Find the API they didn't document.*
 
 ## Why this name
 
-Keep the acronym — it's already the CLI (`iaet`), the tool id, and the package name; renaming
-would cost more than it buys. Brand it instead: set the acronym in the mark, and let the
-expansion ride underneath as a lockup ("Internal API Extraction Toolkit") on first mention.
+A prybar opens things that were not made to be opened, without breaking them. It is short, easy to
+say and easy to type as a command. The project was called IAET (Internal API Extraction Toolkit)
+until December 2026.
 
-**Alternates considered:** *Excavate* (what it does, loses the CLI tie), *Fieldglass*
-(surveillance overtones), *Undocumented* (great tagline material, weak name).
+**Alternates considered:** *Underglass* (long to type), *Seamripper* (needs explaining), *Loupe*
+(already a .NET logging product).
 
 ## The mark
 
 Captured traffic as log rows, one row lit cyan under a magnifier: the undocumented endpoint,
-found. The lens is the brand — IAET observes and documents; it doesn't alter.
+found. The lens is the brand — Prybar observes and documents; it doesn't alter.
 
 ## Palette
 
@@ -53,7 +53,7 @@ identity, not fine print.
 ### README header
 
 ```markdown
-<p align="center"><img src="branding/logo.svg" alt="IAET" width="520"></p>
+<p align="center"><img src="branding/logo.svg" alt="Prybar" width="520"></p>
 ```
 
 ## Typography

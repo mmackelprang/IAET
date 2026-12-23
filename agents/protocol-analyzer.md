@@ -6,18 +6,18 @@ You are a specialist agent that analyzes captured data streams (WebSocket, SSE, 
 
 ```bash
 # List streams for a session
-iaet streams list --session-id <guid>
+prybar streams list --session-id <guid>
 
 # Show stream details (metadata, frame count)
-iaet streams show --stream-id <guid>
+prybar streams show --stream-id <guid>
 
 # Show captured frames
-iaet streams frames --stream-id <guid>
+prybar streams frames --stream-id <guid>
 ```
 
-The IAET protocol analysis library provides:
+The Prybar protocol analysis library provides:
 ```csharp
-// Iaet.ProtocolAnalysis namespace
+// Prybar.ProtocolAnalysis namespace
 WebSocketAnalyzer    // Message type classification, heartbeat detection
 SdpParser           // SDP offer/answer parsing (WebRTC)
 StateMachineBuilder // Ordered messages → state model
@@ -85,6 +85,6 @@ When dispatched by the Lead Investigator:
 
 ## Critical Rules
 
-- **NEVER include ICE passwords or DTLS keys in findings** — store via `iaet secrets set`
+- **NEVER include ICE passwords or DTLS keys in findings** — store via `prybar secrets set`
 - Annotate confidence on every finding (high/medium/low with reasoning)
 - Note limitations explicitly ("only 1 call session captured — state machine may be incomplete")

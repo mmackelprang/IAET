@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.Projects\Prybar.Projects.csproj" />
+    <ProjectReference Include="..\Prybar.Secrets\Prybar.Secrets.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.5" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.5" />
+  </ItemGroup>
+</Project>

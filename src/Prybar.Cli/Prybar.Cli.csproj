@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>prybar</ToolCommandName>
+    <PackageOutputPath>./nupkg</PackageOutputPath>
+    <!-- Playwright bundles .ps1 helper scripts into the publish output; NuGet NU5111
+         flags these as unrecognized tool scripts. Suppress the warning because the
+         scripts are Playwright internals, not NuGet install hooks. -->
+    <NoWarn>$(NoWarn);NU5111</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.Capture\Prybar.Capture.csproj" />
+    <ProjectReference Include="..\Prybar.Catalog\Prybar.Catalog.csproj" />
+    <ProjectReference Include="..\Prybar.Schema\Prybar.Schema.csproj" />
+    <ProjectReference Include="..\Prybar.Replay\Prybar.Replay.csproj" />
+    <ProjectReference Include="..\Prybar.Export\Prybar.Export.csproj" />
+    <ProjectReference Include="..\Prybar.Crawler\Prybar.Crawler.csproj" />
+    <ProjectReference Include="..\Prybar.Explorer\Prybar.Explorer.csproj" />
+    <ProjectReference Include="..\Prybar.Projects\Prybar.Projects.csproj" />
+    <ProjectReference Include="..\Prybar.Secrets\Prybar.Secrets.csproj" />
+    <ProjectReference Include="..\Prybar.Agents\Prybar.Agents.csproj" />
+    <ProjectReference Include="..\Prybar.Cookies\Prybar.Cookies.csproj" />
+    <ProjectReference Include="..\Prybar.Diagrams\Prybar.Diagrams.csproj" />
+    <ProjectReference Include="..\Prybar.Android\Prybar.Android.csproj" />
+    <ProjectReference Include="..\Prybar.Native\Prybar.Native.csproj" />
+  </ItemGroup>
+
+  <!-- Embedded so that `prybar dashboard` works outside the repository -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\scripts\generate-dashboard.py" LogicalName="Prybar.Cli.generate-dashboard.py" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.5" />
+    <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+    <PackageReference Include="System.CommandLine" Version="3.0.0-preview.2.26159.112" />
+  </ItemGroup>
+
+</Project>

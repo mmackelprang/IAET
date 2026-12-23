@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Install or update the iaet global dotnet tool from local source
+# Install or update the prybar global dotnet tool from local source
 # Usage: bash scripts/install.sh
 
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-echo "Building IAET CLI..."
-dotnet pack "$ROOT/src/Iaet.Cli/Iaet.Cli.csproj" -c Release -o "$ROOT/artifacts/" -v quiet
+echo "Building Prybar CLI..."
+dotnet pack "$ROOT/src/Prybar.Cli/Prybar.Cli.csproj" -c Release -o "$ROOT/artifacts/" -v quiet
 
-echo "Installing iaet tool..."
+echo "Installing prybar tool..."
 # The version never changes, so an update would keep the old build. Remove the tool, then install the new package.
-if dotnet tool list -g | grep -qi '^iaet\.cli[[:space:]]'; then
-  dotnet tool uninstall -g Iaet.Cli
+if dotnet tool list -g | grep -qi '^prybar\.cli[[:space:]]'; then
+  dotnet tool uninstall -g Prybar.Cli
 fi
-dotnet tool install -g Iaet.Cli --source "$ROOT/artifacts/" --version 0.1.0
+dotnet tool install -g Prybar.Cli --source "$ROOT/artifacts/" --version 0.1.0
 
 echo ""
-echo "Done! Run 'iaet --help' to verify."
-iaet --version
+echo "Done! Run 'prybar --help' to verify."
+prybar --version

@@ -1,6 +1,6 @@
-# IAET Example Projects
+# Prybar Example Projects
 
-These are synthetic example projects showing the expected structure and data formats for IAET investigations. They demonstrate what a completed investigation looks like without containing any real captured data.
+These are synthetic example projects showing the expected structure and data formats for Prybar investigations. They demonstrate what a completed investigation looks like without containing any real captured data.
 
 ## Web API Investigation (sample-web-project/)
 
@@ -21,8 +21,8 @@ A hypothetical BLE device investigation showing:
 
 ```bash
 # Copy an example as a starting point
-cp -r docs/examples/sample-web-project .iaet-projects/my-investigation
+cp -r docs/examples/sample-web-project .prybar-projects/my-investigation
 
 # Or create a real project
-iaet project create --name my-target --url https://example.com
+prybar project create --name my-target --url https://example.com
 ```

@@ -4,10 +4,10 @@ You are a specialist agent that analyzes JavaScript bundles to extract undocumen
 
 ## Available Tools
 
-The IAET JS analysis library provides these extractors (use them via code or CLI):
+The Prybar JS analysis library provides these extractors (use them via code or CLI):
 
 ```csharp
-// Available in Iaet.JsAnalysis namespace
+// Available in Prybar.JsAnalysis namespace
 UrlExtractor.Extract(jsContent, sourceFile)          // Find URL string literals
 FetchCallExtractor.Extract(jsContent, sourceFile)     // Find fetch()/XHR calls with methods
 WebSocketUrlExtractor.Extract(jsContent, sourceFile)  // Find new WebSocket(url) patterns
@@ -70,4 +70,4 @@ When dispatched by the Lead Investigator:
 
 - Report confidence levels: `high` (literal URL string), `medium` (constructed from parts), `low` (inferred from context)
 - Flag anything that looks like it needs runtime analysis (dynamic URL construction, eval-based loading)
-- **NEVER include API keys or tokens** found in bundles — report their key names only, store values via `iaet secrets set`
+- **NEVER include API keys or tokens** found in bundles — report their key names only, store values via `prybar secrets set`

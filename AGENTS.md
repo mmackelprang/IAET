@@ -1,4 +1,4 @@
-# IAET Investigation Agents
+# Prybar Investigation Agents
 
 This project uses Claude Code sub-agents to investigate web applications, Android APKs, and BLE devices. The agent team follows a hybrid orchestrator + pipeline model with autonomous coordinator mode.
 
@@ -6,10 +6,10 @@ This project uses Claude Code sub-agents to investigate web applications, Androi
 
 ```bash
 # 1. Create a project
-iaet project create --name my-target --url https://example.com --auth-required
+prybar project create --name my-target --url https://example.com --auth-required
 
 # 2. Start an investigation (Claude Code acts as Lead Investigator)
-iaet investigate --project my-target
+prybar investigate --project my-target
 ```
 
 Then tell Claude Code: **"Investigate the project my-target"**
@@ -20,27 +20,27 @@ The Lead Investigator runs autonomously — it plans rounds, dispatches speciali
 
 ```bash
 # Adaptive client prompt (produces web, BLE, hybrid or native prompt from project knowledge)
-iaet export smart-client-prompt --project my-target --language C#
+prybar export smart-client-prompt --project my-target --language C#
 
 # Dynamic dashboard (live SPA for reviewing findings; leave out --db when there are no captures)
-iaet explore --db catalog.db --projects .iaet-projects
+prybar explore --db catalog.db --projects .prybar-projects
 
 # Cross-endpoint correlation (resolves protojson field names via value tracing)
-iaet analyze correlate --project my-target --session-id <guid>
+prybar analyze correlate --project my-target --session-id <guid>
 
 # Native code (APK lib/*.so, desktop binaries): static analysis, plus zword or Ghidra when installed
-iaet native analyze --project my-target [--decompile] [--engine auto|zword|ghidra|none]
-iaet native analyze --project my-target --app <folder> [--max-files <n>] [--decompile]   # a whole desktop application
-iaet native search  --project my-target --query <text>
-iaet native function --project my-target --name <fn>
-iaet export native-report --project my-target   # readable document about the native code
+prybar native analyze --project my-target [--decompile] [--engine auto|zword|ghidra|none]
+prybar native analyze --project my-target --app <folder> [--max-files <n>] [--decompile]   # a whole desktop application
+prybar native search  --project my-target --query <text>
+prybar native function --project my-target --name <fn>
+prybar export native-report --project my-target   # readable document about the native code
 
 # Check which external tools (jadx, apktool, zword, Ghidra, Java, Node, Playwright) are available
-iaet doctor [--json]
+prybar doctor [--json]
 
 # Research state management
-iaet project complete --name my-target
-iaet project rerun    --name my-target
+prybar project complete --name my-target
+prybar project rerun    --name my-target
 ```
 
 ## Agent Team
@@ -69,16 +69,18 @@ iaet project rerun    --name my-target
    - For desktop targets: inventories the application folder, dispatches the Native Analyzer, writes the native report
    - For hybrid targets: coordinates both web and BLE investigation paths
 3. For each round, the Lead dispatches specialist sub-agents via Claude Code's `Agent` tool
-4. Specialists execute their tasks using IAET CLI commands and report findings
+4. Specialists execute their tasks using Prybar CLI commands and report findings
 5. The Lead merges findings, updates `knowledge/`, runs cross-endpoint correlation, and opens the dashboard
 6. The **API Expert** is auto-dispatched after each round to predict missing endpoints
 7. On finalize, the Lead dispatches Diagram Generator and Report Assembler, then generates the smart client prompt
 
 ## Project Structure
 
-Each investigation lives in `.iaet-projects/{name}/` with:
+Prybar was called IAET. Older investigations live in `.iaet-projects/` with secrets in `.env.iaet`. Where that folder is the only one, use it wherever these instructions say `.prybar-projects/`; `prybar` does the same.
+
+Each investigation lives in `.prybar-projects/{name}/` with:
 - `project.json` — configuration (status auto-detected from captures and knowledge)
-- `.env.iaet` — secrets (gitignored, never committed)
+- `.env.prybar` — secrets (gitignored, never committed)
 - `rounds/` — per-round plans and findings
 - `knowledge/` — accumulated structured findings (endpoints, cookies, protocols, dependencies, BLE profiles, correlations, native binaries)
 - `knowledge/app-inventory.json`: files of a desktop application, with a reason for each one that was not analyzed
@@ -86,15 +88,15 @@ Each investigation lives in `.iaet-projects/{name}/` with:
 - `native/` — copied binaries, zword and Ghidra working data and the content-addressed analysis cache
 - `output/` — final exports and diagrams (canonical filenames when using `--project` flag)
 - `apk/` — decompiled source (android projects)
-- `captures/` — compressed `.iaet.json.gz` archives
+- `captures/` — compressed `.prybar.json.gz` archives
 
 ## Evidence Discipline
 
-Every finding states how it was established — one of `observation` (directly present), `derivation` (mechanically produced, e.g. decompiled), `inference` (pattern-matched or reasoned) or `unknown` (not established). Findings carry provider, artifact hash, location, confidence and limitations (`Evidence` in `Iaet.Core`). Static results are not runtime proof; say so when it matters. Open questions go into `knowledge/unknowns.json`, not into prose.
+Every finding states how it was established — one of `observation` (directly present), `derivation` (mechanically produced, e.g. decompiled), `inference` (pattern-matched or reasoned) or `unknown` (not established). Findings carry provider, artifact hash, location, confidence and limitations (`Evidence` in `Prybar.Core`). Static results are not runtime proof; say so when it matters. Open questions go into `knowledge/unknowns.json`, not into prose.
 
 ## Security
 
-- Secrets are stored in `.env.iaet` files, never in git or logs
+- Secrets are stored in `.env.prybar` files, never in git or logs
 - All exports, prompts and dashboards pass through credential redaction. It is best effort, and personal data stays: read a file before you share it
 - `catalog.db` and `captures/` hold the raw traffic with its credentials. Never copy them out of the project
 - Agent prompts explicitly forbid including secret values in findings

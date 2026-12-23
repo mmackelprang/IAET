@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate an IAET investigation dashboard HTML.
+"""Generate a Prybar investigation dashboard HTML.
 
 Usage:
   python3 scripts/generate-dashboard.py                       # all projects
-  python3 scripts/generate-dashboard.py .iaet-projects/myproj  # single project
+  python3 scripts/generate-dashboard.py .prybar-projects/myproj  # single project
 
-The files of the project are embedded as they are. `iaet dashboard` gives this script copies without
+The files of the project are embedded as they are. `prybar dashboard` gives this script copies without
 credentials, so use that command for a dashboard that leaves this computer.
 """
 
@@ -32,7 +32,7 @@ def read_optional(path):
 def load_cookies(project_dir, knowledge_dir):
     """Load the most recent cookie snapshot for a project.
 
-    Looks in .iaet-projects/{name}/cookies/ for FileCookieStore snapshots first,
+    Looks in .prybar-projects/{name}/cookies/ for FileCookieStore snapshots first,
     then falls back to knowledge/cookies.json. Cookie values are NEVER included
     in the returned data — only names and metadata.
     """
@@ -96,8 +96,8 @@ def load_project(project_dir):
     """Load all data for a single project."""
     output_dir = os.path.join(project_dir, 'output')
     knowledge_dir = os.path.join(project_dir, 'knowledge')
-    # Given by `iaet dashboard`, which does not copy the captures
-    captures_root = os.environ.get('IAET_CAPTURES_ROOT')
+    # Given by `prybar dashboard`, which does not copy the captures
+    captures_root = os.environ.get('PRYBAR_CAPTURES_ROOT')
     captures_dir = os.path.join(
         os.path.join(captures_root, os.path.basename(os.path.normpath(project_dir))) if captures_root else project_dir,
         'captures')
@@ -189,7 +189,7 @@ def build_next_steps(endpoints_data, protocols_data, deps_data, narrative, opena
         steps.append({
             'category': 'Resolve IP Addresses', 'type': 'human',
             'item': f'Resolve <code>{ip}</code> to hostname',
-            'detail': f'Run <code>nslookup {ip}</code> or <code>dig -x {ip}</code>. Consider adding automated reverse DNS to IAET.',
+            'detail': f'Run <code>nslookup {ip}</code> or <code>dig -x {ip}</code>. Consider adding automated reverse DNS to Prybar.',
         })
 
     if 'non-JSON' in narrative or 'protobuf' in narrative.lower():
@@ -328,7 +328,7 @@ def render_project_content(project):
     if p.get('clientPrompt'):
         prompt_html = f'<div class="narrative" id="prompt-content-{html.escape(p["name"])}"></div>'
     else:
-        prompt_html = '<p class="subtitle">No client prompt generated yet. Run <code>iaet export smart-client-prompt --project {name}</code> to generate.</p>'.format(name=html.escape(p['name']))
+        prompt_html = '<p class="subtitle">No client prompt generated yet. Run <code>prybar export smart-client-prompt --project {name}</code> to generate.</p>'.format(name=html.escape(p['name']))
 
     # Status bar
     status = p.get('status', 'unknown')
@@ -341,8 +341,8 @@ def render_project_content(project):
     status_bar = f'''<div class="status-bar">
       <span class="status-badge {status_class}">{html.escape(status.title())}</span>
       <span class="status-actions">Mark as:
-        <code>iaet project complete --name {html.escape(p['name'])}</code> |
-        <code>iaet project rerun --name {html.escape(p['name'])}</code>
+        <code>prybar project complete --name {html.escape(p['name'])}</code> |
+        <code>prybar project rerun --name {html.escape(p['name'])}</code>
       </span>
     </div>'''
 
@@ -364,7 +364,9 @@ def script_json(value):
 
 
 def main():
-    projects_root = '.iaet-projects'
+    projects_root = '.prybar-projects'
+    if not os.path.exists(projects_root) and os.path.exists('.iaet-projects'):
+        projects_root = '.iaet-projects'  # From before the rename from IAET
 
     # Determine which projects to include
     single = len(sys.argv) > 1 and os.path.isdir(sys.argv[1])
@@ -470,7 +472,7 @@ def main():
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IAET Investigation Dashboard</title>
+<title>Prybar Investigation Dashboard</title>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css">
@@ -534,7 +536,7 @@ def main():
 </head>
 <body>
 <div class="container">
-  <h1>IAET Investigation Dashboard</h1>
+  <h1>Prybar Investigation Dashboard</h1>
   {selector_html}
   {project_divs}
 </div>
@@ -628,8 +630,8 @@ def main():
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(page)
 
-    if 'IAET_CAPTURES_ROOT' not in os.environ:
-        print('Credentials were not hidden. Use `iaet dashboard` for a file that you want to share.', file=sys.stderr)
+    if 'PRYBAR_CAPTURES_ROOT' not in os.environ:
+        print('Credentials were not hidden. Use `prybar dashboard` for a file that you want to share.', file=sys.stderr)
     print(f"Dashboard: {out_path} ({len(page) // 1024}KB, {len(projects)} project(s))")
 
 

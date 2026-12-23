@@ -1,6 +1,6 @@
-# IAET User Guide
+# Prybar User Guide
 
-IAET (Internal API Extraction Toolkit) discovers, captures, analyzes, and documents undocumented APIs from web applications, Android APKs, and BLE devices. This guide covers every supported workflow from installation through final export.
+Prybar discovers, captures, analyzes, and documents undocumented APIs from web applications, Android APKs, and BLE devices. This guide covers every supported workflow from installation through final export.
 
 ---
 
@@ -18,50 +18,72 @@ bash scripts/install.sh
 pwsh scripts/install.ps1
 ```
 
-These scripts build the CLI, pack it as a NuGet package, and install it as a dotnet global tool. After installation, `iaet` is available on your PATH.
+These scripts build the CLI, pack it as a NuGet package, and install it as a dotnet global tool. After installation, `prybar` is available on your PATH.
 
 **Manual install:**
 
 ```bash
-dotnet pack src/Iaet.Cli/Iaet.Cli.csproj -c Release -o artifacts/
-dotnet tool install -g Iaet.Cli --add-source artifacts/ --version 0.1.0
+dotnet pack src/Prybar.Cli/Prybar.Cli.csproj -c Release -o artifacts/
+dotnet tool install -g Prybar.Cli --add-source artifacts/ --version 0.1.0
 ```
+
+### Coming from IAET
+
+Prybar was called IAET until December 2026. Install `prybar` as above, then remove the old command with `dotnet tool uninstall -g Iaet.Cli`. What you made with IAET keeps working where it is:
+
+| Made with IAET | Now | What Prybar does with the old one |
+|---|---|---|
+| `.iaet-projects/` | `.prybar-projects/` | Uses it when there is no `.prybar-projects/` in the same folder. With both, it uses the new one and warns you |
+| `.env.iaet` | `.env.prybar` | Reads both. Adds new secrets to the old file when it is the only one |
+| `x.iaet.json` | `x.prybar.json` | Imports both |
+| `IAET_ZWORD_PATH`, `IAET_GHIDRA_PATH` | `PRYBAR_ZWORD_PATH`, `PRYBAR_GHIDRA_PATH` | Uses the old one when the new one is not set |
+| `catalog.db` | `catalog.db` | No change |
+
+To change over completely:
+
+1. Run `prybar project list` in the folder that holds `.iaet-projects`. It adds what the new names need to `.gitignore`, so that secrets and captures stay out of git after step 2.
+2. Rename `.iaet-projects` to `.prybar-projects`.
+3. Check with `git status` that no project data shows up. If you ignore the folder in another place than the `.gitignore` next to it, add the new name there yourself.
+
+The setting `Iaet:DatabasePath` in `appsettings.json` works too; the new name is `Prybar:DatabasePath`. Load the browser extensions again from `extensions/prybar-capture` and `extensions/prybar-devtools`.
+
+### Check the installation
 
 Requires the .NET 10 SDK or later. Verify the install:
 
 ```bash
-iaet --version
+prybar --version
 ```
 
 **Prerequisites:**
 
 | Requirement | Purpose | Install |
 |-------------|---------|---------|
-| **.NET 10 SDK** | Core runtime for IAET | [dot.net/download](https://dot.net/download) |
+| **.NET 10 SDK** | Core runtime for Prybar | [dot.net/download](https://dot.net/download) |
 | **Python 3.10+** | Dashboard generator script | [python.org](https://python.org) |
 
 **External tools for specific analysis types:**
 
 | Analysis Type | Tool | Version | Purpose | Install |
 |---------------|------|---------|---------|---------|
-| **Web capture (Playwright)** | Chromium | Latest | Browser automation for `iaet capture` | `npx playwright install chromium` |
-| **Web capture (Extension)** | Chrome | Latest | Manual capture via IAET browser extension | Load `extensions/iaet-capture/dist` in Chrome |
+| **Web capture (Playwright)** | Chromium | Latest | Browser automation for `prybar capture` | `npx playwright install chromium` |
+| **Web capture (Extension)** | Chrome | Latest | Manual capture via Prybar browser extension | Load `extensions/prybar-capture/dist` in Chrome |
 | **Android APK decompile** | **jadx** | 1.5+ | Decompile DEX → Java source | [github.com/skylot/jadx/releases](https://github.com/skylot/jadx/releases) or `brew install jadx` / `scoop install jadx` / `choco install jadx` |
 | **Android APK resources** | **apktool** | 2.9+ | Decode AndroidManifest.xml, resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
-| **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `iaet native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `IAET_ZWORD_PATH`. No Java needed. Other versions run with a warning |
-| **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `iaet native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR` (needs JDK 21+). Static ELF/strings analysis works without it |
+| **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
+| **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `prybar native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR` (needs JDK 21+). Static ELF/strings analysis works without it |
 
-Run `iaet doctor` at any time to see which of these tools IAET can find and which capabilities each unlocks (`--json` for scripts).
+Run `prybar doctor` at any time to see which of these tools Prybar can find and which capabilities each unlocks (`--json` for scripts).
 
 > **Note:** jadx and apktool require Java 11+. If your default `java` is older, set `JAVA_HOME` before running:
 > ```bash
 > export JAVA_HOME="/path/to/jdk-11"
-> iaet apk decompile --project my-app --apk app.apk --jadx-path /path/to/jadx
+> prybar apk decompile --project my-app --apk app.apk --jadx-path /path/to/jadx
 > ```
 
-> **Windows:** jadx and apktool are `.bat` launchers. IAET finds them by name when their folder is on `PATH`; `iaet doctor` shows the path it resolved. To keep an older default Java, put a `jadx.cmd` on `PATH` that sets `JAVA_HOME` and calls the real `jadx.bat`. Avoid `%` and `^` in project paths: Windows batch launchers alter them.
+> **Windows:** jadx and apktool are `.bat` launchers. Prybar finds them by name when their folder is on `PATH`; `prybar doctor` shows the path it resolved. To keep an older default Java, put a `jadx.cmd` on `PATH` that sets `JAVA_HOME` and calls the real `jadx.bat`. Avoid `%` and `^` in project paths: Windows batch launchers alter them.
 
 > **"some methods could not be decompiled":** jadx reports this for most real apps. The rest of the source was written and analysis can continue; treat missing code as unknown, not absent.
 
@@ -70,8 +92,8 @@ Run `iaet doctor` at any time to see which of these tools IAET can find and whic
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
 | .NET EXE/DLL | ILSpy CLI, dnSpy | Planned (Phase 6) |
-| Windows native (PE) | zword or Ghidra (optional) | **Available**: `iaet native analyze --app` or `--binary` (see [Use Case 5](#use-case-5-documenting-a-windows-application)). Import and export tables need zword |
-| Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `iaet native analyze` (see Use Case 2, Step 3b) |
+| Windows native (PE) | zword or Ghidra (optional) | **Available**: `prybar native analyze --app` or `--binary` (see [Use Case 5](#use-case-5-documenting-a-windows-application)). Import and export tables need zword |
+| Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `prybar native analyze` (see Use Case 2, Step 3b) |
 | iOS IPA | class-dump, otool (requires Mac) | Planned |
 | Electron apps | asar extract, Node.js | Planned |
 
@@ -79,10 +101,10 @@ This table will be updated as new analysis capabilities are added.
 
 ### Creating Your First Project
 
-Every investigation is organized as a project. Projects store configuration, captures, knowledge, round plans, agent findings, and final outputs in a single directory under `.iaet-projects/`.
+Every investigation is organized as a project. Projects store configuration, captures, knowledge, round plans, agent findings, and final outputs in a single directory under `.prybar-projects/`.
 
 ```bash
-iaet project create \
+prybar project create \
   --name my-target \
   --url https://example.com \
   --auth-required \
@@ -102,16 +124,16 @@ Options:
 List and inspect projects:
 
 ```bash
-iaet project list
-iaet project status --name my-target
+prybar project list
+prybar project status --name my-target
 ```
 
 Project status is auto-detected from the presence of captures, knowledge files, and exports. A project name is used as a folder name, so it cannot contain `..` or any of `/ \ : * ? " < > |`, and cannot be a Windows device name such as `con`. Creating a project that already exists fails and changes nothing. You can also manually set lifecycle state:
 
 ```bash
-iaet project complete --name my-target   # mark investigation as done
-iaet project rerun    --name my-target   # re-enable for further investigation
-iaet project archive  --name my-target   # archive (hide from the dashboards; still in `iaet project list`)
+prybar project complete --name my-target   # mark investigation as done
+prybar project rerun    --name my-target   # re-enable for further investigation
+prybar project archive  --name my-target   # archive (hide from the dashboards; still in `prybar project list`)
 ```
 
 ---
@@ -123,7 +145,7 @@ This workflow uses the browser extension to capture all HTTP traffic, WebSocket 
 ### Step 1: Create a Project
 
 ```bash
-iaet project create --name my-target --url https://example.com --auth-required
+prybar project create --name my-target --url https://example.com --auth-required
 ```
 
 ### Step 2: Install the Browser Extension
@@ -131,9 +153,9 @@ iaet project create --name my-target --url https://example.com --auth-required
 1. Open Chrome and navigate to `chrome://extensions`
 2. Enable **Developer mode** (toggle in the top-right)
 3. Click **Load unpacked**
-4. Select the `extensions/iaet-capture/dist` directory from this repository
+4. Select the `extensions/prybar-capture/dist` directory from this repository
 
-The IAET Capture icon appears in the toolbar. Click it to open the popup.
+The Prybar Capture icon appears in the toolbar. Click it to open the popup.
 
 **What the extension captures:**
 
@@ -148,34 +170,34 @@ The extension captures up to 10,000 requests per session and up to 1,000 WebSock
 
 ### Step 3: Capture Traffic
 
-1. Click the IAET icon in Chrome
+1. Click the Prybar icon in Chrome
 2. Enter a **session name** (e.g., `homepage-2026-03-31`) and the **target application** name
 3. Click **Start Recording**
 4. Browse the target application normally — log in, navigate features, trigger API calls
 5. When done, click **Stop Recording**
-6. Click **Export** to download the `.iaet.json` file
+6. Click **Export** to download the `.prybar.json` file
 
 ### Step 4: Import the Capture
 
 ```bash
 # Import into the SQLite catalog
-iaet import --file capture.iaet.json
+prybar import --file capture.prybar.json
 
 # Import AND archive a compressed copy under the project
-iaet import --file capture.iaet.json --project my-target
+prybar import --file capture.prybar.json --project my-target
 ```
 
-The `--project` flag copies a `.gz`-compressed version of the capture into `.iaet-projects/my-target/captures/` for long-term storage, in addition to importing into the catalog.
+The `--project` flag copies a `.gz`-compressed version of the capture into `.prybar-projects/my-target/captures/` for long-term storage, in addition to importing into the catalog.
 
 Importing the same capture again is safe: requests and streams that are already in the catalog are skipped, and the output says how many were new. When a known request, stream or session has other content than the stored one, the output says so. The stored version is not updated.
 
 **Automated import via HTTP listener** (useful for one-click export from the extension):
 
 ```bash
-iaet import --listen --port 7474
+prybar import --listen --port 7474
 ```
 
-The extension's **Send to IAET** button posts captures directly to this listener.
+The extension's **Send to Prybar** button posts captures directly to this listener.
 
 ### Step 5: Analyze and Generate Reports
 
@@ -183,34 +205,34 @@ The extension's **Send to IAET** button posts captures directly to this listener
 
 ```bash
 # List sessions
-iaet catalog sessions
+prybar catalog sessions
 
 # List endpoints for a session
-iaet catalog endpoints --session-id <guid>
+prybar catalog endpoints --session-id <guid>
 
 # List streams (WebSocket, SSE, WebRTC, etc.)
-iaet streams list --session-id <guid>
-iaet streams show --stream-id <guid>
-iaet streams frames --stream-id <guid>
+prybar streams list --session-id <guid>
+prybar streams show --stream-id <guid>
+prybar streams frames --stream-id <guid>
 ```
 
 **Infer schemas from response bodies:**
 
 ```bash
-iaet schema infer --session-id <guid> --endpoint "GET /api/users"
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format json
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format csharp
-iaet schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
+prybar schema infer --session-id <guid> --endpoint "GET /api/users"
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format json
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format csharp
+prybar schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
 ```
 
-Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), IAET detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
+Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), Prybar detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
 
-An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Samples of different length do not settle it, because protojson leaves out unset fields at the end. Compare the samples instead: in protojson each position keeps its meaning, in a list it does not. `export openapi` writes all schema warnings as `x-iaet-warnings`, `export csharp` as comments, and `export client-prompt` and `export report` next to the type. Object keys that look like data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them, and a warning says how many there were. If their values have different types, the schema names no type. `export openapi` and `export csharp` also say how many query parameter or form field names they left out because these had no value or looked like captured data.
+An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Samples of different length do not settle it, because protojson leaves out unset fields at the end. Compare the samples instead: in protojson each position keeps its meaning, in a list it does not. `export openapi` writes all schema warnings as `x-prybar-warnings`, `export csharp` as comments, and `export client-prompt` and `export report` next to the type. Object keys that look like data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them, and a warning says how many there were. If their values have different types, the schema names no type. `export openapi` and `export csharp` also say how many query parameter or form field names they left out because these had no value or looked like captured data.
 
 **Cross-endpoint correlation:**
 
 ```bash
-iaet analyze correlate --project my-target --session-id <guid>
+prybar analyze correlate --project my-target --session-id <guid>
 ```
 
 This traces shared values across endpoints and streams (e.g., an ID returned by one endpoint appears as a parameter in another). Results are written to `knowledge/correlations.json` and used to improve protojson field name resolution.
@@ -218,35 +240,35 @@ This traces shared values across endpoints and streams (e.g., an ID returned by 
 **Replay requests to test for changes:**
 
 ```bash
-iaet replay run --request-id <guid>
-iaet replay run --request-id <guid> --dry-run
-iaet replay batch --session-id <guid>
+prybar replay run --request-id <guid>
+prybar replay run --request-id <guid> --dry-run
+prybar replay batch --session-id <guid>
 ```
 
 **Export session data:**
 
 ```bash
 # Export with canonical filenames to the project output directory
-iaet export openapi        --session-id <guid> --project my-target
-iaet export narrative      --session-id <guid> --project my-target
-iaet export html           --session-id <guid> --project my-target
-iaet export report         --session-id <guid> --project my-target
-iaet export postman        --session-id <guid> --project my-target
-iaet export csharp         --session-id <guid> --project my-target
-iaet export har            --session-id <guid> --project my-target
-iaet export client-prompt  --session-id <guid> --project my-target
+prybar export openapi        --session-id <guid> --project my-target
+prybar export narrative      --session-id <guid> --project my-target
+prybar export html           --session-id <guid> --project my-target
+prybar export report         --session-id <guid> --project my-target
+prybar export postman        --session-id <guid> --project my-target
+prybar export csharp         --session-id <guid> --project my-target
+prybar export har            --session-id <guid> --project my-target
+prybar export client-prompt  --session-id <guid> --project my-target
 
 # Or specify an output path directly
-iaet export openapi --session-id <guid> --output api.yaml
+prybar export openapi --session-id <guid> --output api.yaml
 ```
 
-When `--project` is used, exports are written to `.iaet-projects/<name>/output/` with canonical filenames (e.g., `api.yaml`, `narrative.md`, `report.md`, `collection.json`, `client.cs`).
+When `--project` is used, exports are written to `.prybar-projects/<name>/output/` with canonical filenames (e.g., `api.yaml`, `narrative.md`, `report.md`, `collection.json`, `client.cs`).
 
 **Generate an adaptive client prompt:**
 
 ```bash
-iaet export smart-client-prompt --project my-target
-iaet export smart-client-prompt --project my-target --language Python
+prybar export smart-client-prompt --project my-target
+prybar export smart-client-prompt --project my-target --language Python
 ```
 
 The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
@@ -256,12 +278,12 @@ The smart-client-prompt reads the project's knowledge directory (endpoints, prot
 **Dynamic dashboard (recommended):**
 
 ```bash
-iaet explore --db catalog.db --projects .iaet-projects
+prybar explore --db catalog.db --projects .prybar-projects
 ```
 
 This starts a local web server at `http://localhost:9200` with a thin SPA that provides:
 
-- Project selector with live data from the catalog database and `.iaet-projects/` directory
+- Project selector with live data from the catalog database and `.prybar-projects/` directory
 - API endpoint table with methods, paths, and observation counts
 - Stream summary (WebSocket, SSE, WebRTC)
 - Embedded Swagger UI for generated OpenAPI specs
@@ -272,35 +294,35 @@ Add `--port 8080` to change the listening port.
 **Static dashboard (HTML file):**
 
 ```bash
-iaet dashboard                         # all projects
-iaet dashboard --project my-target     # single project
-iaet dashboard --project my-target --open   # auto-open in browser
+prybar dashboard                         # all projects
+prybar dashboard --project my-target     # single project
+prybar dashboard --project my-target --open   # auto-open in browser
 ```
 
-The command works in any folder that has a `.iaet-projects` directory and needs Python 3. It generates a self-contained HTML file at `.iaet-projects/dashboard.html` (all projects) or `.iaet-projects/my-target/output/dashboard.html` (single project).
+The command works in any folder that has a `.prybar-projects` directory and needs Python 3. It generates a self-contained HTML file at `.prybar-projects/dashboard.html` (all projects) or `.prybar-projects/my-target/output/dashboard.html` (single project).
 
 ### Step 7: Cookie Analysis (Optional)
 
 If the target uses cookies for session management:
 
 ```bash
-iaet cookies snapshot --project my-target
-iaet cookies diff     --project my-target --before <guid> --after <guid>
-iaet cookies analyze  --project my-target
+prybar cookies snapshot --project my-target
+prybar cookies diff     --project my-target --before <guid> --after <guid>
+prybar cookies analyze  --project my-target
 ```
 
-`cookies snapshot` only lists snapshots. No CLI command creates one yet: these commands read the JSON files that an agent or script stored under `.iaet-projects/my-target/cookies/`.
+`cookies snapshot` only lists snapshots. No CLI command creates one yet: these commands read the JSON files that an agent or script stored under `.prybar-projects/my-target/cookies/`.
 
 ---
 
 ## Use Case 2: Investigating an Android APK
 
-IAET uses **jadx** to decompile APK files and statically extracts API endpoints, authentication patterns, declared permissions, network security configuration, and network data flows (including Cronet HTTP stack support).
+Prybar uses **jadx** to decompile APK files and statically extracts API endpoints, authentication patterns, declared permissions, network security configuration, and network data flows (including Cronet HTTP stack support).
 
 ### Step 1: Create a Project
 
 ```bash
-iaet project create \
+prybar project create \
   --name my-app \
   --url https://api.example.com \
   --target-type android
@@ -309,19 +331,19 @@ iaet project create \
 ### Step 2: Decompile the APK
 
 ```bash
-iaet apk decompile --project my-app --apk path/to/app.apk
+prybar apk decompile --project my-app --apk path/to/app.apk
 
 # With optional flags
-iaet apk decompile --project my-app --apk app.apk --jadx-path /opt/jadx/bin/jadx
-iaet apk decompile --project my-app --apk app.apk --mapping mapping.txt
+prybar apk decompile --project my-app --apk app.apk --jadx-path /opt/jadx/bin/jadx
+prybar apk decompile --project my-app --apk app.apk --mapping mapping.txt
 ```
 
-The APK is copied to `.iaet-projects/my-app/apk/app.apk` and decompiled Java source is written to `.iaet-projects/my-app/apk/decompiled/`.
+The APK is copied to `.prybar-projects/my-app/apk/app.apk` and decompiled Java source is written to `.prybar-projects/my-app/apk/decompiled/`.
 
 ### Step 3: Run Static Analysis
 
 ```bash
-iaet apk analyze --project my-app
+prybar apk analyze --project my-app
 ```
 
 This extracts:
@@ -335,12 +357,12 @@ This extracts:
 **With network data flow tracing:**
 
 ```bash
-iaet apk analyze --project my-app --trace-dataflow
+prybar apk analyze --project my-app --trace-dataflow
 ```
 
 The `--trace-dataflow` flag traces network response data through callback chains, response handlers, and data binding expressions to map which API responses drive which UI elements. This includes support for Cronet HTTP stack (used by many Google apps and apps built with Flutter/Chromium networking).
 
-Analysis writes to `.iaet-projects/my-app/knowledge/`:
+Analysis writes to `.prybar-projects/my-app/knowledge/`:
 - `endpoints.json` — API surface extracted from source
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
@@ -358,22 +380,22 @@ To start over, delete the file first.
 
 ### Step 3b: Analyze Native Libraries (`lib/*.so`)
 
-If `iaet apk analyze` reports native libraries, protocol framing, checksums, crypto or hidden endpoints may live in C/C++ rather than Java:
+If `prybar apk analyze` reports native libraries, protocol framing, checksums, crypto or hidden endpoints may live in C/C++ rather than Java:
 
 ```bash
-iaet native analyze --project my-app                # best ABI per library, auto-discovered from apk/
-iaet native analyze --project my-app --decompile    # add pseudocode (needs zword or Ghidra)
+prybar native analyze --project my-app                # best ABI per library, auto-discovered from apk/
+prybar native analyze --project my-app --decompile    # add pseudocode (needs zword or Ghidra)
 ```
 
-Without zword or Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With zword (used first) or Ghidra, functions, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`. Ghidra also stores callers and callees; with zword, `iaet native function` asks for them one function at a time.
+Without zword or Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With zword (used first) or Ghidra, functions, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`. Ghidra also stores callers and callees; with zword, `prybar native function` asks for them one function at a time.
 
 Results go to `knowledge/native-binaries.json`; open questions (no decompiler, failed import, dynamically registered natives) go to `knowledge/unknowns.json`; a Java ↔ native diagram is written to `output/diagrams/jni-bridge.mmd`.
 
 Then dig in:
 
 ```bash
-iaet native search   --project my-app --query frequency          # exports, imports, JNI, URLs, UUIDs, functions, strings
-iaet native function --project my-app --name Java_com_example_NativeBridge_setFrequency   # dossier + pseudocode
+prybar native search   --project my-app --query frequency          # exports, imports, JNI, URLs, UUIDs, functions, strings
+prybar native function --project my-app --name Java_com_example_NativeBridge_setFrequency   # dossier + pseudocode
 ```
 
 ### Step 4: ProtoFieldMapper (for protobuf/protojson APIs)
@@ -391,8 +413,8 @@ The mapper results feed into the schema inference pipeline automatically.
 For a complete picture, capture live traffic and correlate with static findings:
 
 ```bash
-iaet import --file runtime-capture.iaet.json --project my-app
-iaet analyze correlate --project my-app --session-id <guid>
+prybar import --file runtime-capture.prybar.json --project my-app
+prybar analyze correlate --project my-app --session-id <guid>
 ```
 
 APK-only endpoints (in `knowledge/endpoints.json` but not in the catalog) are flagged as "unobserved — needs runtime capture."
@@ -400,19 +422,19 @@ APK-only endpoints (in `knowledge/endpoints.json` but not in the catalog) are fl
 ### Step 6: View the Dashboard
 
 ```bash
-iaet explore --db catalog.db --projects .iaet-projects
+prybar explore --db catalog.db --projects .prybar-projects
 ```
 
 ---
 
 ## Use Case 3: Investigating a BLE Device
 
-For Android apps that communicate with Bluetooth Low Energy devices, IAET provides a full investigation workflow: decompile the companion app, discover BLE services and characteristics, trace data flows from BLE reads/writes through to UI display, parse L2CAP channels for non-GATT devices, and correlate with HCI snoop logs from runtime.
+For Android apps that communicate with Bluetooth Low Energy devices, Prybar provides a full investigation workflow: decompile the companion app, discover BLE services and characteristics, trace data flows from BLE reads/writes through to UI display, parse L2CAP channels for non-GATT devices, and correlate with HCI snoop logs from runtime.
 
 ### Step 1: Create a Project
 
 ```bash
-iaet project create \
+prybar project create \
   --name my-device \
   --url ble://my-device \
   --target-type android
@@ -421,13 +443,13 @@ iaet project create \
 ### Step 2: Decompile the Companion APK
 
 ```bash
-iaet apk decompile --project my-device --apk path/to/companion-app.apk
+prybar apk decompile --project my-device --apk path/to/companion-app.apk
 ```
 
 ### Step 3: Run APK Static Analysis
 
 ```bash
-iaet apk analyze --project my-device --trace-dataflow
+prybar apk analyze --project my-device --trace-dataflow
 ```
 
 This extracts API endpoints (if any cloud backend exists) and traces network data flow through response handlers. For BLE devices, this step also identifies BLUETOOTH permissions from the manifest.
@@ -435,7 +457,7 @@ This extracts API endpoints (if any cloud backend exists) and traces network dat
 ### Step 4: Discover BLE Services and Characteristics
 
 ```bash
-iaet apk ble --project my-device
+prybar apk ble --project my-device
 ```
 
 This scans decompiled Java source for:
@@ -448,14 +470,14 @@ This scans decompiled Java source for:
 **With data flow tracing:**
 
 ```bash
-iaet apk ble --project my-device --trace-dataflow
+prybar apk ble --project my-device --trace-dataflow
 ```
 
 The `--trace-dataflow` flag traces BLE characteristic values through callback chains (`onCharacteristicChanged`, `onCharacteristicRead`) to identify which characteristic drives which UI element. This produces a mapping from characteristic UUID to display label/widget.
 
 ### Step 5: L2CAP Dynamic Channel Parsing
 
-Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. IAET's L2CAP parser handles these non-GATT devices by extracting protocol frames from HCI snoop logs.
+Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. Prybar's L2CAP parser handles these non-GATT devices by extracting protocol frames from HCI snoop logs.
 
 This happens automatically during HCI log import (Step 6) when L2CAP dynamic channels are detected.
 
@@ -468,7 +490,7 @@ To correlate static analysis with actual BLE traffic:
 3. Pull the log: `adb pull /data/misc/bluetooth/logs/btsnoop_hci.log`
 
 ```bash
-iaet apk ble --project my-device --hci-log btsnoop_hci.log
+prybar apk ble --project my-device --hci-log btsnoop_hci.log
 ```
 
 This imports the HCI log and:
@@ -482,7 +504,7 @@ Results are written to `knowledge/bluetooth.json`.
 ### Step 7: Generate Client Prompt
 
 ```bash
-iaet export smart-client-prompt --project my-device --language Kotlin
+prybar export smart-client-prompt --project my-device --language Kotlin
 ```
 
 For BLE projects, the smart-client-prompt produces an adaptive prompt focused on device communication: GATT service/characteristic access, byte encoding/decoding, command/response protocols, and (if applicable) L2CAP channel management.
@@ -490,14 +512,14 @@ For BLE projects, the smart-client-prompt produces an adaptive prompt focused on
 ### Step 8: Review in Dashboard
 
 ```bash
-iaet explore --db catalog.db --projects .iaet-projects
+prybar explore --db catalog.db --projects .prybar-projects
 ```
 
 ---
 
 ## Use Case 4: Agent-Driven Investigation
 
-IAET includes a team of specialist Claude Code sub-agents coordinated by a **Lead Investigator** agent. The system performs multi-round investigations autonomously, asking the human only for actions that require browser interaction or credential handling.
+Prybar includes a team of specialist Claude Code sub-agents coordinated by a **Lead Investigator** agent. The system performs multi-round investigations autonomously, asking the human only for actions that require browser interaction or credential handling.
 
 ### The Agent Team
 
@@ -546,8 +568,8 @@ The Lead Investigator operates autonomously. When given a target, it drives the 
 ### Starting an Investigation
 
 ```bash
-iaet project create --name my-target --url https://example.com --auth-required
-iaet investigate --project my-target
+prybar project create --name my-target --url https://example.com --auth-required
+prybar investigate --project my-target
 ```
 
 Then tell Claude Code: **"Investigate the project my-target"**
@@ -556,19 +578,19 @@ Then tell Claude Code: **"Investigate the project my-target"**
 
 Each round follows this sequence:
 
-1. **Lead writes a round plan** to `.iaet-projects/my-target/rounds/{NNN}-round/plan.json`
+1. **Lead writes a round plan** to `.prybar-projects/my-target/rounds/{NNN}-round/plan.json`
 2. **Capture-stage agents run in parallel** — network capture, cookie enumeration, crawler
 3. **Analysis-stage agents run in parallel** — JS analyzer, protocol analyzer, schema analyzer
 4. **Lead merges findings** into `knowledge/`
-5. **Lead runs correlation**: `iaet analyze correlate --project <name> --session-id <guid>`
+5. **Lead runs correlation**: `prybar analyze correlate --project <name> --session-id <guid>`
 6. **API Expert reviews** findings and predicts missing endpoints
-7. **Lead opens dashboard**: `iaet explore --db catalog.db --projects .iaet-projects`
+7. **Lead opens dashboard**: `prybar explore --db catalog.db --projects .prybar-projects`
 8. **Lead decides**: another round (if new endpoints found) or finalize
 
 Check round status at any time:
 
 ```bash
-iaet round status --project my-target
+prybar round status --project my-target
 ```
 
 ### Human-in-the-Loop Actions
@@ -583,8 +605,8 @@ The Lead Investigator will pause and ask you when:
 Store captured credentials for agent use:
 
 ```bash
-iaet secrets set --project my-target --key SESSION_COOKIE --value "..."
-iaet secrets set --project my-target --key CSRF_TOKEN --value "..."
+prybar secrets set --project my-target --key SESSION_COOKIE --value "..."
+prybar secrets set --project my-target --key CSRF_TOKEN --value "..."
 ```
 
 ### Finalization
@@ -593,18 +615,18 @@ When coverage is sufficient, the Lead dispatches:
 
 1. **Diagram Generator** — Mermaid sequence, data flow, state machine, and dependency diagrams in `output/`
 2. **Report Assembler** — all export formats in `output/`
-3. **Smart client prompt** — `iaet export smart-client-prompt --project <name>`
+3. **Smart client prompt** — `prybar export smart-client-prompt --project <name>`
 
 Then marks the project complete:
 
 ```bash
-iaet project complete --name my-target
+prybar project complete --name my-target
 ```
 
 To reopen for further investigation:
 
 ```bash
-iaet project rerun --name my-target
+prybar project rerun --name my-target
 ```
 
 ---
@@ -616,16 +638,16 @@ Start with a folder of program files and end with a document that says what the 
 ### Step 1: Create a Project
 
 ```bash
-iaet project create --name sdr --url file://sdr --target-type desktop
+prybar project create --name sdr --url file://sdr --target-type desktop
 ```
 
 ### Step 2: Analyze the Folder
 
 ```bash
-iaet native analyze --project sdr --app D:/tools/sdr --decompile
+prybar native analyze --project sdr --app D:/tools/sdr --decompile
 ```
 
-IAET reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it analyzes the native files, main programs first:
+Prybar reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it analyzes the native files, main programs first:
 
 ```
 Found 4 files in D:\tools\sdr: 4 native.
@@ -649,14 +671,14 @@ Links and junctions are not followed, so nothing outside the folder is read. The
 
 To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. A file that this run did not analyze (over `--max-files`, in use, or not reached) keeps its earlier results if its path and content are the same as before. If the file cannot be opened to compare the content, it keeps them only when the earlier run was over the same folder. They are marked as from an earlier run, with the reason. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
 
-`--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
+`--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `prybar native analyze` stops before it changes anything and names the file.
 
 Results are saved while the run goes on. If you stop it, the finished files stay, and the report, the prompt and the dashboard say that the analysis is incomplete. Run the same command again for the rest. Files of 32 MB and more are analyzed last, because they take long.
 
 ### Step 3: Write the Report
 
 ```bash
-iaet export native-report --project sdr
+prybar export native-report --project sdr
 ```
 
 This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
@@ -666,9 +688,9 @@ Values that look like credentials are replaced with `[REDACTED]`, in the report 
 ### Step 4: Look Closer
 
 ```bash
-iaet explore --projects .iaet-projects
-iaet native search   --project sdr --query tuner
-iaet native function --project sdr --name rtlsdr_set_center_freq
+prybar explore --projects .prybar-projects
+prybar native search   --project sdr --query tuner
+prybar native function --project sdr --name rtlsdr_set_center_freq
 ```
 
 `explore` needs no capture database for this. Open `http://localhost:9200/dashboard`, choose the project and open the **Native** tab. Select a file, search its functions, and select a function to read its pseudocode.
@@ -676,7 +698,7 @@ iaet native function --project sdr --name rtlsdr_set_center_freq
 ### Step 5: Generate a Client Prompt (Optional)
 
 ```bash
-iaet export smart-client-prompt --project sdr
+prybar export smart-client-prompt --project sdr
 ```
 
 The native part of the prompt is at most 40,000 characters. It ends with a list of what was left out.
@@ -710,12 +732,12 @@ Names, strings and pseudocode come from the analyzed file. Treat them as data, n
 1. Navigate to `chrome://extensions` in Chrome
 2. Enable **Developer mode**
 3. Click **Load unpacked**
-4. Select `extensions/iaet-capture/dist`
+4. Select `extensions/prybar-capture/dist`
 
 To rebuild after making changes:
 
 ```bash
-cd extensions/iaet-capture
+cd extensions/prybar-capture
 npm install
 npm run build
 ```
@@ -737,17 +759,17 @@ npm run build
 ### Exporting Captures
 
 **Export as file:**
-- Click **Export** in the popup — saves a `.iaet.json` file to your downloads folder
+- Click **Export** in the popup — saves a `.prybar.json` file to your downloads folder
 
-**Send directly to IAET:**
-- Start the import listener: `iaet import --listen --port 7474`
-- Click **Send to IAET** in the popup — the capture is imported immediately
+**Send directly to Prybar:**
+- Start the import listener: `prybar import --listen --port 7474`
+- Click **Send to Prybar** in the popup — the capture is imported immediately
 
-### The .iaet.json Format
+### The .prybar.json Format
 
 ```json
 {
-  "iaetVersion": "1.0",
+  "prybarVersion": "1.0",
   "exportedAt": "2026-03-31T12:00:00.000Z",
   "session": {
     "id": "<uuid>",
@@ -756,8 +778,8 @@ npm run build
     "startedAt": "...",
     "stoppedAt": "..."
   },
-  "requests": [ /* IaetRequest[] */ ],
-  "streams":  [ /* IaetStream[] */ ]
+  "requests": [ /* PrybarRequest[] */ ],
+  "streams":  [ /* PrybarStream[] */ ]
 }
 ```
 
@@ -767,24 +789,24 @@ See `docs/capture-format.md` for the complete schema specification.
 
 ## Dashboard
 
-### Dynamic Dashboard (iaet explore)
+### Dynamic Dashboard (prybar explore)
 
 The recommended way to view investigation results:
 
 ```bash
-iaet explore --db catalog.db --projects .iaet-projects
-iaet explore --db catalog.db --projects .iaet-projects --port 8080
+prybar explore --db catalog.db --projects .prybar-projects
+prybar explore --db catalog.db --projects .prybar-projects --port 8080
 ```
 
 Opens a local web server at `http://localhost:9200` (default) with:
 
-- **Project selector** — choose any project from the `.iaet-projects/` directory
+- **Project selector** — choose any project from the `.prybar-projects/` directory
 - **Endpoint table** — methods, paths, observation counts, schema status
 - **Stream summary** — WebSocket, SSE, WebRTC connections
 - **Swagger UI** — embedded OpenAPI spec browser for generated `api.yaml`
 - **Next Steps** — prioritized recommendations for improving coverage
 - **BLE profile** — service/characteristic inventory (for android projects)
-- **Report**: the document from `iaet export native-report`
+- **Report**: the document from `prybar export native-report`
 - **Native**: application files, and for each analyzed file its limitations, exports, imports by library, and searchable functions with pseudocode (shown when the project has native findings)
 
 The address of the page holds the project and the tab, so reload, Back and bookmarks work. With the keyboard, Tab reaches the row of tabs, the arrow keys, Home and End move in it, and Enter opens one.
@@ -795,14 +817,14 @@ Without a capture database the capture views are empty and the project data stil
 
 Archived projects are not offered in the selector.
 
-### Static Dashboard (iaet dashboard)
+### Static Dashboard (prybar dashboard)
 
 Generates a self-contained HTML file:
 
 ```bash
-iaet dashboard                                    # all projects → .iaet-projects/dashboard.html
-iaet dashboard --project my-target                # single project
-iaet dashboard --project my-target --open         # generate and open in browser
+prybar dashboard                                    # all projects → .prybar-projects/dashboard.html
+prybar dashboard --project my-target                # single project
+prybar dashboard --project my-target --open         # generate and open in browser
 ```
 
 Archived projects are left out, unless you name one with `--project`.
@@ -814,7 +836,7 @@ Credentials are hidden in the file, see [What is hidden](#what-is-hidden-and-wha
 If a project has a generated `output/api.yaml`, both the dynamic and static dashboards embed a Swagger UI for it. Generate the spec first:
 
 ```bash
-iaet export openapi --session-id <guid> --project my-target
+prybar export openapi --session-id <guid> --project my-target
 ```
 
 ---
@@ -823,31 +845,31 @@ iaet export openapi --session-id <guid> --project my-target
 
 Complete listing of all commands with their options.
 
-Every command exits with 0 when it did its work, and with 1 after an error. Errors are one line on standard error. A stack trace after `Unexpected error:` means a defect in IAET.
+Every command exits with 0 when it did its work, and with 1 after an error. Errors are one line on standard error. A stack trace after `Unexpected error:` means a defect in Prybar.
 
-### `iaet project`
+### `prybar project`
 
 ```bash
-iaet project create   --name <slug> --url <url>
+prybar project create   --name <slug> --url <url>
                       [--target-type web|android|desktop]
                       [--auth-required]
                       [--display-name <name>]
 
-iaet project list
+prybar project list
 
-iaet project status   --name <name>        # auto-detects status from captures/knowledge
+prybar project status   --name <name>        # auto-detects status from captures/knowledge
 
-iaet project archive  --name <name>
+prybar project archive  --name <name>
 
-iaet project complete --name <name>        # mark investigation as done
+prybar project complete --name <name>        # mark investigation as done
 
-iaet project rerun    --name <name>        # re-enable for further investigation
+prybar project rerun    --name <name>        # re-enable for further investigation
 ```
 
-### `iaet capture`
+### `prybar capture`
 
 ```bash
-iaet capture start    --target <name> --url <url> --session <name>
+prybar capture start    --target <name> --url <url> --session <name>
                       [--profile <browser-profile-name>]
                       [--headless]
                       [--capture-streams]          # default: enabled
@@ -855,70 +877,70 @@ iaet capture start    --target <name> --url <url> --session <name>
                       [--capture-duration <sec>]
                       [--capture-frames <n>]       # max frames per stream (default: 1000)
 
-iaet capture run      --recipe <path.ts> --session <name>
+prybar capture run      --recipe <path.ts> --session <name>
 ```
 
-### `iaet import`
+### `prybar import`
 
 ```bash
-iaet import --file <path.iaet.json>   [--project <name>]
-iaet import --listen                  [--port <n>]    # default: 7474
+prybar import --file <path.prybar.json>   [--project <name>]
+prybar import --listen                  [--port <n>]    # default: 7474
 ```
 
-The `--project` flag saves a compressed (`.iaet.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog. The project has to exist.
+The `--project` flag saves a compressed (`.prybar.json.gz`) archive copy in the project's `captures/` directory in addition to importing into the catalog. The project has to exist.
 
 The listener answers a repeated capture with status 200. In the response, `requestCount` is the number of requests in the capture, `newRequestCount` the number that were not in the catalog yet, and `differingRequestCount` the number of known ones with other content than the stored version.
 
-### `iaet catalog`
+### `prybar catalog`
 
 ```bash
-iaet catalog sessions
-iaet catalog endpoints  --session-id <guid>
+prybar catalog sessions
+prybar catalog endpoints  --session-id <guid>
 ```
 
-### `iaet streams`
+### `prybar streams`
 
 ```bash
-iaet streams list    --session-id <guid>
-iaet streams show    --stream-id <guid>
-iaet streams frames  --stream-id <guid>    # requires --capture-samples during capture
+prybar streams list    --session-id <guid>
+prybar streams show    --stream-id <guid>
+prybar streams frames  --stream-id <guid>    # requires --capture-samples during capture
 ```
 
-### `iaet schema`
+### `prybar schema`
 
 ```bash
-iaet schema infer  --session-id <guid> --endpoint "GET /api/path"
-iaet schema show   --session-id <guid> --endpoint "GET /api/path"
+prybar schema infer  --session-id <guid> --endpoint "GET /api/path"
+prybar schema show   --session-id <guid> --endpoint "GET /api/path"
                    --format <json|csharp|openapi>
 ```
 
-IAET automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from:
+Prybar automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from:
 - Value-type heuristics (timestamps, IDs, URLs, etc.)
 - Cross-endpoint correlation (shared values across responses)
 - ProtoFieldMapper (`.proto` field names from decompiled APK source)
 
-### `iaet replay`
+### `prybar replay`
 
 ```bash
-iaet replay run    --request-id <guid>  [--dry-run]
-iaet replay batch  --session-id <guid>  [--dry-run]
+prybar replay run    --request-id <guid>  [--dry-run]
+prybar replay batch  --session-id <guid>  [--dry-run]
 ```
 
 Rate limits: 10 requests/minute, 100 requests/day. Retries count. `batch` waits for the next minute when it reaches the per-minute limit, and exits 1 if any request could not be replayed. It skips requests whose URL is not http or https, such as `data:` URLs, and prints how many. Uses Polly for retry and circuit breaking. Only safe methods such as GET are retried, never POST, PUT, PATCH or DELETE.
 
-### `iaet export`
+### `prybar export`
 
 All standard export subcommands accept `--session-id <guid>` and optionally `--output <path>` or `--project <name>`:
 
 ```bash
-iaet export report              --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export html                --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export openapi             --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export postman             --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export csharp              --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export har                 --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export narrative           --session-id <guid>  [--output <path>]  [--project <name>]
-iaet export client-prompt       --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export report              --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export html                --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export openapi             --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export postman             --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export csharp              --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export har                 --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export narrative           --session-id <guid>  [--output <path>]  [--project <name>]
+prybar export client-prompt       --session-id <guid>  [--output <path>]  [--project <name>]
 ```
 
 When `--project` is specified (without `--output`), the export is written to the project's `output/` directory with a canonical filename.
@@ -926,7 +948,7 @@ When `--project` is specified (without `--output`), the export is written to the
 **Adaptive smart-client-prompt:**
 
 ```bash
-iaet export smart-client-prompt --project <name>  [--language <lang>]
+prybar export smart-client-prompt --project <name>  [--language <lang>]
 ```
 
 Reads the project's knowledge directory and generates an adaptive prompt for LLM-based client code generation. The prompt adapts to the project type:
@@ -938,27 +960,27 @@ Reads the project's knowledge directory and generates an adaptive prompt for LLM
 **Report about native code:**
 
 ```bash
-iaet export native-report --project <name>  [--output <path>]
+prybar export native-report --project <name>  [--output <path>]
 ```
 
 Writes a readable Markdown document from `knowledge/native-binaries.json` and `knowledge/app-inventory.json`, by default to `output/native-report.md` (`--output -` prints it). Values that look like credentials are hidden, but this cannot catch all of them, so read the document before you share it. Exits with code 1 when the project has no native findings.
 
 Default language is C#. Supported values include C#, Python, Kotlin, TypeScript, and others.
 
-### `iaet analyze`
+### `prybar analyze`
 
 ```bash
-iaet analyze correlate  --project <name>  --session-id <guid>
+prybar analyze correlate  --project <name>  --session-id <guid>
 ```
 
 Traces values across endpoints and streams to resolve protojson field names and discover data dependencies. Writes `knowledge/correlations.json`.
 
 There is one entry for each source position, consumer and context. `matches` counts how often a shared value was found there. `value` is one example for each source position; it is `null` in entries that share the position but not the example.
 
-### `iaet crawl`
+### `prybar crawl`
 
 ```bash
-iaet crawl --url <url>
+prybar crawl --url <url>
            [--target <name>]
            [--session <name>]
            [--max-depth <n>]
@@ -974,41 +996,41 @@ iaet crawl --url <url>
 
 Pages that cannot be loaded, or that redirect while they are being read, are listed under `FailedUrls` in the report.
 
-### `iaet apk`
+### `prybar apk`
 
 ```bash
-iaet apk decompile --project <name> --apk <path>
+prybar apk decompile --project <name> --apk <path>
                    [--jadx-path <path>]   # default: "jadx" on PATH
                    [--mapping <path>]     # ProGuard mapping.txt
 
-iaet apk analyze   --project <name>
+prybar apk analyze   --project <name>
                    [--trace-dataflow]     # trace network responses → UI bindings (Cronet support)
 
-iaet apk ble       --project <name>
+prybar apk ble       --project <name>
                    [--trace-dataflow]     # trace BLE characteristic values → UI bindings
                    [--hci-log <path>]     # btsnoop_hci.log for runtime BLE correlation
 ```
 
-**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.iaet-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). Entries with `"notFound": true` are no longer there. It leaves out their values. Check entries with `confidence` `low` in the source: they can be ordinary constants. Constants that only name something, such as `KEY_USER = "user"`, are not listed, but the command prints how many there were. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
+**`apk analyze`** writes `endpoints.json`, `permissions.json`, `network-security.json`, and `auth.json` to `.prybar-projects/<name>/knowledge/`. `auth.json` lists where likely credentials and auth headers are in the source (name, file, line). Entries with `"notFound": true` are no longer there. It leaves out their values. Check entries with `confidence` `low` in the source: they can be ordinary constants. Constants that only name something, such as `KEY_USER = "user"`, are not listed, but the command prints how many there were. Both `apk analyze` and `apk ble` merge into existing files instead of replacing them, and fail when there is no decompiled source.
 
-**`apk ble`** writes `bluetooth.json` to `.iaet-projects/<name>/knowledge/` containing:
+**`apk ble`** writes `bluetooth.json` to `.prybar-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID, or one in a file that never mentions GATT, a service or a characteristic. Diagrams and `export smart-client-prompt` do not count these as BLE. If there is nothing better, `export smart-client-prompt` prints how many it left out
 - GATT profile mapping (Bluetooth SIG standard profiles)
 - BLE data flow traces (characteristic → callback → UI mapping)
 - L2CAP dynamic channel protocol frames (from HCI log)
 - Command/response byte patterns
 
-Because results are merged, wrong UUIDs from an earlier IAET version stay in `bluetooth.json`. Delete them by hand, or delete the file and run `apk ble` again.
+Because results are merged, wrong UUIDs from an earlier Prybar version stay in `bluetooth.json`. Delete them by hand, or delete the file and run `apk ble` again.
 
-### `iaet native`
+### `prybar native`
 
 ```bash
-iaet native analyze  --project <name> [--binary <path>]... [--app <folder>] [--max-files <n>]
+prybar native analyze  --project <name> [--binary <path>]... [--app <folder>] [--max-files <n>]
                      [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
                      [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
                      [--language <ghidra-lang-id>] [--ghidra-timeout <minutes>]
-iaet native search   --project <name> --query <text> [--limit <n>]
-iaet native function --project <name> --name <function|0xaddress> [--binary <file>] [--zword-path <path>] [--zword-timeout <minutes>]
+prybar native search   --project <name> --query <text> [--limit <n>]
+prybar native function --project <name> --name <function|0xaddress> [--binary <file>] [--zword-path <path>] [--zword-timeout <minutes>]
 ```
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
@@ -1017,9 +1039,9 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 Each `--binary` file has one copy and one entry in the project:
 
-- The same source path replaces its own entry, for example after a rebuild. IAET says when the bytes changed.
+- The same source path replaces its own entry, for example after a rebuild. Prybar says when the bytes changed.
 - The same file name with the same bytes, wherever it is, uses the existing entry. When the first of these files changes later, it gets an entry of its own, so the shared one stays for the others.
-- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before IAET recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
+- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. Prybar prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before Prybar recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
 
 If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
 
@@ -1027,7 +1049,7 @@ Results are saved while a run goes on. If a run is stopped, also one over single
 
 Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update. Only one `--app` run can work on a project at a time; a second one stops at once.
 
-If no section or segment of a file is marked as code and it has no entry point, as in a DLL with only resources, a limitation says so. IAET does not look for code inside resources or data. That such a file yields no functions is not an error and records no question; an engine that breaks down on it is still reported.
+If no section or segment of a file is marked as code and it has no entry point, as in a DLL with only resources, a limitation says so. Prybar does not look for code inside resources or data. That such a file yields no functions is not an error and records no question; an engine that breaks down on it is still reported.
 
 Paths on your computer, such as the one of zword, are printed on the console but not written to the results. Exceptions are the folder of the application and the source paths of `--binary` files, which stay in `knowledge/`; the report and the prompt do not show them.
 
@@ -1036,82 +1058,82 @@ Paths on your computer, such as the one of zword, are printed on the console but
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
+| `zword`, `ghidra` | Only that engine. If it is not found, Prybar prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
 | `none` | Static analysis only |
 
-`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. An `IAET_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
+`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. A `PRYBAR_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
 
-Zword is located via `--zword-path`, `IAET_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. `search` looks only at stored data and names each binary whose data is incomplete.
+Zword is located via `--zword-path`, `PRYBAR_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. `search` looks only at stored data and names each binary whose data is incomplete.
 
-Ghidra is located via `--ghidra-path`, `IAET_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
+Ghidra is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
-### `iaet doctor`
+### `prybar doctor`
 
 ```bash
-iaet doctor [--json]
+prybar doctor [--json]
 ```
 
-Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python, zword and Ghidra, and lists which IAET capabilities each unlocks with an install hint for anything missing. It notes when zword is a version other than the tested one. Read-only.
+Probes dotnet, Java, jadx, apktool, Node, Playwright Chromium, Python, zword and Ghidra, and lists which Prybar capabilities each unlocks with an install hint for anything missing. It notes when zword is a version other than the tested one. Read-only.
 
-### `iaet cookies`
+### `prybar cookies`
 
 ```bash
-iaet cookies snapshot --project <name>               # list stored snapshots (does not create one)
-iaet cookies diff     --project <name>
+prybar cookies snapshot --project <name>               # list stored snapshots (does not create one)
+prybar cookies diff     --project <name>
                       --before <guid>
                       --after <guid>
-iaet cookies analyze  --project <name>               # lifecycle + rotation analysis
+prybar cookies analyze  --project <name>               # lifecycle + rotation analysis
 ```
 
-### `iaet secrets`
+### `prybar secrets`
 
 ```bash
-iaet secrets set   --project <name> --key <key> --value <value>
-iaet secrets get   --project <name> --key <key>
-iaet secrets list  --project <name>                  # shows keys only, values hidden
-iaet secrets audit --project <name>                  # says which values are too short to be removed from exports
+prybar secrets set   --project <name> --key <key> --value <value>
+prybar secrets get   --project <name> --key <key>
+prybar secrets list  --project <name>                  # shows keys only, values hidden
+prybar secrets audit --project <name>                  # says which values are too short to be removed from exports
 ```
 
 The project must exist. A name cannot contain `=` or a line break, or begin with `#`. A value can be any text.
 
-Secrets are stored in `.iaet-projects/<name>/.env.iaet`. This file is added to `.gitignore` automatically on first project creation.
+Secrets are stored in `.prybar-projects/<name>/.env.prybar`. This file is added to `.gitignore` automatically on first project creation.
 
-### `iaet round`
+### `prybar round`
 
 ```bash
-iaet round status  --project <name>
+prybar round status  --project <name>
 ```
 
 Shows the current round number, plan rationale, dispatch count, and received findings count.
 
-### `iaet dashboard`
+### `prybar dashboard`
 
 ```bash
-iaet dashboard                         # all projects (static HTML)
-iaet dashboard --project <name>        # single project (static HTML)
-iaet dashboard --project <name> --open # auto-open in browser
+prybar dashboard                         # all projects (static HTML)
+prybar dashboard --project <name>        # single project (static HTML)
+prybar dashboard --project <name> --open # auto-open in browser
 ```
 
-### `iaet explore`
+### `prybar explore`
 
 ```bash
-iaet explore --db catalog.db                                    # default port: 9200
-iaet explore --db catalog.db --port 8080
-iaet explore --db catalog.db --projects .iaet-projects          # with project data
-iaet explore --projects .iaet-projects                          # project data only
+prybar explore --db catalog.db                                    # default port: 9200
+prybar explore --db catalog.db --port 8080
+prybar explore --db catalog.db --projects .prybar-projects          # with project data
+prybar explore --projects .prybar-projects                          # project data only
 ```
 
-Without `--db`, IAET opens `catalog.db` in the current folder if it exists. When there is no database, or the given one is not found, it shows project data only and creates no file. The same happens with a file that is empty, is not a capture database or has tables of another version; the file is not changed. To update a database from an older version, run `iaet catalog sessions` in the folder that holds `catalog.db`. It stops with an error when the projects folder is missing as well.
+Without `--db`, Prybar opens `catalog.db` in the current folder if it exists. When there is no database, or the given one is not found, it shows project data only and creates no file. The same happens with a file that is empty, is not a capture database or has tables of another version; the file is not changed. To update a database from an older version, run `prybar catalog sessions` in the folder that holds `catalog.db`. It stops with an error when the projects folder is missing as well.
 
 The server answers only requests for `localhost`, `127.0.0.1` or `[::1]`. This keeps other websites from reading your captures through your browser.
 
-Starts the IAET Explorer web UI — a dynamic SPA for browsing sessions, endpoints, schemas, streams, project knowledge, and BLE profiles. Includes embedded Swagger UI for OpenAPI specs.
+Starts the Prybar Explorer web UI — a dynamic SPA for browsing sessions, endpoints, schemas, streams, project knowledge, and BLE profiles. Includes embedded Swagger UI for OpenAPI specs.
 
-### `iaet investigate`
+### `prybar investigate`
 
 ```bash
-iaet investigate                       # guided interactive wizard (no project)
-iaet investigate --project <name>      # agent-based workflow for a specific project
+prybar investigate                       # guided interactive wizard (no project)
+prybar investigate --project <name>      # agent-based workflow for a specific project
 ```
 
 Without `--project`: interactive menu-driven wizard (capture, analyze, export). With `--project`: sets up context for the Lead Investigator agent team.
@@ -1120,16 +1142,16 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
 
 ## Project Structure
 
-### `.iaet-projects/` Layout
+### `.prybar-projects/` Layout
 
 ```
-.iaet-projects/
+.prybar-projects/
   dashboard.html               <- root dashboard (all projects, static)
   my-target/
     project.json               <- project config (name, URL, target type, status)
-    .env.iaet                  <- secrets (gitignored, never committed)
+    .env.prybar                  <- secrets (gitignored, never committed)
     captures/
-      20260331-190108-capture.iaet.json.gz   <- compressed capture archives
+      20260331-190108-capture.prybar.json.gz   <- compressed capture archives
     rounds/
       001-round/
         plan.json              <- Lead Investigator's round plan
@@ -1191,36 +1213,36 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
 }
 ```
 
-Status is auto-detected from project contents when running `iaet project status`. Possible values: `created`, `investigating`, `complete`, `archived`.
+Status is auto-detected from project contents when running `prybar project status`. Possible values: `created`, `investigating`, `complete`, `archived`.
 
 ### Secrets Management
 
-Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, one per line. IAET's `secrets` commands manage this file.
+Secrets are stored in `.prybar-projects/<name>/.env.prybar` as `KEY=value` pairs, one per line. Prybar's `secrets` commands manage this file.
 
 - The file is added to `.gitignore` automatically when a project is created
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
 - A line break or a space at the end of a value is stored as `KEY=json:"..."`. Files from earlier versions load as before
-- Stored values are removed from all exports, see below. So storing a secret is the way to hide one that IAET does not recognize
+- Stored values are removed from all exports, see below. So storing a secret is the way to hide one that Prybar does not recognize
 
 ### What Is Hidden and What Is Not
 
-Everything that leaves IAET passes through one redaction: all `iaet export` formats, both client prompts, `iaet dashboard`, and the pages and API of `iaet explore`. The files on your disk are not changed. **`catalog.db`, `.iaet.json` files, `captures/` and `knowledge/` hold the raw data**, because replay needs the real values. Do not share them.
+Everything that leaves Prybar passes through one redaction: all `prybar export` formats, both client prompts, `prybar dashboard`, and the pages and API of `prybar explore`. The files on your disk are not changed. **`catalog.db`, `.prybar.json` files, `captures/` and `knowledge/` hold the raw data**, because replay needs the real values. Do not share them.
 
-This lowers the risk that a file gives away a secret. It does not replace reading the file: IAET recognizes names and forms, and does not understand what a text says.
+This lowers the risk that a file gives away a secret. It does not replace reading the file: Prybar recognizes names and forms, and does not understand what a text says.
 
 A value is hidden when
 
-- it is stored with `iaet secrets set` in any project under `.iaet-projects` of the current folder, also URL-encoded, JSON-escaped, HTML-escaped or in Base64
+- it is stored with `prybar secrets set` in any project under `.prybar-projects` of the current folder, also URL-encoded, JSON-escaped, HTML-escaped or in Base64
 - its name says so: `password`, `access_token`, `client_secret`, `csrf`, `session_id`, `pin`, `Authorization`, `Cookie` and similar names, in headers, URLs, JSON, forms, multipart, XML, HTML fields and server-sent events
 - it has a known form, such as a JWT, a private key, or a key of AWS, GitHub, Google, Slack or Stripe
-- it was hidden for one of these reasons elsewhere in the same session, has at least 12 characters and looks random. So an access token is also hidden in a path or in an array. For files of a project (`knowledge/`, `output/`), IAET looks in all sessions of the catalog. Without a catalog, only the other rules apply there
+- it was hidden for one of these reasons elsewhere in the same session, has at least 12 characters and looks random. So an access token is also hidden in a path or in an array. For files of a project (`knowledge/`, `output/`), Prybar looks in all sessions of the catalog. Without a catalog, only the other rules apply there
 - it is a long random part of a path (32 characters or more), or a code after a part such as `reset`, `verify`, `invite` or `activate`: digits (4 to 8), capitals, groups such as `WDJB-MJHT`, or letters and digits mixed (6 characters or more). A code of letters only is found when it has 8 or more and changes often between small and capital. Others look like words and stay, and so do groups in mixed case, such as `Ab3-dE9-xY2`
 
-Stored values have limits. Fewer than 4 characters, or only the address of a server such as `https://api.example.com`, are not looked for, and the export says how many that were. From a connection string such as `postgres://user:password@server/db`, the password is also looked for on its own. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types, Base64 or the name of a server.
+Stored values have limits. Fewer than 4 characters, or only the address of a server such as `https://api.example.com`, are not looked for, and the export says how many that were. From a connection string such as `postgres://user:password@server/db`, the password is also looked for on its own. A short value or a plain word (`prybar secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types, Base64 or the name of a server.
 
 In the **Native** tab, `native-report` and the native part of the smart prompt, stored and learned values are hidden, and what looks like a credential in texts and pseudocode.
 
-**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. IAET finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
+**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. Prybar finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
 
 | Where | What you see instead |
 |---|---|
@@ -1230,14 +1252,14 @@ In the **Native** tab, `native-report` and the native part of the smart prompt, 
 | Ids in a path, numbers in JSON | zeros. So a `0` can stand for a hidden number |
 | Content that is not text, such as protobuf | a sentence that says it was not searched |
 
-Names, JSON structure and types stay, and schemas are inferred from the real values. After each export, IAET prints how many places show that something was hidden.
+Names, JSON structure and types stay, and schemas are inferred from the real values. After each export, Prybar prints how many places show that something was hidden.
 
 **Not hidden:**
 
 - personal data, such as names, phone numbers, email addresses and messages
-- a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `iaet secrets set`
+- a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `prybar secrets set`
 - a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts
-- a second copy of a secret that does not look random. A GUID (often a session id), short groups such as `A1b2-C3d4-E5f6`, letters only, or a value that begins with `/` are hidden next to their name, but stay visible in other places. The same goes for the password inside `Authorization: Basic`, and for parts of other `Authorization` values. Store such a value with `iaet secrets set`
+- a second copy of a secret that does not look random. A GUID (often a session id), short groups such as `A1b2-C3d4-E5f6`, letters only, or a value that begins with `/` are hidden next to their name, but stay visible in other places. The same goes for the password inside `Authorization: Basic`, and for parts of other `Authorization` values. Store such a value with `prybar secrets set`
 - a one-time code under the plain name `code` in JSON, and one of 4 digits in a form. A number of up to 3 digits under `pin` stays too, because boards have pins
 - in best-effort text: a Markdown table or CSV file with a "Password" column, YAML lists, `curl -u name:password`, and "the session id is `x`"
 - what follows a mistake in JSON, such as `NaN`, is read as text too, so lists of tokens and objects with cookies can stay visible there
@@ -1245,20 +1267,20 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 - in the **Native** tab, `set("X-Api-Key", "x")` and `csrf = "x"` in pseudocode
 - names in other languages than English
 - a hash of 32, 40, 56, 64, 96 or 128 hex digits, or a GUID, in a path: these are nearly always ids
-- in `.env.iaet` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `iaet secrets set` for a secret that begins like that
-- what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), and log files in `logs/`
+- in `.env.prybar` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `prybar secrets set` for a secret that begins like that
+- what other commands print in the terminal (`prybar streams`, `prybar schema`, `prybar replay`), and log files in `logs/`
 
 A harmless value can be hidden too. **Read a file before you share it.**
 
 ### Capture Archival
 
-When you run `iaet import --project <name>`, the original `.iaet.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory, unless an identical capture is already there. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
+When you run `prybar import --project <name>`, the original `.prybar.json` file is compressed and saved as a timestamped `.gz` file under the project's `captures/` directory, unless an identical capture is already there. This lets you re-import or audit raw captures later without bloating the SQLite catalog.
 
 ---
 
 ## Data Stream Support
 
-IAET captures and catalogs non-HTTP data channels as `CapturedStream` objects with `StreamFrame` records:
+Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects with `StreamFrame` records:
 
 | Protocol | Value | Browser Extension | Playwright Capture |
 |----------|-------|-------------------|-------------------|
@@ -1271,7 +1293,7 @@ IAET captures and catalogs non-HTTP data channels as `CapturedStream` objects wi
 
 ### Protocol Analysis
 
-The `Iaet.ProtocolAnalysis` library provides deep analysis of captured streams:
+The `Prybar.ProtocolAnalysis` library provides deep analysis of captured streams:
 
 - **SipAnalyzer** — parses SIP-over-WebSocket signaling (INVITE, ACK, BYE, PRACK), extracts call metadata, codec negotiation, and SDP session descriptions
 - **WebRTC Session Reconstructor** — reconstructs full WebRTC sessions from SDP offers/answers and ICE candidates, identifies media tracks, DTLS parameters, and TURN/STUN server usage
@@ -1316,8 +1338,8 @@ Register adapters in DI alongside the core services. The catalog calls `Describe
 ## Legal & Ethical Guidelines
 
 - **Rate limiting** — introduce deliberate delays between automated actions; never hammer an endpoint.
-- **Credential handling**: `catalog.db`, `.iaet.json` files and `captures/` hold the raw traffic, passwords and tokens included. Only the Playwright capture leaves out a few headers (`Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens). The browser extension and `iaet import` leave out nothing. Exports, prompts, dashboards and the Explorer hide credentials when they are written or shown. See [What is hidden](#what-is-hidden-and-what-is-not).
+- **Credential handling**: `catalog.db`, `.prybar.json` files and `captures/` hold the raw traffic, passwords and tokens included. Only the Playwright capture leaves out a few headers (`Authorization`, `Cookie`, `Set-Cookie`, CSRF tokens). The browser extension and `prybar import` leave out nothing. Exports, prompts, dashboards and the Explorer hide credentials when they are written or shown. See [What is hidden](#what-is-hidden-and-what-is-not).
 - **Single-account research** — only use accounts you own or have explicit written permission to test.
-- **No credential publishing** — never commit capture databases, session files, `.env.iaet`, or logs that contain authentication material.
+- **No credential publishing** — never commit capture databases, session files, `.env.prybar`, or logs that contain authentication material.
 
-Use IAET only on systems you own or have explicit permission to test. Unauthorized access to computer systems is illegal in most jurisdictions.
+Use Prybar only on systems you own or have explicit permission to test. Unauthorized access to computer systems is illegal in most jurisdictions.

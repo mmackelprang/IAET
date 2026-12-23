@@ -1,8 +1,8 @@
-# IAET Capture Format (.iaet.json)
+# Prybar Capture Format (.prybar.json)
 
 Version: **1.0**
 
-`.iaet.json` is the portable interchange format for IAET capture data. It allows sessions to be exported from one machine and imported, replayed, or analyzed on another without access to the originating SQLite catalog.
+`.prybar.json` is the portable interchange format for Prybar capture data. It allows sessions to be exported from one machine and imported, replayed, or analyzed on another without access to the originating SQLite catalog.
 
 ---
 
@@ -10,7 +10,7 @@ Version: **1.0**
 
 - **Encoding**: UTF-8, no BOM.
 - **Credentials**: a capture file holds passwords and tokens, so do not share it. The Playwright capture replaces a few header values, the browser extension none. All header values that were redacted during capture appear as the literal string `"<REDACTED>"`. Consumers must treat any `<REDACTED>` value as absent data, not as an actual header value.
-- **Source identification**: The `session.capturedBy` field SHOULD contain the IAET version string that produced the file. Consumers use this to detect forward-compatibility issues.
+- **Source identification**: The `session.capturedBy` field SHOULD contain the Prybar version string that produced the file. Consumers use this to detect forward-compatibility issues.
 - **Timestamps**: All timestamps are ISO 8601 strings with UTC offset (`2025-03-26T14:00:00.000Z`).
 - **Optional fields**: Fields marked optional may be `null` or omitted entirely. Consumers must treat absent and `null` identically.
 
@@ -20,7 +20,7 @@ Version: **1.0**
 
 ```jsonc
 {
-  "iaetVersion": "1.0",          // Format version — always "1.0" for this spec
+  "prybarVersion": "1.0",          // Format version — always "1.0" for this spec
   "exportedAt": "<timestamp>",   // When this file was produced
   "session": { ... },            // Single session object
   "requests": [ ... ],           // Array of captured HTTP requests
@@ -40,7 +40,7 @@ Version: **1.0**
   "profile": "default",               // Browser profile name (optional)
   "startedAt": "<timestamp>",         // When capture started
   "stoppedAt": "<timestamp>",         // When capture stopped (optional; null if interrupted)
-  "capturedBy": "iaet/0.1.0"          // Producer identification string
+  "capturedBy": "prybar/0.1.0"          // Producer identification string
 }
 ```
 
@@ -108,6 +108,10 @@ Each element represents one data-stream channel:
 
 ---
 
+## Former name
+
+Files from before the rename from IAET are named `*.iaet.json` and have `iaetVersion` in place of `prybarVersion`. They are imported in the same way.
+
 ## Versioning
 
-If the format evolves, `iaetVersion` will be incremented. IAET importers SHOULD warn (but not fail) when reading a file whose `iaetVersion` is newer than the importer supports. Future versions will be additive where possible.
+If the format evolves, `prybarVersion` will be incremented. Prybar importers SHOULD warn (but not fail) when reading a file whose `prybarVersion` is newer than the importer supports. Future versions will be additive where possible.

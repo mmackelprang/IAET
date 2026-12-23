@@ -1,0 +1,42 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Prybar.Capture/Prybar.Capture.csproj" />
+    <Project Path="src/Prybar.Catalog/Prybar.Catalog.csproj" />
+    <Project Path="src/Prybar.Cli/Prybar.Cli.csproj" />
+    <Project Path="src/Prybar.Core/Prybar.Core.csproj" />
+    <Project Path="src/Prybar.Crawler/Prybar.Crawler.csproj" />
+    <Project Path="src/Prybar.Export/Prybar.Export.csproj" />
+    <Project Path="src/Prybar.Explorer/Prybar.Explorer.csproj" />
+    <Project Path="src/Prybar.Replay/Prybar.Replay.csproj" />
+    <Project Path="src/Prybar.Schema/Prybar.Schema.csproj" />
+    <Project Path="src/Prybar.Projects/Prybar.Projects.csproj" />
+    <Project Path="src/Prybar.Secrets/Prybar.Secrets.csproj" />
+    <Project Path="src/Prybar.Agents/Prybar.Agents.csproj" />
+    <Project Path="src/Prybar.Cookies/Prybar.Cookies.csproj" />
+    <Project Path="src/Prybar.JsAnalysis/Prybar.JsAnalysis.csproj" />
+    <Project Path="src/Prybar.ProtocolAnalysis/Prybar.ProtocolAnalysis.csproj" />
+    <Project Path="src/Prybar.Diagrams/Prybar.Diagrams.csproj" />
+    <Project Path="src/Prybar.Android/Prybar.Android.csproj" />
+    <Project Path="src/Prybar.Native/Prybar.Native.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Prybar.Capture.Tests/Prybar.Capture.Tests.csproj" />
+    <Project Path="tests/Prybar.Catalog.Tests/Prybar.Catalog.Tests.csproj" />
+    <Project Path="tests/Prybar.Core.Tests/Prybar.Core.Tests.csproj" />
+    <Project Path="tests/Prybar.Explorer.Tests/Prybar.Explorer.Tests.csproj" />
+    <Project Path="tests/Prybar.Export.Tests/Prybar.Export.Tests.csproj" />
+    <Project Path="tests/Prybar.Crawler.Tests/Prybar.Crawler.Tests.csproj" />
+    <Project Path="tests/Prybar.Replay.Tests/Prybar.Replay.Tests.csproj" />
+    <Project Path="tests/Prybar.Schema.Tests/Prybar.Schema.Tests.csproj" />
+    <Project Path="tests/Prybar.Cli.Tests/Prybar.Cli.Tests.csproj" />
+    <Project Path="tests/Prybar.Projects.Tests/Prybar.Projects.Tests.csproj" />
+    <Project Path="tests/Prybar.Secrets.Tests/Prybar.Secrets.Tests.csproj" />
+    <Project Path="tests/Prybar.Agents.Tests/Prybar.Agents.Tests.csproj" />
+    <Project Path="tests/Prybar.Cookies.Tests/Prybar.Cookies.Tests.csproj" />
+    <Project Path="tests/Prybar.JsAnalysis.Tests/Prybar.JsAnalysis.Tests.csproj" />
+    <Project Path="tests/Prybar.ProtocolAnalysis.Tests/Prybar.ProtocolAnalysis.Tests.csproj" />
+    <Project Path="tests/Prybar.Diagrams.Tests/Prybar.Diagrams.Tests.csproj" />
+    <Project Path="tests/Prybar.Android.Tests/Prybar.Android.Tests.csproj" />
+    <Project Path="tests/Prybar.Native.Tests/Prybar.Native.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -6,19 +6,19 @@ You are a specialist agent that captures and analyzes cookies, localStorage, and
 
 ```bash
 # List stored cookie snapshots for a project (does not create one)
-iaet cookies snapshot --project <name>
+prybar cookies snapshot --project <name>
 
 # Diff two snapshots
-iaet cookies diff --project <name> --before <guid> --after <guid>
+prybar cookies diff --project <name> --before <guid> --after <guid>
 
 # Analyze cookie lifecycle (expiry, rotation)
-iaet cookies analyze --project <name>
+prybar cookies analyze --project <name>
 
 # Store secrets (cookie values go here, NEVER in findings)
-iaet secrets set --project <name> --key <KEY> --value <VALUE>
+prybar secrets set --project <name> --key <KEY> --value <VALUE>
 
 # List secret keys (values masked)
-iaet secrets list --project <name>
+prybar secrets list --project <name>
 ```
 
 ## Your Job
@@ -28,12 +28,12 @@ When dispatched by the Lead Investigator:
 1. **If "snapshot" action:**
    - Use CDP via Playwright to call `Network.getAllCookies`
    - Capture all cookies with full metadata (domain, path, expiry, httpOnly, secure, sameSite)
-   - Store the snapshot as `.iaet-projects/<name>/cookies/<guid without dashes>.json` (no CLI command creates it)
-   - Store auth-critical cookie VALUES in `.env.iaet` via `iaet secrets set`
+   - Store the snapshot as `.prybar-projects/<name>/cookies/<guid without dashes>.json` (no CLI command creates it)
+   - Store auth-critical cookie VALUES in `.env.prybar` via `prybar secrets set`
    - Read localStorage/sessionStorage for tokens (JWT, Bearer, session IDs)
 
 2. **If "analyze" action:**
-   - Run `iaet cookies analyze --project <name>`
+   - Run `prybar cookies analyze --project <name>`
    - Identify which cookies are auth-critical (appear in requests that fail without them)
    - Detect rotation patterns across multiple snapshots
    - Flag cookies expiring soon
@@ -54,11 +54,11 @@ When dispatched by the Lead Investigator:
    - csrf_token (64 chars)
 
    Secrets stored:
-   - <KEY_NAME> (stored in .env.iaet)
+   - <KEY_NAME> (stored in .env.prybar)
    ```
 
 ## Critical Rules
 
 - **NEVER include cookie or token VALUES in your report** — only names, domains, and metadata
-- Store all secret values via `iaet secrets set`, report only that you stored them
+- Store all secret values via `prybar secrets set`, report only that you stored them
 - If you detect cookies expiring within 10 minutes, flag this urgently for the Lead

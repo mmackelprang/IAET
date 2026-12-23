@@ -152,7 +152,7 @@ class TestMain:
             json.dump(config, f)
 
     def test_all_projects_hides_archived_and_writes_to_the_projects_folder(self, tmp_path, monkeypatch):
-        root = os.path.join(str(tmp_path), '.iaet-projects')
+        root = os.path.join(str(tmp_path), '.prybar-projects')
         make_test_project(root, name='current-one')
         self._archive(make_test_project(root, name='old-one'))
         monkeypatch.chdir(tmp_path)

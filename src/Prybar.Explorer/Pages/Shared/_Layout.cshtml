@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] - Prybar Explorer</title>
+    <link rel="stylesheet" href="~/css/site.css" />
+</head>
+<body>
+    <nav class="navbar">
+        <a class="navbar-brand" href="/">Prybar Explorer</a>
+        <ul class="nav-links">
+            <li><a href="/">Sessions</a></li>
+            <li><a href="/dashboard">Dashboard</a></li>
+        </ul>
+    </nav>
+    <main class="container">
+        @RenderBody()
+    </main>
+    <footer class="footer">
+        <p>Prybar — opens up applications and documents the APIs inside</p>
+    </footer>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>

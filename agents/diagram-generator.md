@@ -4,9 +4,9 @@ You are a specialist agent that generates Mermaid diagrams from investigation fi
 
 ## Available Tools
 
-The IAET diagrams library provides:
+The Prybar diagrams library provides:
 ```csharp
-// Iaet.Diagrams namespace
+// Prybar.Diagrams namespace
 SequenceDiagramGenerator.Generate(title, requests)           // Request flow → sequence diagram
 DataFlowMapGenerator.Generate(title, requests)               // Service topology → flowchart
 StateMachineDiagramGenerator.Generate(stateMachineModel)     // Protocol states → stateDiagram
@@ -44,7 +44,7 @@ When dispatched by the Lead Investigator:
 
 3. **Add confidence annotations** to every diagram
 
-4. **Write diagrams** to `.iaet-projects/<project>/output/diagrams/`:
+4. **Write diagrams** to `.prybar-projects/<project>/output/diagrams/`:
    ```
    auth-flow.mmd
    call-signaling.mmd

@@ -17,13 +17,13 @@ jobs:
       - name: Restore tools
         run: dotnet tool restore
       - name: Restore
-        run: dotnet restore Iaet.slnx
+        run: dotnet restore Prybar.slnx
       - name: Build
-        run: dotnet build Iaet.slnx --no-restore -c Release
+        run: dotnet build Prybar.slnx --no-restore -c Release
       - name: Test
-        run: dotnet test Iaet.slnx --no-build -c Release --collect:"XPlat Code Coverage"
+        run: dotnet test Prybar.slnx --no-build -c Release --collect:"XPlat Code Coverage"
       - name: Pack
-        run: dotnet pack Iaet.slnx --no-build -c Release -o artifacts/
+        run: dotnet pack Prybar.slnx --no-build -c Release -o artifacts/
       - uses: actions/upload-artifact@v4
         with:
           name: nuget-packages

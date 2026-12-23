@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
+    <OutputType>Library</OutputType>
+    <!-- Razor Page models must be public for the framework; suppress CA1515 for this project -->
+    <NoWarn>$(NoWarn);CA1515</NoWarn>
+  </PropertyGroup>
+
+  <!-- Embed the static files as resources so they are available in global tool deployments -->
+  <ItemGroup>
+    <EmbeddedResource Include="wwwroot\dashboard.html" />
+    <EmbeddedResource Include="wwwroot\css\site.css" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.Catalog\Prybar.Catalog.csproj" />
+    <ProjectReference Include="..\Prybar.Schema\Prybar.Schema.csproj" />
+    <ProjectReference Include="..\Prybar.Replay\Prybar.Replay.csproj" />
+    <ProjectReference Include="..\Prybar.Export\Prybar.Export.csproj" />
+    <ProjectReference Include="..\Prybar.Native\Prybar.Native.csproj" />
+    <ProjectReference Include="..\Prybar.Projects\Prybar.Projects.csproj" />
+    <ProjectReference Include="..\Prybar.Secrets\Prybar.Secrets.csproj" />
+  </ItemGroup>
+
+</Project>

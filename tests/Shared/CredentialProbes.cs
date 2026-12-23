@@ -1,9 +1,9 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Iaet.Core.Models;
+using Prybar.Core.Models;
 
-namespace Iaet.Tests.Probes;
+namespace Prybar.Tests.Probes;
 
 /// <summary>A made-up credential in one place of a request.</summary>
 internal sealed record CredentialProbe(string Place, string Secret, CapturedRequest Request)
