@@ -22,10 +22,11 @@ public static partial class LibraryFingerprinter
     [GeneratedRegex(@"libcurl/(\d+\.\d+\.\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex CurlVersion();
 
-    [GeneratedRegex(@"SQLite version (\d+\.\d+\.\d+)|(\b3\.\d{1,2}\.\d{1,2}\b)(?=.*sqlite)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    // A text can hold many version numbers and never the name after them, so these two must not backtrack.
+    [GeneratedRegex(@"SQLite version (\d+\.\d+\.\d+)|(\b3\.\d{1,2}\.\d{1,2}\b).*sqlite", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking)]
     private static partial Regex SqliteVersion();
 
-    [GeneratedRegex(@"zlib (?:version )?(\d+\.\d+\.\d+)|\b(1\.[23]\.\d{1,2})\b(?=.*deflate)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"zlib (?:version )?(\d+\.\d+\.\d+)|\b(1\.[23]\.\d{1,2})\b.*deflate", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ZlibVersion();
 
     private static readonly Signature[] Signatures =

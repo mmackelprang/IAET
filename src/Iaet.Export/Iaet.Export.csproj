@@ -4,6 +4,7 @@
     <ProjectReference Include="..\Iaet.Core\Iaet.Core.csproj" />
     <ProjectReference Include="..\Iaet.Catalog\Iaet.Catalog.csproj" />
     <ProjectReference Include="..\Iaet.Schema\Iaet.Schema.csproj" />
+    <ProjectReference Include="..\Iaet.Native\Iaet.Native.csproj" />
   </ItemGroup>
 
 </Project>

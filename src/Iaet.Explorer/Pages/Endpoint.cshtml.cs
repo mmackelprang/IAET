@@ -37,7 +37,7 @@ public sealed class EndpointModel : PageModel
         Session = sessions.FirstOrDefault(s => s.Id == id);
         if (Session is null) return NotFound();
 
-        Sig = Uri.UnescapeDataString(sig);
+        Sig = EndpointSignature.Read(HttpContext, sig, segment: 2);
 
         var allRequests = await _catalog.GetRequestsBySessionAsync(id, ct).ConfigureAwait(false);
         Requests = allRequests

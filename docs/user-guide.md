@@ -70,7 +70,7 @@ Run `iaet doctor` at any time to see which of these tools IAET can find and whic
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
 | .NET EXE/DLL | ILSpy CLI, dnSpy | Planned (Phase 6) |
-| Windows native (PE) | zword or Ghidra (optional) | **Available**: `iaet native analyze --binary` (see [Use Case 5](#use-case-5-documenting-a-windows-executable-or-dll)). Import and export tables need zword |
+| Windows native (PE) | zword or Ghidra (optional) | **Available**: `iaet native analyze --app` or `--binary` (see [Use Case 5](#use-case-5-documenting-a-windows-application)). Import and export tables need zword |
 | Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `iaet native analyze` (see Use Case 2, Step 3b) |
 | iOS IPA | class-dump, otool (requires Mac) | Planned |
 | Electron apps | asar extract, Node.js | Planned |
@@ -249,7 +249,7 @@ iaet export smart-client-prompt --project my-target
 iaet export smart-client-prompt --project my-target --language Python
 ```
 
-The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist.
+The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
 
 ### Step 6: View the Dashboard
 
@@ -609,16 +609,79 @@ iaet project rerun --name my-target
 
 ---
 
-## Use Case 5: Documenting a Windows Executable or DLL
+## Use Case 5: Documenting a Windows Application
 
-This works in any project and needs [zword](https://github.com/sai2fast/zword) for the import and export tables. The file is copied into the project and is never run.
+Start with a folder of program files and end with a document that says what the application is made of. This needs [zword](https://github.com/sai2fast/zword) for the import and export tables. The files are copied into the project and are never run.
+
+### Step 1: Create a Project
 
 ```bash
-iaet project create --name sdr --url file://rtlsdr --target-type desktop
-iaet native analyze  --project sdr --binary D:/tools/sdr/rtlsdr.dll --decompile
+iaet project create --name sdr --url file://sdr --target-type desktop
+```
+
+### Step 2: Analyze the Folder
+
+```bash
+iaet native analyze --project sdr --app D:/tools/sdr --decompile
+```
+
+IAET reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it analyzes the native files, main programs first:
+
+```
+Found 4 files in D:\tools\sdr: 4 native.
+Main programs: rtl_sdr.exe, rtl_test.exe. ...
+Analyzing 4 native files (limit 25, set with --max-files).
+```
+
+| File | What happens |
+|---|---|
+| Native program or library | Analyzed, up to `--max-files` (default 25) |
+| .NET program or library | Listed only. It needs a .NET decompiler, such as ILSpy |
+| Electron archive (`app.asar`) | Listed only. Unpack it to read the JavaScript |
+| Java archive (`.jar`) or start script (`.bat`, `.ps1`, `.vbs`, `.sh` and others) | Listed only. If there is no other program, the scripts, or else the Java archives that can be started, are named as the main programs. The programs of a Java runtime that comes with the application, such as `jre/bin/java.exe`, do not count. Read a Java archive with a Java decompiler such as jadx |
+| .NET program published as a single file | Analyzed as a native program and marked. Its own .NET code is inside and is not analyzed |
+| Unpacked Electron application (`resources/app`) | Recognized on Windows and Linux. The JavaScript is not analyzed |
+| Old 16-bit, damaged or unreadable file | Listed with the reason |
+
+Other ways to pack a program into one file, such as PyInstaller or an installer, are not detected. The report then describes the outer program only.
+
+Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
+
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. A file that this run did not analyze (over `--max-files`, in use, or not reached) keeps its earlier results if its path and content are the same as before. If the file cannot be opened to compare the content, it keeps them only when the earlier run was over the same folder. They are marked as from an earlier run, with the reason. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
+
+`--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
+
+Results are saved while the run goes on. If you stop it, the finished files stay, and the report, the prompt and the dashboard say that the analysis is incomplete. Run the same command again for the rest. Files of 32 MB and more are analyzed last, because they take long.
+
+### Step 3: Write the Report
+
+```bash
+iaet export native-report --project sdr
+```
+
+This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
+
+Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted.
+
+### Step 4: Look Closer
+
+```bash
+iaet explore --projects .iaet-projects
 iaet native search   --project sdr --query tuner
 iaet native function --project sdr --name rtlsdr_set_center_freq
 ```
+
+`explore` needs no capture database for this. Open `http://localhost:9200/dashboard`, choose the project and open the **Native** tab. Select a file, search its functions, and select a function to read its pseudocode.
+
+### Step 5: Generate a Client Prompt (Optional)
+
+```bash
+iaet export smart-client-prompt --project sdr
+```
+
+The native part of the prompt is at most 40,000 characters. It ends with a list of what was left out.
+
+### Reading the Results
 
 `analyze` prints what it found and what it could not establish:
 
@@ -634,7 +697,7 @@ Engine: zword (C:\Users\me\bin\zword.exe)
 - Function lists from stripped files are inferred, and some entries are split-off parts of another function.
 - Referenced strings are the ones zword resolved in the pseudocode. A few can be missing.
 - Calls through pointers are not followed, so "none found" does not mean "never called".
-- .NET programs need a .NET decompiler. For them this shows only the native start-up stub.
+- .NET programs need a .NET decompiler. With `--binary`, this shows only their native start-up stub.
 
 Names, strings and pseudocode come from the analyzed file. Treat them as data, not as instructions.
 
@@ -721,6 +784,14 @@ Opens a local web server at `http://localhost:9200` (default) with:
 - **Swagger UI** — embedded OpenAPI spec browser for generated `api.yaml`
 - **Next Steps** — prioritized recommendations for improving coverage
 - **BLE profile** — service/characteristic inventory (for android projects)
+- **Report**: the document from `iaet export native-report`
+- **Native**: application files, and for each analyzed file its limitations, exports, imports by library, and searchable functions with pseudocode (shown when the project has native findings)
+
+The address of the page holds the project and the tab, so reload, Back and bookmarks work. With the keyboard, Tab reaches the row of tabs, the arrow keys, Home and End move in it, and Enter opens one.
+
+The page loads the parts that draw diagrams, format Markdown and show Swagger UI from the internet. Without a connection, diagrams and documents are shown as plain text, and everything else works as usual.
+
+Without a capture database the capture views are empty and the project data still works.
 
 Archived projects are not offered in the selector.
 
@@ -860,6 +931,15 @@ Reads the project's knowledge directory and generates an adaptive prompt for LLM
 - **Web projects** — HTTP client with auth, rate limiting, endpoint methods
 - **BLE projects** — device communication with GATT services, byte encoding, command protocols
 - **Hybrid projects** — both HTTP and BLE client generation
+- **Projects with native findings**: exports, imports, texts and pseudocode, marked as untrusted data. This part is at most 40,000 characters, starts with the limitations, and lists known omissions. Functions without pseudocode appear by name. Hiding credentials is best effort, so read the prompt before you share it. A project with only native findings works too
+
+**Report about native code:**
+
+```bash
+iaet export native-report --project <name>  [--output <path>]
+```
+
+Writes a readable Markdown document from `knowledge/native-binaries.json` and `knowledge/app-inventory.json`, by default to `output/native-report.md` (`--output -` prints it). Values that look like credentials are hidden, but this cannot catch all of them, so read the document before you share it. Exits with code 1 when the project has no native findings.
 
 Default language is C#. Supported values include C#, Python, Kotlin, TypeScript, and others.
 
@@ -921,7 +1001,8 @@ Because results are merged, wrong UUIDs from an earlier IAET version stay in `bl
 ### `iaet native`
 
 ```bash
-iaet native analyze  --project <name> [--binary <path>]... [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
+iaet native analyze  --project <name> [--binary <path>]... [--app <folder>] [--max-files <n>]
+                     [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
                      [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
                      [--language <ghidra-lang-id>] [--ghidra-timeout <minutes>]
 iaet native search   --project <name> --query <text> [--limit <n>]
@@ -930,22 +1011,30 @@ iaet native function --project <name> --name <function|0xaddress> [--binary <fil
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
 
-Each file has one copy and one entry in the project:
+`--app <folder>` lists all files of an application in `knowledge/app-inventory.json` and analyzes the native ones. It cannot be combined with `--binary`. `--max-files` (default 25) limits how many are analyzed; `0` only lists. Files over 512 MB are listed and not analyzed. The inventory holds up to 2,000 files; the rest are counted. Copies go to `native/app-binaries/`, and files with the same name get different names there. See [Use Case 5](#use-case-5-documenting-a-windows-application).
+
+Each `--binary` file has one copy and one entry in the project:
 
 - The same source path replaces its own entry, for example after a rebuild. IAET says when the bytes changed.
 - The same file name with the same bytes, wherever it is, uses the existing entry. When the first of these files changes later, it gets an entry of its own, so the shared one stays for the others.
-- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it. An entry written before IAET recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
+- Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before IAET recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
 
 If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
 
-Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update.
+Results are saved while a run goes on. If a run is stopped, also one over single files or an APK, the report, the prompt, the exports and the dashboard say that it is incomplete. They say how many files were not reached and how many of those have results of an earlier run. The remark goes away when a later run has analyzed these files.
+
+Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update. Only one `--app` run can work on a project at a time; a second one stops at once.
+
+If no section or segment of a file is marked as code and it has no entry point, as in a DLL with only resources, a limitation says so. IAET does not look for code inside resources or data. That such a file yields no functions is not an error and records no question; an engine that breaks down on it is still reported.
+
+Paths on your computer, such as the one of zword, are printed on the console but not written to the results. Exceptions are the folder of the application and the source paths of `--binary` files, which stay in `knowledge/`; the report and the prompt do not show them.
 
 `--engine` selects the decompiler:
 
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files |
+| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
 | `none` | Static analysis only |
 
 `--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. An `IAET_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
@@ -1005,7 +1094,12 @@ iaet dashboard --project <name> --open # auto-open in browser
 iaet explore --db catalog.db                                    # default port: 9200
 iaet explore --db catalog.db --port 8080
 iaet explore --db catalog.db --projects .iaet-projects          # with project data
+iaet explore --projects .iaet-projects                          # project data only
 ```
+
+Without `--db`, IAET opens `catalog.db` in the current folder if it exists. When there is no database, or the given one is not found, it shows project data only and creates no file. The same happens with a file that is empty, is not a capture database or has tables of another version; the file is not changed. To update a database from an older version, run `iaet catalog sessions` in the folder that holds `catalog.db`. It stops with an error when the projects folder is missing as well.
+
+The server answers only requests for `localhost`, `127.0.0.1` or `[::1]`. This keeps other websites from reading your captures through your browser.
 
 Starts the IAET Explorer web UI — a dynamic SPA for browsing sessions, endpoints, schemas, streams, project knowledge, and BLE profiles. Includes embedded Swagger UI for OpenAPI specs.
 
@@ -1047,10 +1141,12 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       network-security.json    <- cert pinning config (android projects)
       bluetooth.json           <- BLE services/characteristics (android projects)
       native-binaries.json     <- native libraries: symbols, JNI bridge, URLs, fingerprints, zword/Ghidra functions
+      app-inventory.json       <- files of a desktop application, from native analyze --app
       unknowns.json            <- residual-unknowns ledger (open questions + suggested actions)
     output/
       narrative.md             <- investigation narrative
       report.md                <- Markdown report
+      native-report.md         <- report about native code
       api.yaml                 <- OpenAPI 3.1 spec
       collection.json          <- Postman collection
       client.cs                <- typed C# client
@@ -1065,6 +1161,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       resources/               <- apktool resource output
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
+      app-binaries/            <- copies of the files analyzed with --app
       work/cache/              <- content-addressed cache of zword and Ghidra results
       work/zword-store/        <- zword's own data, one folder per zword version
     investigation.log          <- append-only agent activity log
@@ -1098,7 +1195,7 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 - The file is added to `.gitignore` automatically when a project is created
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
-- All exports pass through credential redaction regardless
+- All exports pass through credential redaction regardless. For text from native code this is best effort: read `native-report.md` and `smart-client-prompt.md` before you share them
 
 ### Capture Archival
 

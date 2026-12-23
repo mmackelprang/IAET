@@ -15,6 +15,7 @@ internal sealed class EngineRun(
     string artifact,
     string sha,
     BinaryFormat format,
+    byte[] image,
     NativeAnalysisOptions options,
     List<string> providers,
     List<Evidence> evidence,
@@ -22,10 +23,15 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "iaet native analyze --project <name> --decompile";
-    private const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
+    internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
     private readonly List<string> _zwordNotes = [];
+    private readonly List<EngineGap> _gaps = [];
+    private EngineOutcome _outcome;
+
+    /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
+    private bool _foundNothing;
     private readonly string _workDir = options.WorkDirectory ?? Path.Combine(Path.GetTempPath(), "iaet-native");
 
     public IReadOnlyList<NativeFunction> Functions { get; private set; } = [];
@@ -35,18 +41,48 @@ internal sealed class EngineRun(
     /// <summary>PE or Mach-O tables read by zword; null when none could be read.</summary>
     public ZwordTables? Tables { get; private set; }
 
+    /// <summary>Where the engines are on this computer.</summary>
+    public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
+
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps);
+
+    /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
+    private void AddGap(string limitation, string? reason)
+    {
+        limitations.Add(limitation);
+        _gaps.Add(new EngineGap(limitation, reason));
+    }
+
     public async Task ExecuteAsync(CancellationToken ct)
     {
         if (options.Engine == NativeEngine.None)
         {
-            limitations.Add("Functions, call graph and pseudocode were not looked for (--engine none).");
+            AddGap("Functions, call graph and pseudocode were not looked for (--engine none).", "they were not looked for (--engine none).");
             return;
         }
 
         var selection = NativeEngineSelection.Select(options);
+        EnginePaths = [selection.Zword?.ExecutablePath, selection.GhidraLauncher];
+        if (CodeCheck.HasNoCode(image, format))
+        {
+            // Zword still reads the tables: a library can consist of forwarded exports only.
+            var error = selection.Zword is null ? null : await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
+            if (Functions.Count > 0)
+                return;
+            _outcome = EngineOutcome.NoCode;
+            if (error is not null && !_foundNothing)
+            {
+                _outcome = EngineOutcome.Failed;
+                AddGap($"zword run failed: {error}", $"zword run failed: {error}");
+            }
+            AddGap(NativeBinaryAnalyzer.NoCode, NativeBinaryAnalyzer.NoCode);
+            return;
+        }
+
+        _outcome = EngineOutcome.Failed;
         if (selection.MissingEngine is not null)
         {
-            limitations.Add($"{selection.Error} Functions, call graph and pseudocode were not recovered.");
+            AddGap($"{selection.Error} Functions, call graph and pseudocode were not recovered.", selection.Error);
             AddUnknown($"{selection.MissingEngine}-missing", $"What does the native code in {_fileName} actually do? (no decompiler ran)", selection.MissingEngine,
                 $"{selection.Error} Then re-run `{AnalyzeCommand}`.");
             return;
@@ -58,13 +94,13 @@ internal sealed class EngineRun(
             zwordError = await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
             if (zwordError is null)
                 return;
-            limitations.Add($"zword run failed: {zwordError}");
+            AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
         }
 
         if (selection.GhidraLauncher is not null)
         {
             if (zwordError is not null)
-                limitations.Add("Fell back to Ghidra for functions because zword failed.");
+                AddGap("Fell back to Ghidra for functions because zword failed.", null);
             await RunGhidraAsync(selection.GhidraLauncher, ct).ConfigureAwait(false);
         }
         else if (zwordError is not null)
@@ -74,7 +110,9 @@ internal sealed class EngineRun(
         }
         else
         {
-            limitations.Add($"No decompiler ran ({(options.UseGhidra ? "zword and Ghidra not available" : "zword not available, Ghidra ruled out by --no-ghidra")}), so functions, call graph and pseudocode were not recovered.");
+            _outcome = EngineOutcome.NotRun;
+            var reason = $"No decompiler ran ({(options.UseGhidra ? "zword and Ghidra not available" : "zword not available, Ghidra ruled out by --no-ghidra")})";
+            AddGap(reason + ", so functions, call graph and pseudocode were not recovered.", reason);
             AddUnknown("decompiler-missing", $"What does the native code in {_fileName} actually do? (no decompiler ran)", "decompiler",
                 MissingDecompilerAction(options.UseGhidra));
         }
@@ -139,13 +177,16 @@ internal sealed class EngineRun(
         if (id != sha)
             return $"zword imported different bytes than IAET read (id {id})";
 
-        var (summary, sweep, sweepError) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
+        (var summary, var sweep, var sweepError, _foundNothing) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
         var imageId = summary?.ImageId ?? sha;
         if (sweep?.TotalFunctions == 0)
         {
+            _foundNothing = sweep.MalformedRows == 0;
             sweepError = $"the zword export has no readable function rows ({sweep.MalformedRows} malformed)";
             sweep = null;
         }
+        if (_foundNothing)
+            _outcome = EngineOutcome.NothingFound;
 
         if (format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
             await ReadTablesAsync(client, imageId, version, sweep, ct).ConfigureAwait(false);
@@ -167,7 +208,7 @@ internal sealed class EngineRun(
     /// Sweeps the binary, or reuses the exported file of an earlier sweep. The file does not depend on IAET's options,
     /// and exporting again from zword's store is much slower than the first sweep, so it is kept.
     /// </summary>
-    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error)> SweepAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
+    private async Task<(ZwordSweepSummary? Summary, ZwordSweep? Sweep, string? Error, bool FoundNothing)> SweepAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
     {
         var cache = new NativeAnalysisCache(Path.Combine(_workDir, "cache"));
         var key = NativeAnalysisCache.ComputeKey(sha, "zword-sweep", version, string.Empty);
@@ -180,7 +221,7 @@ internal sealed class EngineRun(
                 {
                     using var doc = JsonDocument.Parse(cached);
                     if (ZwordClient.ParseSweepSummary(doc.RootElement, sha) is { } reused)
-                        return (reused, ReadSweep(tsvPath), null);
+                        return (reused, ReadSweep(tsvPath), null, false);
                 }
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -190,16 +231,16 @@ internal sealed class EngineRun(
         }
 
         var fresh = Path.Combine(run.FullPath, "sweep.tsv");
-        var (summary, json, error) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
+        var (summary, json, error, foundNothing) = await client.SweepAsync(sha, fresh, ct).ConfigureAwait(false);
         if (summary is null)
-            return (null, null, error);
+            return (null, null, error, foundNothing);
         var sweep = ReadSweep(fresh);
         if (options.UseCache)
             await StoreSweepAsync(cache, key, fresh, tsvPath, summary, json, ct).ConfigureAwait(false);
-        return (summary, sweep, null);
+        return (summary, sweep, null, false);
     }
 
-    private ZwordSweep ReadSweep(string path) => ZwordSweepParser.ParseFile(path, options.MaxFunctions, options.Decompile);
+    private ZwordSweep ReadSweep(string path) => ZwordSweepParser.ParseFile(path, options.MaxFunctions, options.Decompile, image);
 
     private static async Task StoreSweepAsync(NativeAnalysisCache cache, string key, string fresh, string tsvPath, ZwordSweepSummary summary, string json, CancellationToken ct)
     {
@@ -293,7 +334,10 @@ internal sealed class EngineRun(
     {
         var ghidra = await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
         if (ghidra.Export is { Functions.Count: 0 })
+        {
+            _outcome = EngineOutcome.NothingFound;
             ghidra = new GhidraOutcome(null, false, "the export has no functions");
+        }
         if (ghidra.Export is not null)
         {
             providers.Add("ghidra");
@@ -308,7 +352,7 @@ internal sealed class EngineRun(
         }
         else
         {
-            limitations.Add($"Ghidra run failed: {ghidra.Error}");
+            AddGap($"Ghidra run failed: {ghidra.Error}", $"Ghidra run failed: {ghidra.Error}");
             AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
                 format == BinaryFormat.Unknown
                     ? FailureAction(null, string.Empty, string.Empty)

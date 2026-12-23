@@ -12,6 +12,8 @@
 - **Schema viewer** — inferred JSON Schema, C# record, and OpenAPI fragment tabs
 - **Replay** — one-click replay of any captured request with live diff results
 - **Export downloads** — download session data as Markdown report, HTML, OpenAPI YAML, Postman collection, C# client, or HAR
+- **Native tab** (dashboard): application files, exports, imports, and searchable functions with pseudocode
+- **Report tab** (dashboard): `output/native-report.md`, when it exists
 - **Streams viewer** — WebSocket, SSE, and other captured data stream details with frame history
 
 ## Usage
@@ -19,6 +21,9 @@
 ```bash
 # Launch with the CLI (default port 9200)
 iaet explore --db catalog.db
+
+# Project data only, without a capture database
+iaet explore --projects .iaet-projects
 
 # Use a custom port
 iaet explore --db catalog.db --port 8080
@@ -39,6 +44,10 @@ Then open `http://localhost:9200` in your browser.
 | POST | `/api/replay/{requestId}` | Replay a captured request |
 | GET | `/api/sessions/{id}/export/{format}` | Export (report/html/openapi/postman/csharp/har) |
 
+| GET | `/api/projects/{name}/native` | Application files, open questions and the list of analyzed files |
+| GET | `/api/projects/{name}/native/binary?path=` | One file, with its functions but without pseudocode |
+| GET | `/api/projects/{name}/native/function?path=&address=` | One function with pseudocode |
+
 ## Programmatic Use
 
 ```csharp
@@ -51,6 +60,6 @@ await app.RunAsync();
 The Explorer is an ASP.NET Core library (`OutputType=Library`) with:
 
 - `ExplorerApp.cs` — static `Build(dbPath, port)` factory
-- `Api/` — Minimal API endpoint registrations (SessionsApi, EndpointsApi, StreamsApi, SchemaApi, ReplayApi, ExportApi)
+- `Api/` — Minimal API endpoint registrations (SessionsApi, EndpointsApi, StreamsApi, SchemaApi, ReplayApi, ExportApi, ProjectsApi, NativeApi)
 - `Pages/` — Razor Pages UI (Index, Session, Endpoint, Streams)
 - `wwwroot/css/site.css` — minimal CSS

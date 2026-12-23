@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Projects;
@@ -10,7 +11,7 @@ namespace Iaet.Explorer.Api;
 /// <summary>
 /// Minimal API endpoints for project browsing and management.
 /// </summary>
-internal static class ProjectsApi
+internal static partial class ProjectsApi
 {
     internal static void Map(IEndpointRouteBuilder app)
     {
@@ -74,7 +75,7 @@ internal static class ProjectsApi
                 return Results.NotFound();
 
             var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-            return Results.Content(content, "application/json");
+            return Results.Content(SourcePath().Replace(content, "$1null"), "application/json");
         });
 
         // Get project output file (narrative.md, api.yaml, client-prompt.md, etc.)
@@ -130,10 +131,14 @@ internal static class ProjectsApi
         });
     }
 
+    /// <summary>Where a binary was copied from on this computer. Works on the text, so a damaged file is covered too.</summary>
+    [GeneratedRegex("""("sourcePath"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|\\?$)""", RegexOptions.IgnoreCase)]
+    private static partial Regex SourcePath();
+
     /// <summary>
     /// Validates that a file name does not contain path traversal characters.
     /// </summary>
-    private static bool IsValidFileName(string fileName) =>
+    internal static bool IsValidFileName(string fileName) =>
         ProjectNames.IsValid(fileName);
 
     /// <summary>Status update request body.</summary>

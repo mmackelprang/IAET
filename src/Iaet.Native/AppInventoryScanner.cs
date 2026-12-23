@@ -1,0 +1,328 @@
+using System.Diagnostics;
+using Iaet.Core.Models;
+
+namespace Iaet.Native;
+
+/// <summary>
+/// Lists the files of an application folder and picks the native ones to analyze. Links are never followed: a target
+/// inside the folder is met on its own path, and one outside does not belong to the application.
+/// </summary>
+public static class AppInventoryScanner
+{
+    public const int DefaultMaxFiles = 25;
+
+    /// <summary>Files are read into memory for the static analysis, so a larger one is only listed.</summary>
+    public const long MaxFileBytes = 512L * 1024 * 1024;
+
+    /// <summary>At most this many files are listed one by one; the counts always cover all of them.</summary>
+    public const int MaxListedFiles = 2000;
+
+    public const string MainSelection =
+        "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
+        "If there are none, start scripts count, and then Java archives that can be started. " +
+        "The programs of a Java runtime that comes with the application do not count. " +
+        "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
+        "This is a guess from the file layout, not something the application states.";
+
+    private static readonly string[] SupportingNames = ["unins", "setup", "install", "updat", "crash", "helper"];
+
+    // Runtime files that ship with many applications say little about this one, so they are analyzed last.
+    private static readonly string[] RuntimeNames =
+        ["api-ms-win-", "ext-ms-", "vcruntime", "msvcp", "msvcr", "ucrtbase", "concrt", "mfc1", "d3dcompiler", "libgcc", "libstdc++", "libwinpthread"];
+
+    /// <summary>Lists every file, in the order in which they should be analyzed and shown.</summary>
+    /// <param name="folder">The application folder. The folder itself may be a link.</param>
+    /// <param name="excludeDirectory">A directory below <paramref name="folder"/> to skip (IAET's own project data).</param>
+    /// <param name="ct">Cancels the scan.</param>
+    public static IReadOnlyList<AppFile> Scan(string folder, string? excludeDirectory, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        var exclude = excludeDirectory is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(excludeDirectory));
+        var files = new List<AppFile>();
+        var pending = new Stack<(string Directory, string Prefix)>([(root, string.Empty)]);
+        while (pending.TryPop(out var next))
+        {
+            ct.ThrowIfCancellationRequested();
+            var (directory, prefix) = next;
+            List<FileSystemInfo> entries;
+            try
+            {
+                entries = new DirectoryInfo(directory).EnumerateFileSystemInfos("*", new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }).ToList();
+            }
+            catch (Exception ex) when (directory != root && ex is (IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException))
+            {
+                files.Add(Unreadable(prefix.TrimEnd('/'), "folder could not be read"));
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                // The full name is not used for this, because the system changes some names in it, such as "nul" and "a.".
+                var path = prefix + entry.Name;
+                if (IsDeviceName(entry.Name))
+                    files.Add(Unreadable(path, "has the name of a Windows device, not opened"));
+                else if (OperatingSystem.IsWindows() && (entry.Name[^1] is '.' or ' '))
+                    files.Add(Unreadable(path, "its name ends with a dot or space, so Windows would open another file; not opened"));
+                else if (IsLink(entry))
+                    files.Add(Unreadable(path, DescribeLink(root, entry)));
+                else if (entry is FileInfo file)
+                    files.Add(Describe(path, file));
+                else if (entry.FullName.Equals(exclude, PathComparison))
+                    files.Add(Unreadable(path, "IAET project data, skipped"));
+                else
+                    pending.Push((entry.FullName, path + '/'));
+            }
+        }
+        return Order(files);
+    }
+
+    /// <summary>
+    /// Picks the first <paramref name="maxFiles"/> native files and gives each a file name of its own, because two
+    /// folders can hold files with the same name. All other native files get the reason they are left out.
+    /// </summary>
+    public static (IReadOnlyList<AppFile> Files, IReadOnlyList<(AppFile File, string CopyName)> Selected) Select(IReadOnlyList<AppFile> files, int maxFiles, IReadOnlyDictionary<string, string>? earlierNames = null)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var selected = new List<(AppFile, string)>();
+        // A file keeps the name of its copy, so its earlier results are found and no other file takes the name.
+        var names = earlierNames ?? new Dictionary<string, string>();
+        var taken = files.Select(f => names.GetValueOrDefault(f.Path)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = files.Select(file =>
+        {
+            if (file.Kind != AppFileKind.Native || file.NotAnalyzedReason is not null)
+                return file;
+            if (selected.Count >= maxFiles)
+                return file with { NotAnalyzedReason = $"over the limit of {maxFiles} files (raise --max-files)" };
+            selected.Add((file, names.TryGetValue(file.Path, out var name) ? name : UniqueName(file.Path, taken)));
+            return file;
+        }).ToList();
+        return (result, selected);
+    }
+
+    public static AppInventory Build(string folder, int maxFiles, IReadOnlyList<AppFile> files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        return new AppInventory
+        {
+            Folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),
+            MaxFiles = maxFiles,
+            MainSelection = MainSelection,
+            TotalFiles = files.Count,
+            KindCounts = files.GroupBy(f => f.Kind).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()),
+            NotAnalyzed = files.Where(f => f.AnalyzedAs is null)
+                .GroupBy(f => f.NotAnalyzedReason ?? "unknown", StringComparer.Ordinal)
+                .OrderByDescending(g => g.Count())
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal),
+            UnpackedElectronApp = FindUnpackedElectronApp(files),
+            Files = files.Take(MaxListedFiles).ToList(),
+            FilesNotListed = Math.Max(0, files.Count - MaxListedFiles),
+        };
+    }
+
+    /// <summary>True for a file that is there but could not be opened, which can be different a moment later.</summary>
+    public static bool IsUnreadableNow(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return file.Kind == AppFileKind.Unreadable && (file.NotAnalyzedReason == AccessDenied || file.NotAnalyzedReason?.StartsWith(NotReadable, StringComparison.Ordinal) == true);
+    }
+
+    private const string AccessDenied = "access denied";
+    private const string NotReadable = "could not be read";
+
+    public static bool IsProgram(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return file.Role?.EndsWith("program", StringComparison.Ordinal) == true;
+    }
+
+    /// <summary>
+    /// On Windows and Linux, Electron runs <c>resources/app</c> when there is no archive, and ships
+    /// <c>chrome_100_percent.pak</c> next to <c>resources</c>. Both together are a reliable sign. On macOS this is not detected.
+    /// </summary>
+    private static string? FindUnpackedElectronApp(IReadOnlyList<AppFile> files)
+    {
+        const string Package = "resources/app/package.json";
+        var paths = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return paths.Where(p => p.EndsWith(Package, StringComparison.OrdinalIgnoreCase))
+            .Where(p => paths.Contains(p[..^Package.Length] + "chrome_100_percent.pak"))
+            .Select(p => p[..p.LastIndexOf('/')])
+            .FirstOrDefault();
+    }
+
+    /// <summary>Opening such a name can reach a device instead of the file, and wait for it forever.</summary>
+    private static bool IsDeviceName(string name)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+        var stem = name.AsSpan(0, name.IndexOf('.', StringComparison.Ordinal) is var dot and >= 0 ? dot : name.Length).TrimEnd();
+        return DeviceNames.Contains(stem.ToString(), StringComparer.OrdinalIgnoreCase)
+            || (stem.Length == 4 && char.IsAsciiDigit(stem[3]) && (stem.StartsWith("com", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("lpt", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static readonly string[] DeviceNames = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+
+    /// <summary>Whether a path is the folder itself or lies inside it. Also right for a drive root, which ends with a separator.</summary>
+    public static bool IsInside(string folder, string path)
+    {
+        var relative = Path.GetRelativePath(folder, path);
+        return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
+    }
+
+    public static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    private static AppFile Unreadable(string path, string reason) =>
+        new() { Path = path, Kind = AppFileKind.Unreadable, NotAnalyzedReason = reason };
+
+    /// <summary>Other reparse points, such as cloud files, have no link target and are read as normal files.</summary>
+    private static bool IsLink(FileSystemInfo entry) =>
+        entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is not null;
+
+    private static string DescribeLink(string root, FileSystemInfo entry)
+    {
+        try
+        {
+            var target = entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+            return target is not null && IsInside(root, target)
+                ? "link to another place in this folder"
+                : "link that leads outside the folder, not followed";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "link that cannot be resolved, not followed";
+        }
+    }
+
+    private static AppFile Describe(string path, FileInfo info)
+    {
+        try
+        {
+            var size = info.Length;
+            // Also keeps pipes and sockets, which have no length, from being opened.
+            if (size == 0)
+                return new AppFile { Path = path, Kind = AppFileKind.Other, NotAnalyzedReason = AppFileClassifier.EmptyReason };
+
+            using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+            if (!stream.CanSeek)
+                return Unreadable(path, "not a regular file");
+            var found = AppFileClassifier.Classify(stream, info.Name);
+            var isBundle = found.Kind == AppFileKind.Native && size <= MaxFileBytes && found.Role?.EndsWith("program", StringComparison.Ordinal) == true
+                && AppFileClassifier.IsDotNetBundle(stream);
+            // The machine type of a .NET file does not say where it runs, so it is not shown.
+            var machine = found.Kind == AppFileKind.Native ? found.Detection : null;
+            return new AppFile
+            {
+                Path = path,
+                Kind = found.Kind,
+                SizeBytes = size,
+                Format = found.Detection?.Format,
+                Architecture = machine?.Architecture,
+                Bitness = machine?.Bitness,
+                Role = found.Role,
+                IsDotNetBundle = isBundle,
+                StatedAs = found.Detection?.Format == BinaryFormat.Pe ? ReadVersionInformation(info.FullName) : null,
+                NotAnalyzedReason = found.Reason ?? (size > MaxFileBytes ? $"larger than {MaxFileBytes / (1024 * 1024)} MB" : null),
+            };
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Unreadable(path, AccessDenied);
+        }
+        catch (IOException)
+        {
+            return Unreadable(path, NotReadable + " (in use, or a disk error)");
+        }
+#pragma warning disable CA1031 // One odd file must not end the scan of all the others.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return Unreadable(path, $"{NotReadable} ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>Reads the version resource; the file is not loaded as code. Outside Windows only .NET files give a result.</summary>
+    private static string? ReadVersionInformation(string path)
+    {
+        var version = FileVersionInfo.GetVersionInfo(path);
+        var parts = new[] { version.FileDescription, $"{version.ProductName} {version.ProductVersion}", version.CompanyName }
+            .Select(p => p?.Trim())
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Distinct(StringComparer.Ordinal);
+        var text = string.Join(", ", parts);
+        return text.Length switch { 0 => null, > 300 => text[..300], _ => text };
+    }
+
+    private static List<AppFile> Order(List<AppFile> files)
+    {
+        var paths = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The runtime starts a .dll only with this file next to it. Without one it is a library, whatever its header says.
+        bool HasRuntimeConfig(AppFile f) => paths.Contains(Path.ChangeExtension(f.Path, ".runtimeconfig.json"));
+        bool IsLibraryInUse(AppFile f) => f.Kind == AppFileKind.DotNet && f.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !HasRuntimeConfig(f);
+
+        List<AppFile> Startable(IReadOnlyList<AppFile> from)
+        {
+            var programs = from.Where(f => f.Kind is AppFileKind.Native or AppFileKind.DotNet && IsProgram(f)).ToList();
+            if (programs.Any(f => !IsLibraryInUse(f)))
+                programs.RemoveAll(IsLibraryInUse);
+            if (programs.Count == 0)
+                programs = from.Where(f => f.Kind == AppFileKind.Script).ToList();
+            return programs.Count > 0 ? programs : from.Where(f => f.Role == AppFileClassifier.JavaProgramRole).ToList();
+        }
+
+        var javaRuntimes = files.Where(f => f.Kind == AppFileKind.Native && Path.GetFileNameWithoutExtension(f.Path).Equals("java", StringComparison.OrdinalIgnoreCase)).Select(f => RuntimeFolder(f.Path)).ToHashSet(StringComparer.Ordinal);
+        var programs = Startable(files.Where(f => !javaRuntimes.Any(r => IsInJavaRuntime(f.Path, r))).ToList());
+        if (programs.Count == 0)
+            programs = Startable(files); // The folder is a Java runtime itself.
+        if (programs.Any(f => !IsSupporting(f)))
+            programs.RemoveAll(IsSupporting);
+        var depth = programs.Count == 0 ? 0 : programs.Min(Depth);
+        var main = programs.Where(f => Depth(f) == depth).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+
+        return files
+            .Select(f => main.Contains(f.Path) ? f with { IsMain = true } : f)
+            .OrderBy(f => f.IsMain ? 0 : 1)
+            .ThenBy(f => f.Kind switch { AppFileKind.Script or AppFileKind.Java => 1, AppFileKind.Unreadable => 2, AppFileKind.Other => 3, _ => 0 })
+            .ThenBy(f => f.IsMain && !HasRuntimeConfig(f) ? 1 : 0)
+            .ThenBy(f => IsProgram(f) ? 0 : 1)
+            .ThenBy(f => StartsWithAny(f, RuntimeNames) ? 1 : 0)
+            .ThenBy(Depth)
+            .ThenByDescending(f => f.IsMain ? f.SizeBytes : 0)
+            .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>The folder of a Java runtime by the path of its <c>java</c> program, with a slash at the end: <c>jre/</c> for <c>jre/bin/java</c>.</summary>
+    private static string RuntimeFolder(string java)
+    {
+        var folder = java[..(java.LastIndexOf('/') + 1)];
+        return folder.Equals("bin/", StringComparison.OrdinalIgnoreCase) || folder.EndsWith("/bin/", StringComparison.OrdinalIgnoreCase) ? folder[..^4] : folder;
+    }
+
+    /// <summary>A runtime at the top shares its folder with the application, so only its best known programs are told apart.</summary>
+    private static bool IsInJavaRuntime(string path, string runtime) => runtime.Length > 0
+        ? path.StartsWith(runtime, StringComparison.Ordinal)
+        : JavaPrograms.Contains(Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] JavaPrograms = ["java", "javaw", "keytool"];
+
+    private static int Depth(AppFile file) => file.Path.Count(c => c == '/');
+
+    private static bool IsSupporting(AppFile file) =>
+        SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase));
+
+    private static bool StartsWithAny(AppFile file, string[] prefixes) =>
+        prefixes.Any(p => Path.GetFileName(file.Path).StartsWith(p, StringComparison.OrdinalIgnoreCase));
+
+    private static string UniqueName(string path, HashSet<string> taken)
+    {
+        var name = Path.GetFileName(path);
+        if (taken.Add(name))
+            return name;
+        var withFolders = path.Replace('/', '_');
+        var candidate = withFolders.Length <= 120 ? withFolders : name;
+        for (var n = 2; !taken.Add(candidate); n++)
+            candidate = $"{Path.GetFileNameWithoutExtension(name)}_{n}{Path.GetExtension(name)}";
+        return candidate;
+    }
+}

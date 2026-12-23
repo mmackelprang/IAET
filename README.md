@@ -69,6 +69,8 @@ iaet explore --db catalog.db --projects .iaet-projects
 iaet doctor                                          # is zword / Ghidra / jadx / Playwright available?
 iaet native analyze --project my-device              # auto-discovers lib/<abi>/*.so from the decompiled APK
 iaet native analyze --project my-app --binary ./app.exe --decompile   # explicit binaries, with pseudocode
+iaet native analyze --project my-app --app "C:/Program Files/Vendor App" --decompile   # a whole application folder
+iaet export native-report --project my-app           # a readable document about the application
 iaet native search  --project my-device --query frequency
 iaet native function --project my-device --name Java_com_vendor_radio_NativeBridge_setFrequency
 ```
@@ -79,6 +81,8 @@ Static providers (ELF symbol tables, strings, URL/BLE-UUID extraction, JNI name 
 - **Ghidra** (`GHIDRA_INSTALL_DIR` or `--ghidra-path`): used when zword is not found or fails, or when you pass `--engine ghidra`.
 
 IAET installs neither, and the target binary is never run or changed.
+
+`iaet explore --projects .iaet-projects` shows the results in the Native tab. It needs no capture database. The [desktop walkthrough](docs/user-guide.md#use-case-5-documenting-a-windows-application) goes through all steps.
 
 ### Agent-driven investigation
 
@@ -99,6 +103,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Playwright-based capture** — CDP session recording with stream monitoring (WebSocket, SSE, WebRTC, HLS, DASH, gRPC-Web)
 - **Android APK analysis** — jadx decompilation, endpoint extraction, auth pattern detection, manifest permissions, network security config (cert pinning), network data flow tracing (Cronet support)
 - **Native binary analysis** — ELF/PE/Mach-O identification, ELF import/export tables, JNI bridge decoding (`Java_*` → `class.method`), URL and BLE UUID literals, library fingerprints (OpenSSL, protobuf, Flutter, ...), PE/Mach-O import and export tables through zword, functions and pseudocode through an optional zword or Ghidra engine, with a content-addressed cache
+- **Application inventory**: `iaet native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron archive or other, analyzes the native ones, and gives the reason for each file it did not analyze
 - **Evidence contract** — findings carry `observation | derivation | inference | unknown`, provider, artifact SHA-256, location, confidence and limitations; open questions are tracked in `knowledge/unknowns.json`
 - **Environment check** — `iaet doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword and Ghidra and lists which capabilities each unlocks
 - **BLE device analysis** — service/characteristic UUID discovery from decompiled source, L2CAP dynamic channel parsing for non-GATT devices, BLE data flow tracing (characteristic to UI mapping), HCI snoop log import for runtime correlation
@@ -108,8 +113,8 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **SQLite endpoint catalog** — persistent storage with automatic deduplication and observation counting
 - **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson with ProtoFieldMapper for name recovery from decompiled APK source
 - **HTTP replay** — field-level JSON diff, pluggable auth provider, rate limiting, Polly retry + circuit breaker, dry-run mode
-- **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, or hybrid)
-- **Dynamic dashboard** — `iaet explore --db catalog.db --projects .iaet-projects` serves a live SPA with project selection, Swagger UI, and next-steps recommendations
+- **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, hybrid or native), native-report
+- **Dynamic dashboard** — `iaet explore --db catalog.db --projects .iaet-projects` serves a live SPA with project selection, Native and Report tabs, Swagger UI, and next-steps recommendations. Without a capture database it shows project data only
 - **Static dashboard** — `iaet dashboard` generates a self-contained HTML overview
 - **Research state management** — `iaet project complete` and `iaet project rerun` for marking investigation lifecycle; auto-detect project status from captures and knowledge
 - **Canonical export filenames** — `--project` flag on export commands writes outputs to the project's `output/` directory with consistent names
@@ -189,7 +194,8 @@ iaet
 │   └── ble        --project <name>  [--trace-dataflow]  [--hci-log <path>]
 │
 ├── native
-│   ├── analyze   --project <name>  [--binary <path>]...  [--engine auto|zword|ghidra|none]
+│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]
+│   │             [--engine auto|zword|ghidra|none]
 │   │             [--zword-path <path>]  [--zword-timeout <minutes>]  [--ghidra-path <dir>]
 │   │             [--decompile]  [--max-functions <n>]  [--no-ghidra]  [--no-cache]
 │   │             [--language <ghidra-lang-id>]  [--ghidra-timeout <minutes>]
@@ -214,7 +220,7 @@ iaet
 │   └── status  --project <name>
 │
 ├── dashboard  [--project <name>]  [--open]
-├── explore    --db <path>  [--port <n>]  [--projects <path>]
+├── explore    [--db <path>]  [--port <n>]  [--projects <path>]
 └── investigate [--project <name>]
 ```
 

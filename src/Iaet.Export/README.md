@@ -51,6 +51,14 @@ that returns a string.
 | `CSharpClientGenerator` | Typed HTTP client | C# source |
 | `HarGenerator` | HTTP archive | HAR 1.2 JSON |
 
+Two more work from a project's native findings (`NativeKnowledge`) and need no session. They escape names and
+texts, because those come from the analyzed files.
+
+| Generator | Output | Format |
+|---|---|---|
+| `NativeReportGenerator` | Report about an application or its native files | Markdown |
+| `NativePromptSection` | Native part of the smart client prompt, limited in size | Markdown |
+
 ---
 
 ## DI Registration
@@ -88,4 +96,7 @@ iaet export csharp --session-id <guid> --output client.cs
 
 # HAR 1.2 HTTP archive
 iaet export har --session-id <guid> --output session.har
+
+# Report about native code (project knowledge, no session)
+iaet export native-report --project <name>   # redaction is best effort: read it before you share it
 ```

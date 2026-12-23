@@ -10,6 +10,7 @@ using Iaet.Core.Abstractions;
 using Iaet.Core.Utilities;
 using Iaet.Export;
 using Iaet.Export.Generators;
+using Iaet.Native;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -69,6 +70,7 @@ internal static class ExportCommand
             ctx => ClientPromptGenerator.Generate(ctx), "Client generation prompt"));
 
         exportCmd.Add(CreateSmartClientPromptCmd(services));
+        exportCmd.Add(CreateNativeReportCmd(services));
 
         return exportCmd;
     }
@@ -156,6 +158,55 @@ internal static class ExportCommand
         }
     }
 
+    private static Command CreateNativeReportCmd(IServiceProvider services)
+    {
+        var cmd = new Command("native-report", "Generate a readable Markdown document about the executables or application folder of a project");
+        var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
+        var outputOption = new Option<string?>("--output") { Description = "Output file path, or - for stdout (default: native-report.md in the project's output directory)" };
+        cmd.Add(projectOption);
+        cmd.Add(outputOption);
+
+        cmd.SetAction(async (parseResult, ct) =>
+        {
+            var project = parseResult.GetRequiredValue(projectOption);
+            var outputPath = parseResult.GetValue(outputOption);
+
+            using var scope = services.CreateScope();
+            var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
+            var config = await projectStore.LoadAsync(project, ct).ConfigureAwait(false);
+            if (config is null)
+            {
+                await Console.Error.WriteLineAsync($"Project '{project}' not found.").ConfigureAwait(false);
+                return 1;
+            }
+
+            var projectDir = projectStore.GetProjectDirectory(project);
+            var knowledge = await NativeKnowledge.LoadAsync(Path.Combine(projectDir, "knowledge"), ct).ConfigureAwait(false);
+            if (knowledge is null)
+                throw new CliException($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.");
+
+            var report = NativeReportGenerator.Generate(config.DisplayName, knowledge);
+            if (outputPath == "-")
+            {
+                Console.Write(report);
+                await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
+                return 0;
+            }
+            if (string.IsNullOrEmpty(outputPath))
+            {
+                Directory.CreateDirectory(Path.Combine(projectDir, "output"));
+                outputPath = Path.Combine(projectDir, "output", "native-report.md");
+            }
+            await File.WriteAllTextAsync(outputPath, report, ct).ConfigureAwait(false);
+            Console.WriteLine($"Native report written to {outputPath}");
+            await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
+            Console.WriteLine(NativeReportGenerator.RedactionNotice);
+            return 0;
+        });
+
+        return cmd;
+    }
+
     // ------------------------------------------------------------------
     // Smart client prompt — adapts to project type (web, BLE, or hybrid).
     // Reads knowledge files from the project directory, includes all relevant
@@ -198,7 +249,7 @@ internal static class ExportCommand
 
     private static Command CreateSmartClientPromptCmd(IServiceProvider services)
     {
-        var cmd = new Command("smart-client-prompt", "Generate adaptive client prompt from project knowledge (web, BLE, or hybrid)");
+        var cmd = new Command("smart-client-prompt", "Generate adaptive client prompt from project knowledge (web, BLE, native, or hybrid)");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var langOption = new Option<string>("--language") { Description = "Target language (e.g. C#, Python, Kotlin, TypeScript)", DefaultValueFactory = _ => "C#" };
         cmd.Add(projectOption);
@@ -242,16 +293,18 @@ internal static class ExportCommand
             var hasNetworkAnalysis = File.Exists(Path.Combine(knowledgeDir, "network-analysis.json"));
             var hasOpenApi = File.Exists(Path.Combine(outputDir, "api.yaml"));
 
+            var native = await NativeKnowledge.LoadAsync(knowledgeDir).ConfigureAwait(false);
+
             var leftOut = !hasBluetooth && unsureBle > 0
                 ? $"Left out {unsureBle} Bluetooth finding(s) with low confidence. Check them in {blePath} and correct \"confidence\" where they are right."
                 : null;
-            if (!hasBluetooth && !hasEndpoints && !hasOpenApi && leftOut is not null)
+            if (!hasBluetooth && !hasEndpoints && !hasOpenApi && native is null && leftOut is not null)
                 throw new CliException($"Nothing to write a prompt from. {leftOut}");
             if (leftOut is not null)
                 Console.WriteLine(leftOut);
 
-            if (!hasBluetooth && !hasEndpoints && !hasOpenApi)
-                throw new CliException("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, or import captures).");
+            if (!hasBluetooth && !hasEndpoints && !hasOpenApi && native is null)
+                throw new CliException("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, iaet native analyze, or import captures).");
 
             // Determine project type
             var isBle = hasBluetooth;
@@ -261,7 +314,7 @@ internal static class ExportCommand
                 (true, true) => "hybrid (REST API + BLE)",
                 (true, false) => "BLE device",
                 (false, true) => "REST API",
-                _ => "unknown",
+                _ => "native application",
             };
 
             var sb = new StringBuilder();
@@ -360,6 +413,9 @@ internal static class ExportCommand
                 sb.AppendLine();
             }
 
+            if (native is not null)
+                sb.AppendLine(NativePromptSection.Generate(native).TrimEnd().ReplaceLineEndings()).AppendLine();
+
             // === Requirements ===
             sb.AppendLine("## Client Requirements");
             sb.AppendLine();
@@ -382,6 +438,13 @@ internal static class ExportCommand
                 sb.AppendLine("- Typed request/response models for all endpoints");
             }
 
+            if (native is not null)
+            {
+                sb.AppendLine("- For native code: call only functions listed as exported, through the target language's native interface (P/Invoke, ctypes, JNI, ...)");
+                sb.AppendLine("- Mark every native parameter or return type that comes from pseudocode as unconfirmed, and list the calls whose signature is not known instead of guessing it");
+                sb.AppendLine("- If the application exports no functions, describe what a client could use (command line, files, network) and what evidence is missing");
+            }
+
             sb.AppendLine("- Proper error handling with typed exceptions");
             sb.AppendLine("- XML doc comments / docstrings on all public members");
             sb.AppendLine("- Follow idiomatic patterns for the target language");
@@ -391,8 +454,22 @@ internal static class ExportCommand
             var outputPath = Path.Combine(outputDir, "smart-client-prompt.md");
             await File.WriteAllTextAsync(outputPath, sb.ToString()).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
+            if (native is not null)
+            {
+                await WarnAboutProblemsAsync(native).ConfigureAwait(false);
+                Console.WriteLine(NativeReportGenerator.RedactionNotice);
+            }
         });
 
         return cmd;
+    }
+
+    /// <summary>The document states these too, but it is easy to miss there.</summary>
+    private static async Task WarnAboutProblemsAsync(NativeKnowledge knowledge)
+    {
+        foreach (var problem in knowledge.Problems)
+            await Console.Error.WriteLineAsync($"Warning: {TerminalText.Escape(problem)}").ConfigureAwait(false);
+        if (knowledge.Unfinished is { } unfinished)
+            await Console.Error.WriteLineAsync($"Warning: {unfinished}").ConfigureAwait(false);
     }
 }

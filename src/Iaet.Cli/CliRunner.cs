@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Net;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
 using Iaet.Crawler;
 using Iaet.Projects;
 using Microsoft.Data.Sqlite;
@@ -34,7 +35,7 @@ internal static class CliRunner
 #pragma warning restore CA1031
         {
             var expected = Describe(ex);
-            await error.WriteLineAsync(expected is not null ? $"Error: {expected}" : $"Unexpected error: {ex}").ConfigureAwait(false);
+            await error.WriteLineAsync(expected is not null ? $"Error: {TerminalText.Escape(expected, keepLines: true)}" : $"Unexpected error: {ex}").ConfigureAwait(false);
             return 1;
         }
     }

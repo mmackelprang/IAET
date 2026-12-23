@@ -91,16 +91,19 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
         return Str(reply, "binary_id") is { Length: 64 } id ? (id, null) : (null, "zword import returned no binary id");
     }
 
-    /// <summary>Decompiles every function into a new file at <paramref name="outputPath"/>.</summary>
-    public async Task<(ZwordSweepSummary? Summary, string Json, string? Error)> SweepAsync(string binaryId, string outputPath, CancellationToken ct = default)
+    /// <summary>
+    /// Decompiles every function into a new file at <paramref name="outputPath"/>. <c>FoundNothing</c> is true when
+    /// zword read the file and saw no place where a function could start, which it reports with exit code 1.
+    /// </summary>
+    public async Task<(ZwordSweepSummary? Summary, string Json, string? Error, bool FoundNothing)> SweepAsync(string binaryId, string outputPath, CancellationToken ct = default)
     {
         var (reply, error) = await QueryAsync(["sweep-export", "--output", outputPath, "--store", storeDirectory, "--", binaryId], ct).ConfigureAwait(false);
         if (error is not null)
-            return (null, string.Empty, error);
+            return (null, string.Empty, error, TryLong(reply, "candidate_count", out var candidates) && candidates == 0);
         var summary = ParseSweepSummary(reply, binaryId);
         return summary is not null && File.Exists(outputPath)
-            ? (summary, reply.GetRawText(), null)
-            : (null, string.Empty, $"zword sweep-export wrote no functions (status {Str(reply, "status") ?? "missing"})");
+            ? (summary, reply.GetRawText(), null, false)
+            : (null, string.Empty, $"zword sweep-export wrote no functions (status {Str(reply, "status") ?? "missing"})", false);
     }
 
     /// <summary>Returns null unless zword reports that it exported rows; an interrupted sweep has <c>exported: null</c>.</summary>
@@ -423,7 +426,7 @@ public sealed partial class ZwordClient(IZwordRunner runner, string storeDirecto
 
         return result.ExitCode == 0
             ? (reply, null)
-            : (default, $"zword {arguments[0]} exited with code {result.ExitCode}: {Str(reply, "message") ?? FirstLine(result.Stderr)}");
+            : (reply, $"zword {arguments[0]} exited with code {result.ExitCode}: {Str(reply, "message") ?? FirstLine(result.Stderr)}");
     }
 
     private static NativeSymbol PeImport(JsonElement row)

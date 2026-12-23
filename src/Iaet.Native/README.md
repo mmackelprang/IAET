@@ -6,5 +6,9 @@ and one optional decompiler engine. Zword reads PE and Mach-O import and export 
 pseudocode; Ghidra headless exports functions, call graphs and pseudocode. Both are located, never installed.
 The zword adapter is tested with zword 0.2.4.
 
+`AppInventoryScanner` lists the files of a desktop application by content (native, .NET, Electron archive,
+other) and picks the native ones to analyze. `NativeKnowledge` loads all native findings of a project for
+the exports and the dashboard.
+
 Every finding carries `Evidence` (provider, artifact hash, location, confidence, limitations) and
 open questions are recorded as `ResidualUnknown` entries rather than dropped.

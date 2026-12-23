@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Iaet.Core.Models;
 using Iaet.Native.Ghidra;
@@ -46,7 +47,7 @@ public sealed class ZwordAnalysisTests : IDisposable
         info.Exports[2].Type.Should().Be("unknown", "no function start is known at that address");
 
         info.Functions.Select(f => f.Name).Should().Equal("rtlsdr_open", "sub_180001100");
-        info.Functions[0].ReferencedStrings.Should().Equal("hello %d\\n");
+        info.Functions[0].ReferencedStrings.Should().Equal("hello %d\n");
         info.Functions[0].Pseudocode.Should().Contain("puts");
 
         info.Evidence.Where(e => e.Provider == "zword").Select(e => (e.Kind, e.Confidence)).Should().Equal(
@@ -107,8 +108,8 @@ public sealed class ZwordAnalysisTests : IDisposable
         kept.Unknowns.Should().BeEmpty();
         NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("zword");
         kept.Evidence.Where(e => e.Provider == "zword").Should().HaveCount(3).And.OnlyContain(e => e.Limitations.Any(l => l.Contains("earlier run", StringComparison.Ordinal)));
-        kept.Limitations.Should().OnlyHaveUniqueItems().And.Contain(l => l.Contains("Functions (2, by zword) are from an earlier run"))
-            .And.Contain(l => l.StartsWith("zword run failed")).And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
+        kept.Limitations.Should().OnlyHaveUniqueItems().And.ContainSingle(l => l.StartsWith("Functions (2, by zword) and import and export tables are from an earlier run")
+                && l.Contains("did not recover them again: zword run failed")).And.NotContain(l => l.StartsWith("zword run failed")).And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
 
         EarlierResults.Keep(first with { Sha256 = "other" }, bare).Should().BeSameAs(bare, "the bytes changed");
         EarlierResults.Keep(bare, first).Should().BeSameAs(first);
@@ -252,6 +253,94 @@ public sealed class ZwordAnalysisTests : IDisposable
     }
 
     [Fact]
+    public async Task File_without_code_is_no_failure_and_starts_no_ghidra()
+    {
+        await File.WriteAllBytesAsync(_pe, CodeCheckTests.Pe(sectionFlags: 0x4000_0040));
+
+        var info = await AnalyzeAsync(Options(FailingSweep(foundNothing: true)) with { GhidraPath = await SeedGhidraAsync() });
+
+        info.Engine!.Outcome.Should().Be(EngineOutcome.NoCode);
+        info.Functions.Should().BeEmpty();
+        info.Imports.Should().NotBeEmpty("zword still reads the tables");
+        info.Unknowns.Should().BeEmpty();
+        info.Limitations.Should().Contain(NativeBinaryAnalyzer.NoCode).And.NotContain(l => l.Contains("failed"));
+    }
+
+    [Theory]
+    [InlineData("sweep")]
+    [InlineData("import")]
+    [InlineData("version")]
+    public async Task Engine_that_breaks_down_on_a_file_without_code_is_reported(string part)
+    {
+        await File.WriteAllBytesAsync(_pe, CodeCheckTests.Pe(sectionFlags: 0x4000_0040));
+        var zword = part switch
+        {
+            "version" => new FakeZword().On("--version", string.Empty, exitCode: 3),
+            "import" => new FakeZword().On("--version", "zword 0.2.4").On("import", string.Empty, exitCode: 3),
+            _ => FailingSweep(),
+        };
+
+        var info = await AnalyzeAsync(Options(zword));
+
+        info.Engine!.Outcome.Should().Be(EngineOutcome.Failed);
+        info.Limitations.Should().Contain(NativeBinaryAnalyzer.NoCode).And.Contain(l => l.StartsWith("zword run failed"));
+    }
+
+    [Fact]
+    public async Task Functions_kept_from_before_are_not_contradicted()
+    {
+        var first = await AnalyzeAsync(Options(FakeZword.ForPe()));
+        await File.WriteAllBytesAsync(_pe, CodeCheckTests.Pe(sectionFlags: 0x4000_0040));
+        var now = await AnalyzeAsync(Options(FailingSweep(foundNothing: true)));
+
+        var kept = EarlierResults.Keep(first with { Sha256 = now.Sha256 }, now);
+
+        kept.Functions.Should().HaveCount(2);
+        kept.Limitations.Should().ContainSingle(l => l.Contains("did not recover them again.")).And.NotContain(l => l.Contains("marked as code"));
+    }
+
+    [Fact]
+    public async Task Pseudocode_survives_a_run_that_did_not_ask_for_it()
+    {
+        var first = await AnalyzeAsync(Options(FakeZword.ForPe()) with { Decompile = true });
+        var names = await AnalyzeAsync(Options(FakeZword.ForPe()));
+        names.Functions.Should().OnlyContain(f => f.Pseudocode == null);
+
+        // Twice, because it must survive the next run too.
+        var kept = EarlierResults.Keep(EarlierResults.Keep(first, names), names);
+
+        kept.Functions.Should().BeEquivalentTo(first.Functions);
+        kept.Limitations.Should().ContainSingle(l => l.Contains("pseudocode of 2 of 2 functions is from an earlier run")).And.NotContain(l => l.Contains("not exported"));
+        EarlierResults.Keep(first with { Sha256 = "other" }, names).Should().BeSameAs(names);
+    }
+
+    [Fact]
+    public async Task Paths_of_this_computer_are_only_in_the_messages_for_the_console()
+    {
+        const string folder = "C:/Users/jane.doe/secret folder";
+        var missing = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Zword, ZwordPath = folder + "/zword" });
+        var ghidra = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Ghidra, GhidraPath = folder + "/ghidra" });
+        var broken = await AnalyzeAsync(Options(new FakeZword().On("--version", "zword 0.2.4").On("import", string.Empty, exitCode: 2, stderr: $"cannot open {folder}/a.dll: denied")));
+
+        foreach (var info in new[] { missing, ghidra, broken })
+        {
+            JsonSerializer.Serialize(info, NativeBinaryAnalyzer.JsonOptions).Should().NotContain("jane").And.NotContain("secret").And.Contain("local path");
+            info.Engine!.FullMessages.Values.Should().Contain(m => m.Contains(folder));
+            info.Engine.Gaps.Should().OnlyContain(g => info.Limitations.Contains(g.Limitation));
+        }
+    }
+
+    [Fact]
+    public async Task Engine_outcome_tells_an_empty_result_from_a_breakdown()
+    {
+        (await AnalyzeAsync(Options(FakeZword.ForPe()))).Engine!.Outcome.Should().Be(EngineOutcome.FunctionsFound);
+        (await AnalyzeAsync(Options(FailingSweep()) with { UseCache = false })).Engine!.Outcome.Should().Be(EngineOutcome.Failed);
+        (await AnalyzeAsync(Options(FailingSweep(foundNothing: true)) with { UseCache = false })).Engine!.Outcome.Should().Be(EngineOutcome.NothingFound);
+        (await AnalyzeAsync(Options(null) with { Engine = NativeEngine.Ghidra, GhidraPath = await SeedGhidraAsync("""{"functionCount":0,"functions":[]}""") }))
+            .Engine!.Outcome.Should().Be(EngineOutcome.NothingFound);
+    }
+
+    [Fact]
     public async Task Failed_zword_falls_back_to_ghidra_under_auto_but_not_when_named()
     {
         var options = Options(FailingSweep()) with { GhidraPath = await SeedGhidraAsync() };
@@ -326,9 +415,11 @@ public sealed class ZwordAnalysisTests : IDisposable
         info.Unknowns.Should().Contain(u => u.Id == "zword-failed-radio.dll");
     }
 
-    private static FakeZword FailingSweep() => new FakeZword()
+    private static FakeZword FailingSweep(bool foundNothing = false) => new FakeZword()
         .On("--version", "zword 0.2.4")
-        .On("sweep-export", """{"exported":null,"message":"discovery unsupported","status":"unsupported"}""", exitCode: 1)
+        .On("sweep-export", foundNothing
+            ? """{"candidate_count":0,"exported":null,"message":"discovery unsupported and found no function candidates","status":"unsupported"}"""
+            : """{"exported":null,"message":"discovery unsupported","status":"unsupported"}""", exitCode: 1)
         .On("pe-imports", """{"status":"complete","next_offset":null,"records":[{"library":{"text":"KERNEL32.dll"},"name":{"text":"Sleep"}}]}""")
         .On("pe-delay-imports", FakeZword.EmptyPage)
         .On("pe-exports", FakeZword.EmptyPage);

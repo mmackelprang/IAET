@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Iaet.Core.Models;
 
 public enum BinaryFormat
@@ -115,4 +117,8 @@ public sealed record NativeBinaryInfo
     public IReadOnlyList<Evidence> Evidence { get; init; } = [];
     public IReadOnlyList<ResidualUnknown> Unknowns { get; init; } = [];
     public IReadOnlyList<string> Limitations { get; init; } = [];
+
+    /// <summary>Set by the run that analyzed the file, never read from knowledge.</summary>
+    [JsonIgnore]
+    public EngineReport? Engine { get; init; }
 }
