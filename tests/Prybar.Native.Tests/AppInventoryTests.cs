@@ -470,4 +470,26 @@ public sealed class AppInventoryTests : IDisposable
         process.WaitForExit();
         process.ExitCode.Should().Be(0);
     }
+
+    [Fact]
+    public void Tools_that_come_along_are_not_main_programs()
+    {
+        Put("AudioConverter.exe", Pe());
+        Put("ffmpeg64.exe", Pe(length: 90_000));
+        Put("ffmpeg.exe", Pe(length: 90_000));
+        Put("7zFM.exe", Pe());
+
+        AppInventoryScanner.Scan(Root, null).Where(f => f.IsMain).Select(f => f.Path).Should().BeEquivalentTo("AudioConverter.exe", "7zFM.exe");
+
+        File.Delete(Path.Combine(Root, "AudioConverter.exe"));
+        File.Delete(Path.Combine(Root, "7zFM.exe"));
+        AppInventoryScanner.Scan(Root, null).Count(f => f.IsMain).Should().Be(2, "here the tools are the application");
+    }
+
+    [Fact]
+    public void A_damaged_archive_is_told_from_other_files()
+    {
+        Classify([1, 2, 3, 4], "app.asar").Reason.Should().Be(AppFileClassifier.DamagedArchiveReason);
+        Classify([1, 2, 3, 4], "app.dat").Reason.Should().Be(AppFileClassifier.NotCodeReason);
+    }
 }

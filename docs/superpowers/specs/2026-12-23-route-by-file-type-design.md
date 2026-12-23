@@ -91,3 +91,15 @@ Everything over a limit is counted in the limitations.
 Java, scripts, V8 snapshots and compiled JavaScript; packages in `node_modules` and scripts in `app.asar.unpacked` (counted);
 GraphQL and configuration values, which have no place in this store; running `prybar apk` automatically, because a project
 holds one APK and the run would replace it; unpacked Electron applications on macOS; `--binary` with a .NET file.
+
+## Changes after the acceptance test
+
+- Packed programs: the order is main assembly, own libraries (type in `.deps.json`, company, first part of the name), others,
+  well-known and package libraries; within a group by distance over references. `contents.json` next to the source holds what
+  was read and what was not. A higher `--max-packed` unpacks again only when something was over the limit.
+- Costura: the resources `costura*.dll.compressed` are unpacked within limits (64 MB each, 256 MB together) and then
+  handled like the files of a bundle. Only simple names become files.
+- Paths in a file with HTTP code count as sent to a server when the name of the variable or method around them says so. They
+  are inferences with low confidence and have no method.
+- Saving is delayed by at most five seconds after a slow save, and happens while the next file is analyzed.
+- `ilspycmd` always gets `--disable-updatecheck`, unless it refuses the option.

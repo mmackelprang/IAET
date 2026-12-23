@@ -34,7 +34,7 @@ prybar export native-report --project <project>
 
 `native analyze` writes:
 - `knowledge/native-binaries.json` — per binary: format, architecture, ABI, needed libraries, imports, exports, JNI bindings (`Java_*` symbols decoded to `class.method`), URL literals, BLE UUIDs, library fingerprints (OpenSSL, protobuf, Flutter, ...), functions from zword or Ghidra (when available), plus `evidence`, `unknowns` and `limitations`. `kind` says what an entry is. Entries of kind `dotNet` have `types`, P/Invoke calls as `imports` with `declaredBy`, and `sourceFolder`. In .NET and Electron entries, `urls` have `httpMethod`, `sourceFile` and `lineNumber`
-- `native/source/<file>/` (with `--app` and ilspycmd): C# source of .NET files. Never build it
+- `native/source/<file>/` (with `--app` and ilspycmd): C# source of .NET files. In a packed program, `source/<library>/`; `unreadLibraries` in the results names what was not read (raise `--max-packed`). Never build it
 - `knowledge/app-inventory.json` (with `--app`): every file with its kind (`native`, `dotNet`, `electronArchive`, `electronFolder`, `android`, `java`, `script`, `other`, `unreadable`), which ones look like main programs, which analyzer read a file (`analyzedBy`) or why none did, and `isUnfinished` when the run was stopped
 - `knowledge/unknowns.json` — the residual-unknowns ledger (merged; hand-resolved entries are preserved)
 - `output/diagrams/jni-bridge.mmd` — Java ↔ native bridge diagram when JNI bindings exist

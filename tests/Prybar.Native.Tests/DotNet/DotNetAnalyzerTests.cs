@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -147,9 +148,10 @@ public sealed class DotNetAnalyzerTests : IDisposable
         info.Types.Should().NotBeEmpty();
         info.Imports[0].Name.Should().Be("k");
         info.Urls.Should().Contain(u => u.HttpMethod == "GET" && u.SourceFile == "Shop/Client.cs");
-        info.Limitations.Should().StartWith("old").And.Contain(l => l.StartsWith("2 of the 3 libraries packed inside were not read"));
+        info.Limitations.Should().StartWith("old").And.Contain(l => l.StartsWith("1 files packed inside were not read, because they are parts of .NET")).And.Contain(l => l.Contains("not read (native code or damaged): native.dll"));
+        info.UnreadLibraries.Should().Equal("native.dll");
         ilspy.Runs.Should().HaveCount(3);
-        (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, native.Path), native, options)).Should().BeEquivalentTo(info);
+        (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, native.Path), native, options)).Should().BeEquivalentTo(info, o => o.Excluding(i => i.Unknowns));
         ilspy.Runs.Should().HaveCount(3, "the second run uses the stored source");
     }
 
@@ -256,7 +258,9 @@ public sealed class DotNetAnalyzerTests : IDisposable
     }
 
     /// <summary>An assembly that refers to others by these names.</summary>
-    private static byte[] AssemblyWith(params string[] references)
+    private static byte[] AssemblyWith(params string[] references) => AssemblyWith([], references);
+
+    private static byte[] AssemblyWith(Dictionary<string, byte[]> resources, params string[] references)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString("m.dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
@@ -264,8 +268,15 @@ public sealed class DotNetAnalyzerTests : IDisposable
         metadata.AddTypeDefinition(default, default, metadata.GetOrAddString("<Module>"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         foreach (var name in references)
             metadata.AddAssemblyReference(metadata.GetOrAddString(name), new Version(1, 0), default, default, 0, default);
+        var data = new BlobBuilder();
+        foreach (var (name, content) in resources)
+        {
+            metadata.AddManifestResource(ManifestResourceAttributes.Private, metadata.GetOrAddString(name), default, (uint)data.Count);
+            data.WriteInt32(content.Length);
+            data.WriteBytes(content);
+        }
         var image = new BlobBuilder();
-        new ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), new MetadataRootBuilder(metadata), new BlobBuilder()).Serialize(image);
+        new ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), new MetadataRootBuilder(metadata), new BlobBuilder(), managedResources: resources.Count == 0 ? null : data).Serialize(image);
         return image.ToArray();
     }
 
@@ -397,10 +408,124 @@ public sealed class DotNetAnalyzerTests : IDisposable
     [InlineData("a.")]
     [InlineData("a<")]
     [InlineData("\"http://abc")]
+    [InlineData("url_")]
+    [InlineData("api(a, ")]
+    [InlineData("new Uri(aaaa")]
     public void Time_grows_with_the_length_of_a_line(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
         LinearTime.Check(part, text => _ = CSharpHttpExtractor.Extract("using System.Net.Http;" + text, "a.cs").ToList());
+    }
+
+    private static byte[] Compress(byte[] data)
+    {
+        using var result = new MemoryStream();
+        using (var packed = new DeflateStream(result, CompressionMode.Compress))
+            packed.Write(data);
+        return result.ToArray();
+    }
+
+    /// <summary>The files of a program whose own libraries come last by name.</summary>
+    private static void PutProgram(string folder)
+    {
+        void Put(string name, params string[] references) => File.WriteAllBytes(Path.Combine(folder, name + ".dll"), AssemblyWith(references));
+        Put("Shop", "vendor.net");
+        Put("Shop.Views");
+        Put("vendor.net", "Zeta");
+        Put("Zeta");
+        Put("Aardvark");
+        Put("Castle.Core");
+        Put("Bee");
+        Put("Microsoft.Extensions.Hosting");
+        File.WriteAllText(Path.Combine(folder, "Shop.runtimeconfig.json"), "{}");
+        File.WriteAllText(Path.Combine(folder, "Shop.deps.json"), """{"targets":{"net":{"BeePackage/1.0":{"runtime":{"lib/net8.0/Bee.dll":{}}}}},"libraries":{"Shop/1.0":{"type":"project"},"vendor.net/1.0":{"type":"project"},"BeePackage/1.0":{"type":"package"}}}""");
+    }
+
+    [Fact]
+    public async Task The_libraries_of_the_application_come_first_and_the_rest_is_named()
+    {
+        var ilspy = new FakeIlspy { OnUnpack = PutProgram, OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "Client.cs"), Source) };
+        var options = await OptionsAsync(ilspy) with { MaxPacked = 4 };
+
+        var info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options);
+
+        Directory.EnumerateDirectories(Path.Combine(_dir, info.SourceFolder!)).Select(Path.GetFileName).Should().BeEquivalentTo("Shop", "Shop.Views", "vendor.net", "Zeta");
+        info.UnreadLibraries.Should().Equal("Aardvark.dll", "Bee.dll", "Castle.Core.dll");
+        info.Unknowns.Should().ContainSingle().Which.Should().Match<ResidualUnknown>(u => u.Question.Contains("Aardvark.dll, Bee.dll, Castle.Core.dll") && u.SuggestedAction!.Contains("--max-packed 7"));
+        info.Limitations.Should().Contain(l => l.StartsWith("1 files packed inside were not read, because they are parts of .NET"));
+
+        var runs = ilspy.Runs.Count;
+        (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options with { MaxPacked = 3 })).Should().BeEquivalentTo(info, o => o.Excluding(i => i.Unknowns), "more than that is stored");
+        ilspy.Runs.Should().HaveCount(runs);
+        info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options with { MaxPacked = 7 });
+        info.UnreadLibraries.Should().BeEmpty();
+        info.Unknowns.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Libraries_that_costura_packed_are_read_or_at_least_named()
+    {
+        var path = Path.Combine(_dir, "native", "app-binaries", "Shop.dll");
+        await File.WriteAllBytesAsync(path, AssemblyWith(new Dictionary<string, byte[]>
+        {
+            ["costura.vendor.net.dll.compressed"] = Compress(await File.ReadAllBytesAsync(typeof(DotNetAnalyzerTests).Assembly.Location)),
+            ["costura64.codec.dll.compressed"] = Compress("no code"u8.ToArray()),
+            ["costura.broken.dll.compressed"] = [0xFF, 0xFF, 0xFF],
+            ["costura.bomb.dll.compressed"] = Compress(new byte[65 * 1024 * 1024]),
+            ["costura.../../up.dll"] = [(byte)'M', (byte)'Z'],
+            ["costura.vendor.net.pdb.compressed"] = [1],
+            ["Shop.g.resources"] = [1],
+        }, "vendor.net"));
+
+        var without = await DotNetAnalyzer.AnalyzeAsync(path, Rel, await OptionsAsync(null));
+        without.UnreadLibraries.Should().BeEquivalentTo("vendor.net.dll", "codec.dll", "broken.dll", "bomb.dll", "../../up.dll");
+        without.Unknowns.Should().HaveCount(2);
+
+        var ilspy = new FakeIlspy { OnDecompile = (assembly, output) => File.WriteAllText(Path.Combine(output, "Client.cs"), Path.GetFileName(assembly) == "vendor.net.dll" ? Source : "class A;") };
+        var info = await DotNetAnalyzer.AnalyzeAsync(path, Rel, await OptionsAsync(ilspy));
+
+        info.Kind.Should().Be(AppFileKind.DotNet);
+        info.Types.Should().Contain(t => t.Name == typeof(DotNetAnalyzerTests).FullName);
+        info.Urls.Should().Contain(u => u.HttpMethod == "GET" && u.SourceFile == "vendor.net/Client.cs").And.Contain(u => u.Url == Address);
+        info.UnreadLibraries.Should().BeEquivalentTo("codec.dll", "broken.dll", "bomb.dll", "../../up.dll");
+        info.Unknowns.Should().ContainSingle().Which.Question.Should().Contain("codec.dll");
+        ilspy.Runs.Should().NotContain(r => r.Contains("-d"));
+        Directory.EnumerateFiles(_dir, "up.dll", SearchOption.AllDirectories).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Every_command_forbids_the_check_for_updates_where_ilspycmd_knows_the_option()
+    {
+        foreach (var isOld in new[] { false, true })
+        {
+            var ilspy = new FakeIlspy { RefusesUpdateOption = isOld, OnUnpack = PutProgram, OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "A.cs"), "x") };
+            var options = await OptionsAsync(ilspy) with { UseCache = false };
+            ilspy.Runs.Clear();
+
+            (await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, options)).SourceFileCount.Should().Be(1);
+            (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options)).SourceFileCount.Should().Be(7);
+
+            ilspy.Runs.Should().HaveCount(9).And.OnlyContain(r => r.Contains("--disable-updatecheck") == !isOld);
+        }
+    }
+
+    [Fact]
+    public void Paths_for_a_server_are_kept_without_a_method()
+    {
+        const string Code = """
+            using System.Net.Http;
+            private const string CONTENT_PATH = "/1.0/content";
+            string relUrl = "/1.0/library?after=" + time + "&page=1";
+            string json = await callApiAsync("/1.0/orders/" + id);
+            Uri uri = new Uri(client.BaseAddress, "/1.0/info");
+            string text = "/1.0/other";
+            string tempPath = "/tmp/shop";
+            string pathText = "/ or so";
+            """;
+
+        CSharpHttpExtractor.Extract(Code, "a.cs").Select(u => (u.HttpMethod, u.Url, u.Confidence)).Should().Equal(
+            (null, "/1.0/content", ConfidenceLevel.Low), (null, "/1.0/library?after={…}", ConfidenceLevel.Low), (null, "/1.0/orders/{…}", ConfidenceLevel.Low), (null, "/1.0/info", ConfidenceLevel.Low));
+        CSharpHttpExtractor.Extract(Code.Replace("using System.Net.Http;", "using System.IO;", StringComparison.Ordinal), "a.cs").Should().BeEmpty();
     }
 }
 
@@ -413,11 +538,16 @@ internal sealed class FakeIlspy : IIlspyRunner
     public Action<string>? OnUnpack { get; init; }
     public IlspyRunResult? Result { get; set; }
 
+    /// <summary>As a version from before the option does.</summary>
+    public bool RefusesUpdateOption { get; init; }
+
     public async Task<IlspyRunResult> RunAsync(IReadOnlyList<string> arguments, string? outputDirectory, TimeSpan timeout, CancellationToken ct = default)
     {
         Runs.Add(arguments);
         if (Result is not null)
             return Result;
+        if (RefusesUpdateOption && arguments.Contains("--disable-updatecheck"))
+            return new IlspyRunResult(1, "", "Unhandled exception. UnrecognizedCommandParsingException: Unrecognized option '--disable-updatecheck'");
         if (arguments.Contains("--version"))
             return new IlspyRunResult(0, "ilspycmd: 9.1.0.1\nICSharpCode.Decompiler: 9.1.0.1\n", "");
         if (arguments.Contains("-d"))

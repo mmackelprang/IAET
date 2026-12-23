@@ -11,8 +11,11 @@ public sealed partial record IlspyTool(IIlspyRunner Runner, string Version)
 {
     public const string TestedVersion = "9.1.0";
 
-    /// <summary>Stops ilspycmd from asking a server for updates.</summary>
+    /// <summary>Stops ilspycmd from asking a server for updates: an analysis must not cause network traffic.</summary>
     internal const string NoUpdateCheck = "--disable-updatecheck";
+
+    /// <summary>What every command starts with. Empty for an old version that refuses the option.</summary>
+    internal IReadOnlyList<string> Always { get; init; } = [NoUpdateCheck];
 
     /// <summary>Older versions were not checked for whether they keep the files of a bundle inside the output folder.</summary>
     internal bool CanUnpack => int.TryParse(Version.Split('.')[0], out var major) && major >= 9;
@@ -21,10 +24,17 @@ public sealed partial record IlspyTool(IIlspyRunner Runner, string Version)
     {
         ArgumentNullException.ThrowIfNull(runner);
         var run = await runner.RunAsync([NoUpdateCheck, "--version"], null, TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+        IReadOnlyList<string> always = [NoUpdateCheck];
+        if (run.Failure is null && !VersionLine().IsMatch(run.Stdout) && (run.Stderr + run.Stdout).Contains(NoUpdateCheck, StringComparison.Ordinal))
+        {
+            // The option came with the check for updates, so a version that does not know it should not have the check either.
+            always = [];
+            run = await runner.RunAsync(["--version"], null, TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+        }
         if (run.Failure is not null)
             return (null, run.Failure);
         return VersionLine().Match(run.Stdout) is { Success: true } match
-            ? (new IlspyTool(runner, match.Groups[1].Value), null)
+            ? (new IlspyTool(runner, match.Groups[1].Value) { Always = always }, null)
             : (null, $"ilspycmd did not state its version (exit code {run.ExitCode}); {FirstLine(run)}");
     }
 

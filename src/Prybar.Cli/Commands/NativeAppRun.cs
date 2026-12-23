@@ -173,7 +173,7 @@ internal sealed class NativeAppRun
     private string WhyKept(int at, EarlierFile earlier, bool isFinished) =>
         !earlier.IsUnchanged ? EarlierRun + "; the last run could not open the file, so it is not known whether they still fit."
         : _failures.TryGetValue(at, out var reason) ? $"{EarlierRun} on the same bytes; the last run could not analyze it again: {reason}."
-        : !isFinished && _copies.ContainsValue(at) ? EarlierRun + " on the same bytes; the last run was stopped before it reached this file."
+        : !isFinished && _copies.ContainsValue(at) ? EarlierRun + " on the same bytes; the last run did not reach this file: it was stopped, or is still going on."
         : NotRepeated;
 
     private const string EarlierRun = "All results for this file are from an earlier run";
@@ -215,8 +215,12 @@ internal sealed class NativeAppRun
         }
     }
 
+    public bool IsEmpty => _files.Count == 0;
+
     public string Describe()
     {
+        if (IsEmpty)
+            return $"Nothing was found: {_folder} holds no files.";
         var kinds = _files.GroupBy(f => f.Kind).OrderBy(g => g.Key).Select(g => Label(g.Key, g.Count()));
         var main = _files.Where(f => f.IsMain).Select(f => f.Path).ToList();
         return $"Found {Files(_files.Count, "file")} in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
@@ -257,6 +261,10 @@ internal sealed class NativeAppRun
             else if (file.Kind is AppFileKind.DotNet or AppFileKind.ElectronArchive && file.NotAnalyzedReason?.StartsWith(AppInventoryScanner.TooLarge, StringComparison.Ordinal) == true)
             {
                 Add($"not-analyzed-{file.Path}", file.Path, $"What does {file.Path} do? It was not read: {file.NotAnalyzedReason}.", "Open the file with another tool, and say in the report that Prybar did not read it.");
+            }
+            else if (file.NotAnalyzedReason == AppFileClassifier.DamagedArchiveReason)
+            {
+                Add($"not-analyzed-{file.Path}", file.Path, $"What does the JavaScript in {file.Path} do? It was not read: the file {file.NotAnalyzedReason}.", "Get an undamaged copy of the application and run `prybar native analyze --app` again.");
             }
             else if (file.Kind != AppFileKind.Native && _failures.TryGetValue(at, out var reason))
             {

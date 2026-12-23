@@ -65,6 +65,14 @@ internal static partial class CSharpHttpExtractor
             {
                 yield return Found(path, route.Groups["method"].Value, ConfidenceLevel.Medium);
             }
+            if (hasRequests)
+            {
+                foreach (Match match in ServerPath().Matches(line))
+                {
+                    if (ReadText(line, match.Index + match.Length) is { Length: > 2 } url && !url.Contains(' ', StringComparison.Ordinal) && !LocalFolders.Any(f => url.StartsWith(f, StringComparison.OrdinalIgnoreCase)))
+                        yield return Found(url, null, ConfidenceLevel.Low);
+                }
+            }
             foreach (Match match in Address().Matches(line))
             {
                 if (ReadText(line, match.Index) is { } text)
@@ -179,6 +187,16 @@ internal static partial class CSharpHttpExtractor
         }
         return -1;
     }
+
+    /// <summary>Paths on a computer, not on a server.</summary>
+    private static readonly string[] LocalFolders = ["/tmp/", "/usr/", "/etc/", "/var/", "/home/", "/opt/", "/bin/", "/dev/", "/proc/", "/sys/", "/Library/", "/Applications/", "/Users/", "/mnt/"];
+
+    /// <summary>
+    /// A path that a file with HTTP code puts into a variable like <c>relUrl</c>, or gives to a <c>Uri</c> or a method like
+    /// <c>CallApi</c>: the call itself may use the variable, or a class of the application around the client.
+    /// </summary>
+    [GeneratedRegex(@"(?:(?<![\w.])\w{0,60}(?:url|uri|path|endpoint|route)\w{0,60} = |\bnew Uri\((?:[^()"",]{1,100}, )?|(?<!\w)\w{0,60}(?:http|api|request|endpoint)\w{0,60}\((?:[\w.]{1,60}, ){0,2})(?=\$?""/[A-Za-z0-9{])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ServerPath();
 
     /// <summary>A type and a name, as in a field, a variable, a property or a parameter.</summary>
     [GeneratedRegex(@"\b(?<type>[A-Za-z_][\w.]{0,200}(?:<[^<>;()""\n]{0,200}>)?(?:\[\])?\??) (?<name>@?[A-Za-z_]\w{0,100})(?= ?[=;,){]| in )", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]

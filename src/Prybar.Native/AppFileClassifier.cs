@@ -15,6 +15,7 @@ public sealed record AppFileClassification(AppFileKind Kind, BinaryDetection? De
 /// </summary>
 public static class AppFileClassifier
 {
+    public const string DamagedArchiveReason = "has the name of an Electron archive but not the content: damaged, encrypted or something else";
     public const string AndroidReason = "Android package; read it with prybar apk decompile and prybar apk analyze, which need jadx";
     public const string NotCodeReason = "not a program or library";
     public const string EmptyReason = "empty file";
@@ -56,6 +57,8 @@ public static class AppFileClassifier
         // An asar archive starts with a 4-byte pickle size and holds its JSON file table at offset 16.
         if (head is [4, 0, 0, 0, ..] && head.AsSpan(Math.Min(16, head.Length)).StartsWith("{\"files\""u8))
             return new AppFileClassification(AppFileKind.ElectronArchive);
+        if (HasExtension(fileName, ".asar"))
+            return Other(DamagedArchiveReason);
         // A zip file can be anything, so here the extension decides too.
         if (head is [(byte)'P', (byte)'K', 3, 4, ..] && HasExtension(fileName, ".jar", ".war", ".ear"))
             return new AppFileClassification(AppFileKind.Java, Role: HasMainClass(stream) ? JavaProgramRole : "Java library", Reason: JavaArchiveReason);

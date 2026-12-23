@@ -23,6 +23,7 @@ public static class NativeReportGenerator
     private const int MaxFunctions = 10;
     private const int MaxDetailedBinaries = 10;
     private const int MaxNamespaces = 12;
+    private const int MaxPackages = 100;
 
     public static string Generate(string projectName, NativeKnowledge knowledge)
     {
@@ -61,6 +62,7 @@ public static class NativeReportGenerator
                 Line($"> **Incomplete:** {NativeFacts.Prose(problem)}\n");
 
             Overview();
+            Packages();
             Files();
             Libraries();
             DotNet();
@@ -129,7 +131,9 @@ public static class NativeReportGenerator
             if (uses.Count > MaxDetailedBinaries)
                 Line($"- {uses.Count - MaxDetailedBinaries} more files use a library of their own; see [Libraries](#libraries-it-uses).");
 
-            var purposes = application.SelectMany(b => b.NeededLibraries)
+            // An uninstaller says nothing about what the application itself does.
+            var central = application.Where(b => knowledge.FileOf(b) is not { } file || !AppInventoryScanner.IsSupporting(file)).ToList();
+            var purposes = (central.Count > 0 ? central : application).SelectMany(b => b.NeededLibraries)
                 .Select(l => (Library: NativeFacts.FileName(l), Purpose: NativeFacts.PurposeOf(l)))
                 .Where(x => x.Purpose is not null && x.Purpose != NativeFacts.GeneralPurpose)
                 .GroupBy(x => x.Purpose!, x => x.Library, StringComparer.Ordinal)
@@ -182,6 +186,32 @@ public static class NativeReportGenerator
 
         private static string Covered(NativeBinaryInfo? result) => result is { TypeTotal: > 0 } ? "described under [.NET code](#net-code)" : "and this document does not cover it";
 
+        /// <summary>From <c>package.json</c>, whose text the author of the application chose.</summary>
+        private void Packages()
+        {
+            var packages = _distinct.Where(b => b.Package is not null).ToList();
+            if (packages.Count == 0)
+                return;
+            Line("## What it is built from");
+            Line();
+            Line("**Observed** in `package.json`. The author wrote it, and nothing here checks it. Packages that were merged into the scripts can be missing.");
+            Line();
+            foreach (var (binary, package) in packages.Take(MaxDetailedBinaries).Select(b => (b, b.Package!)))
+            {
+                Line($"### {Name(binary)}");
+                Line();
+                foreach (var (label, text) in new[] { ("Name", package.Name), ("Version", package.Version), ("Description", package.Description), ("First script", package.Main) })
+                {
+                    if (text is not null)
+                        Line($"- {label}: {NativeFacts.Code(text, 300)}");
+                }
+                Line(package.DependencyTotal == 0 ? "- Packages: none listed." : $"- {NativeFacts.Count(package.DependencyTotal, "package")}: {string.Join(", ", package.Dependencies.Take(MaxPackages).Select(d => NativeFacts.Code($"{d.Name} {d.Version}".TrimEnd(), 100)))}.{More(package.DependencyTotal, Math.Min(MaxPackages, package.Dependencies.Count), "package")}");
+                Line();
+            }
+            if (packages.Count > MaxDetailedBinaries)
+                Line($"The packages of {NativeFacts.Count(packages.Count - MaxDetailedBinaries, "more file")} are in the knowledge files.\n");
+        }
+
         private void DotNet()
         {
             var files = _distinct.Where(b => b.TypeTotal > 0 || b.SourceFolder is not null).ToList();
@@ -203,12 +233,23 @@ public static class NativeReportGenerator
                     Line($"- Declares {NativeFacts.Count(calls.Count, "function")} of native libraries (P/Invoke): {string.Join(", ", calls.Take(MaxNamespaces).Select(i => $"{NativeFacts.Code(i.Name, 80)} in {NativeFacts.Code(i.Library ?? "unknown", 80)}, declared by {NativeFacts.Code(i.DeclaredBy!, 120)}"))}{AndMore(calls.Count, MaxNamespaces)}.");
                 Line(binary.SourceFolder is null
                     ? "- There is no C# source; see [What is not known](#what-is-not-known)."
-                    : $"- C# source: {NativeFacts.Count(binary.SourceFileCount, "file")} in {NativeFacts.Code(binary.SourceFolder, 300)}. Do not build it: code from an unknown program can run commands.");
+                    : $"- {HttpCalls(binary)}\n- C# source: {NativeFacts.Count(binary.SourceFileCount, "file")} in {NativeFacts.Code(binary.SourceFolder, 300)}. Do not build it: code from an unknown program can run commands.");
                 Line();
             }
             if (files.Count > MaxFiles)
                 Line($"{NativeFacts.Count(files.Count - MaxFiles, "more .NET file")} {(files.Count - MaxFiles == 1 ? "is" : "are")} in the knowledge files.\n");
         }
+
+        /// <summary>That none was recognized must not read like "it makes none".</summary>
+        private static string HttpCalls(NativeBinaryInfo binary)
+        {
+            var calls = binary.Urls.Count(u => u.HttpMethod is not null);
+            var paths = binary.Urls.Where(u => u.HttpMethod is null && u.Url.StartsWith('/')).ToList();
+            return (calls > 0 ? $"HTTP calls recognized (**inferred**): {calls}. There can be more, with addresses that are built from variables." : "HTTP calls: none recognized. This does not mean that it makes none: an address that is built from variables, or a client class of its own, is not recognized.")
+                + (paths.Count == 0 ? string.Empty : $" Paths that seem to be sent to a server (**inferred**, method not known): {string.Join(", ", paths.Take(MaxServerPaths).Select(u => NativeFacts.Code(u.Url, 200)))}{AndMore(paths.Count, MaxServerPaths)}.");
+        }
+
+        private const int MaxServerPaths = 15;
 
         private void JavaAndScripts(List<AppFile> main)
         {

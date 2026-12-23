@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -22,6 +23,10 @@ public sealed record DotNetOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
     public bool UseCache { get; init; } = true;
     public required string ProjectDirectory { get; init; }
+
+    /// <summary>At most this many libraries of a program that is packed into one file are read.</summary>
+    public int MaxPacked { get; init; } = DefaultMaxPacked;
+    public const int DefaultMaxPacked = 25;
 
     /// <summary>Where the file was copied from: ILSpy looks up types of other assemblies there.</summary>
     public string? ReferenceDirectory { get; init; }
@@ -61,7 +66,6 @@ public static partial class DotNetAnalyzer
     /// <summary>Folder for decompiled source, relative to the project.</summary>
     public const string SourceFolder = "native/source/";
 
-    private const int MaxBundleAssemblies = 10;
     private const long MaxSourceFile = 8 * 1024 * 1024;
     private const long MaxSource = 256 * 1024 * 1024;
 
@@ -160,6 +164,7 @@ public static partial class DotNetAnalyzer
         private readonly List<ResidualUnknown> _unknowns = [];
         private readonly List<CodeType> _types = [];
         private readonly List<NativeSymbol> _imports = [];
+        private readonly List<string> _unread = [];
         private readonly FoundAddresses _addresses = new();
         private readonly string _name = Path.GetFileName(path);
         private int _typeTotal;
@@ -187,6 +192,8 @@ public static partial class DotNetAnalyzer
 
         public async Task<NativeBinaryInfo> AnalyzeFileAsync(byte[] image, CancellationToken ct)
         {
+            if (CosturaReader.Names(image) is { Count: > 0 } packed)
+                return await AnalyzePackedAsync(image, packed, AssemblyFacts.Read(image).MayLeadElsewhere ? UnsafeReference : null, ct).ConfigureAwait(false);
             var isSafe = AddFacts(image, null);
             var folder = FindSource();
             string? problem = null;
@@ -197,43 +204,80 @@ public static partial class DotNetAnalyzer
             return Finish(folder, problem, NoSource);
         }
 
-        public async Task<NativeBinaryInfo> AnalyzeBundleAsync(CancellationToken ct)
+        public Task<NativeBinaryInfo> AnalyzeBundleAsync(CancellationToken ct) =>
+            AnalyzePackedAsync(null, [], options.Ilspy is { CanUnpack: false } old ? $"ilspycmd {old.Version} is too old to unpack it (9 or later is needed)" : null, ct);
+
+        /// <param name="image">A .NET program with libraries in its resources; null for a bundle, which ilspycmd unpacks.</param>
+        /// <param name="names">The names of these libraries.</param>
+        /// <param name="refusal">Why it may or can not be unpacked.</param>
+        /// <param name="ct">Cancels the analysis.</param>
+        private async Task<NativeBinaryInfo> AnalyzePackedAsync(byte[]? image, IReadOnlyList<string> names, string? refusal, CancellationToken ct)
         {
-            // Assemblies and source are apart, because one can have the name of the other.
-            var folder = FindSource(d => Directory.Exists(Path.Combine(d, Assemblies)));
+            var folder = FindSource(d => PackedContents.Read(d) is not null);
             string? problem = null;
-            if (folder is null || !options.UseCache)
-                (folder, problem) = await MakeAsync(folder, options.Ilspy is { CanUnpack: false } old ? $"ilspycmd {old.Version} is too old to unpack it (9 or later is needed)" : null, UnpackAsync, ct).ConfigureAwait(false);
-            if (folder is not null)
+            // A higher limit reads more than is stored.
+            if (folder is null || !options.UseCache || PackedContents.Read(InProject(folder)) is { OverLimit.Count: > 0 } less && less.Limit < options.MaxPacked)
+                (folder, problem) = await MakeAsync(folder, refusal, (tool, work, target, token) => UnpackAsync(tool, image, work, target, token), ct).ConfigureAwait(false);
+            if (folder is null)
             {
-                var root = InProject(folder);
-                foreach (var assembly in Directory.EnumerateFiles(Path.Combine(root, Assemblies), "*.dll", SearchOption.TopDirectoryOnly).Order(StringComparer.Ordinal))
-                {
-                    var name = Path.GetFileNameWithoutExtension(assembly);
-                    if (!AddFacts(await File.ReadAllBytesAsync(assembly, ct).ConfigureAwait(false), name))
-                        AddLimitation($"{name}.dll: {UnsafeReference}, so its C# source was not made.");
-                    else if (!Directory.Exists(Path.Combine(root, Source, SourceName(name))))
-                        AddLimitation($"{name}.dll: ilspycmd could not decompile it when the program was unpacked (--no-cache tries again).");
-                }
-                var rest = Path.Combine(root, LeftOutFile);
-                if (File.Exists(rest))
-                    AddLimitation(await File.ReadAllTextAsync(rest, ct).ConfigureAwait(false));
-                folder += "/" + Source;
-                Directory.CreateDirectory(InProject(folder));
-                await ReadSourceAsync(folder, InProject(folder), ct).ConfigureAwait(false);
+                if (image is not null)
+                    AddFacts(image, null);
+                AddUnread(names, "their code can only be read together with the source", 0);
+                return Finish(null, problem, image is null ? NoBundle : NoSource);
             }
+
+            var root = InProject(folder);
+            var contents = PackedContents.Read(root)!;
+            foreach (var assembly in contents.Assemblies)
+            {
+                var isFileItself = image is not null && assembly.Name.Equals(_name, StringComparison.OrdinalIgnoreCase);
+                var isSafe = AddFacts(await File.ReadAllBytesAsync(Path.Combine(root, PackedContents.AssemblyFolder, assembly.File), ct).ConfigureAwait(false), isFileItself ? null : assembly.Name);
+                if (assembly.Problem is null && isSafe)
+                    continue;
+                var what = isSafe ? $"ilspycmd could not decompile it when the program was unpacked (--no-cache tries again): {assembly.Problem}" : $"{UnsafeReference}, so its C# source was not made";
+                AddLimitation($"{assembly.Name}: {what}.");
+                if (contents.HasMain && assembly == contents.Assemblies[0])
+                    AddQuestion("dotnet-source", $"What does the .NET code of {assembly.Name} do? {NoSource}: {what}.", "Open the file in ILSpy, or run `prybar native analyze --app` again with --no-cache.");
+            }
+            if (contents.PartsOfDotNet > 0)
+                AddLimitation($"{contents.PartsOfDotNet} files packed inside were not read, because they are parts of .NET itself or translations.");
+            AddUnread(contents.OverLimit, $"over the limit of {contents.Limit}; raise --max-packed", contents.Limit + contents.OverLimit.Count);
+            AddUnread(contents.Unreadable, "native code or damaged", 0);
+            folder += "/" + PackedContents.SourceFolder;
+            await ReadSourceAsync(folder, InProject(folder), ct).ConfigureAwait(false);
             return Finish(folder, problem, NoBundle);
         }
 
-        private const string Assemblies = "assemblies";
-        private const string Source = "source";
+        /// <param name="names">The libraries.</param>
+        /// <param name="reason">Why they were not read.</param>
+        /// <param name="enough">The limit that would include them; 0 when the limit is not the reason.</param>
+        private void AddUnread(IReadOnlyList<string> names, string reason, int enough)
+        {
+            const int Shown = 40;
+            if (names.Count == 0)
+                return;
+            _unread.AddRange(names);
+            var list = $"{names.Count} {(names.Count == 1 ? "library" : "libraries")} packed inside {(names.Count == 1 ? "was" : "were")} not read ({reason}): {string.Join(", ", names.Take(Shown))}{(names.Count > Shown ? $" and {names.Count - Shown} more" : string.Empty)}";
+            AddLimitation(list + ".");
+            AddQuestion(names.Count == _unread.Count ? "dotnet-packed" : "dotnet-packed-more", $"What do these parts of {_name} do? {list}.",
+                enough > 0 ? $"Run `prybar native analyze --app` again with `--max-packed {enough}`."
+                    : options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run `prybar native analyze --app` again." : "Take these files out of the program with ILSpy, and analyze their folder with `prybar native analyze --app` in a project of its own.");
+        }
+
+        private void AddQuestion(string id, string question, string action) => _unknowns.Add(new ResidualUnknown
+        {
+            Id = $"{id}-{_name}",
+            Question = Hide(question),
+            Source = IlspyProvider,
+            Context = info.Path,
+            SuggestedAction = action,
+        });
 
         /// <summary>A folder name that Windows accepts, for the source of an assembly.</summary>
         private static string SourceName(string assembly) =>
             assembly.Length > 0 && assembly.TrimEnd('.', ' ') == assembly && !AppInventoryScanner.IsDeviceName(assembly) ? assembly
             : $"{assembly.TrimEnd('.', ' ')}_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(assembly)))[..8]}".Insert(0, "_");
 
-        private const string LeftOutFile = "left-out.txt";
         private const string UnsafeReference = "a name in its list of referenced files holds a path or could not be checked, which could lead ILSpy to a file elsewhere";
 
         /// <summary>Reads the metadata and returns whether ILSpy may read the file.</summary>
@@ -244,11 +288,11 @@ public static partial class DotNetAnalyzer
             _imports.AddRange(facts.Imports.Take(AssemblyFacts.MaxImports - _imports.Count));
             _typeTotal += facts.TypeTotal;
             _importTotal += facts.ImportTotal;
-            _addresses.Add(NativeArtifactExtractor.ExtractUrls(facts.Strings, inBundle is null ? info.Path : inBundle + ".dll"));
+            _addresses.Add(NativeArtifactExtractor.ExtractUrls(facts.Strings, inBundle ?? info.Path));
             List<string> limits = ["P/Invoke declarations can be called; they need not be.", "Constants and attribute values are not among the texts."];
             if (facts.Damage is { } damage)
             {
-                var what = $"{(inBundle is null ? "Its" : inBundle + ".dll: its")} .NET metadata is damaged or protected ({damage}), so types, P/Invoke declarations and addresses can be missing.";
+                var what = $"{(inBundle is null ? "Its" : inBundle + ": its")} .NET metadata is damaged or protected ({damage}), so types, P/Invoke declarations and addresses can be missing.";
                 AddLimitation(what);
                 limits.Add(what);
                 _unknowns.Add(new ResidualUnknown
@@ -260,7 +304,7 @@ public static partial class DotNetAnalyzer
                     SuggestedAction = "Look for a protector or obfuscator that changed the file, or get an undamaged copy.",
                 });
             }
-            _evidence.Add(NewEvidence(EvidenceKind.Observation, MetadataProvider, inBundle is null ? "metadata tables and text heap" : $"metadata of {inBundle}.dll inside the file",
+            _evidence.Add(NewEvidence(EvidenceKind.Observation, MetadataProvider, inBundle is null ? "metadata tables and text heap" : $"metadata of {inBundle} inside the file",
                 facts.Damage is null ? ConfidenceLevel.High : ConfidenceLevel.Medium, limits));
             return !facts.MayLeadElsewhere;
         }
@@ -355,7 +399,7 @@ public static partial class DotNetAnalyzer
         private async Task<string?> DecompileAsync(IlspyTool tool, string assembly, string? references, string raw, string target, CancellationToken ct)
         {
             Directory.CreateDirectory(raw);
-            List<string> arguments = [IlspyTool.NoUpdateCheck, "-p", "-o", raw];
+            List<string> arguments = [.. tool.Always, "-p", "-o", raw];
             if (references is not null)
                 arguments.AddRange(["-r", references]);
             arguments.Add(assembly);
@@ -409,37 +453,51 @@ public static partial class DotNetAnalyzer
         }
 
         /// <summary>
-        /// Unpacks the bundle and keeps the assemblies of the application, each with its source in a folder of its name.
-        /// The one that <c>&lt;name&gt;.runtimeconfig.json</c> names is the main one.
+        /// Unpacks the program and keeps the assemblies that say most about it, each with its source in a folder of its own.
+        /// In a bundle, the one that <c>&lt;name&gt;.runtimeconfig.json</c> names is the main one.
         /// </summary>
-        private async Task<string?> UnpackAsync(IlspyTool tool, string work, string target, CancellationToken ct)
+        private async Task<string?> UnpackAsync(IlspyTool tool, byte[]? image, string work, string target, CancellationToken ct)
         {
             var dump = Path.Combine(work, "dump");
             Directory.CreateDirectory(dump);
-            if (await RunAsync(tool, [IlspyTool.NoUpdateCheck, "-d", "-o", dump, path], dump, ct).ConfigureAwait(false) is { } problem)
-                return problem;
-            var main = Directory.EnumerateFiles(dump, "*.runtimeconfig.json").Select(f => Path.GetFileName(f)[..^".runtimeconfig.json".Length]).Order(StringComparer.Ordinal).FirstOrDefault();
-            var assemblies = Directory.EnumerateFiles(dump, "*.dll", SearchOption.AllDirectories)
-                .Where(f => IsMain(f) || !IsFrameworkName(f))
-                .Where(IsDotNet)
-                .OrderBy(f => IsMain(f) ? 0 : 1).ThenBy(f => f, StringComparer.Ordinal)
-                .ToList();
+            string? main;
+            IReadOnlyList<string> damaged = [];
+            if (image is not null)
+            {
+                damaged = CosturaReader.Unpack(image, dump);
+                main = Path.Combine(dump, _name);
+                await File.WriteAllBytesAsync(main, image, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                if (await RunAsync(tool, [.. tool.Always, "-d", "-o", dump, path], dump, ct).ConfigureAwait(false) is { } problem)
+                    return problem;
+                main = Directory.EnumerateFiles(dump, "*.runtimeconfig.json").Order(StringComparer.Ordinal).Select(f => f[..^".runtimeconfig.json".Length] + ".dll").FirstOrDefault(File.Exists);
+            }
+            var all = Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories).Where(ReferenceFolders.IsProgramFile).ToList();
+            var own = all.Where(f => f == main || !PackedLibraries.IsPartOfDotNet(f)).ToList();
+            var assemblies = PackedLibraries.Order(main, own.Where(IsDotNet), dump);
             if (assemblies.Count == 0)
                 return "ilspycmd found no assembly of the application in it";
 
-            Directory.CreateDirectory(Path.Combine(target, Assemblies));
-            Directory.CreateDirectory(Path.Combine(target, Source));
-            var all = Directory.EnumerateFiles(dump, "*.dll", SearchOption.AllDirectories).Count();
+            var assemblyFolder = Directory.CreateDirectory(Path.Combine(target, PackedContents.AssemblyFolder)).FullName;
+            var sourceFolder = Directory.CreateDirectory(Path.Combine(target, PackedContents.SourceFolder)).FullName;
             // ILSpy looks for references here, and a list of dependencies can name paths too.
             var isUnsafe = Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories)
                 .Where(f => f.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) || (ReferenceFolders.IsProgramFile(f) && AssemblyFacts.CanLeadElsewhere(f)))
                 .ToHashSet(StringComparer.Ordinal);
 
-            var kept = 0;
-            string? firstProblem = null;
-            var chosen = assemblies.DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Take(MaxBundleAssemblies).ToList();
+            var chosen = assemblies.Take(options.MaxPacked).ToList();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var kept = new List<PackedContents.Assembly>();
             foreach (var assembly in chosen)
-                File.Copy(assembly, Path.Combine(target, Assemblies, Path.GetFileNameWithoutExtension(assembly) + ".dll"));
+            {
+                var name = Path.GetFileNameWithoutExtension(assembly);
+                for (var n = 2; !names.Add(name); n++)
+                    name = $"{Path.GetFileNameWithoutExtension(assembly)}_{n}";
+                kept.Add(new(Path.GetFileName(assembly), name + ".dll", null));
+                File.Copy(assembly, Path.Combine(assemblyFolder, name + ".dll"));
+            }
             foreach (var file in isUnsafe)
                 File.Delete(file);
             for (var i = 0; i < chosen.Count; i++)
@@ -449,21 +507,17 @@ public static partial class DotNetAnalyzer
                 var number = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var made = Path.Combine(work, "made", number);
                 Directory.CreateDirectory(made);
-                var failed = await DecompileAsync(tool, chosen[i], dump, Path.Combine(work, "raw", number), made, ct).ConfigureAwait(false);
-                firstProblem ??= failed;
-                if (failed is not null)
-                    continue;
-                Directory.Move(made, Path.Combine(target, Source, SourceName(Path.GetFileNameWithoutExtension(chosen[i]))));
-                kept++;
+                if (await DecompileAsync(tool, chosen[i], dump, Path.Combine(work, "raw", number), made, ct).ConfigureAwait(false) is { } failure)
+                    kept[i] = kept[i] with { Problem = Hide(failure) };
+                else
+                    Directory.Move(made, Path.Combine(sourceFolder, SourceName(Path.GetFileNameWithoutExtension(kept[i].File))));
             }
-            if (kept == 0 && firstProblem is not null)
-                return firstProblem;
-            var read = chosen.Count;
-            if (all > read)
-                await File.WriteAllTextAsync(Path.Combine(target, LeftOutFile), $"{all - read} of the {all} libraries packed inside were not read: parts of .NET, native libraries, or over the limit of {MaxBundleAssemblies}.", ct).ConfigureAwait(false);
+            if (!Directory.EnumerateDirectories(sourceFolder).Any() && kept.Find(k => k.Problem is not null) is { } failed)
+                return failed.Problem;
+            await new PackedContents(options.MaxPacked, main is not null, kept, assemblies.Skip(chosen.Count).Select(InDump).ToList(), [.. own.Except(assemblies).Select(InDump), .. damaged], all.Count - own.Count).WriteAsync(target, ct).ConfigureAwait(false);
             return null;
 
-            bool IsMain(string file) => main is not null && Path.GetFileNameWithoutExtension(file).Equals(main, StringComparison.OrdinalIgnoreCase);
+            string InDump(string file) => Path.GetRelativePath(dump, file).Replace('\\', '/');
         }
 
         private static bool IsDotNet(string file)
@@ -506,8 +560,8 @@ public static partial class DotNetAnalyzer
                 _incompleteFiles > 0 ? ConfidenceLevel.Medium : ConfidenceLevel.High, limits));
             if (paths > 0)
             {
-                _evidence.Add(NewEvidence(EvidenceKind.Inference, CallProvider, $"{paths} paths in calls that look like HTTP calls", ConfidenceLevel.Low,
-                    ["What the call is made on is not known, so these need not be addresses and have no HTTP method"]));
+                _evidence.Add(NewEvidence(EvidenceKind.Inference, CallProvider, $"{paths} paths that seem to be sent to a server", ConfidenceLevel.Low,
+                    ["Judged by the names of the variables and methods around them, so these need not be addresses and have no HTTP method"]));
             }
             if (_addresses.Calls > calls)
             {
@@ -580,12 +634,51 @@ public static partial class DotNetAnalyzer
                 Urls = [.. urls, .. info.Urls.Where(u => !known.Contains(u.Url))],
                 SourceFolder = folder,
                 SourceFileCount = _sourceFiles,
+                UnreadLibraries = _unread,
                 Providers = info.Providers.Union(_evidence.Where(e => e.Kind != EvidenceKind.Unknown).Select(e => e.Provider), StringComparer.Ordinal).ToList(),
                 Evidence = [.. info.Evidence, .. _evidence],
                 Unknowns = [.. info.Unknowns, .. _unknowns],
                 Limitations = limitations,
                 Engine = (info.Engine ?? new EngineReport(EngineOutcome.NotRun, [])) with { FullMessages = full },
             };
+        }
+    }
+}
+
+/// <summary>What was found in a program that is packed into one file. Stored next to the source, as <c>contents.json</c>.</summary>
+/// <param name="Limit">The number of assemblies that could be read at most.</param>
+/// <param name="HasMain">Whether the first assembly is the main one.</param>
+/// <param name="Assemblies">Those that were read.</param>
+/// <param name="OverLimit">Names of assemblies over the limit.</param>
+/// <param name="Unreadable">Names of files that hold no .NET code or could not be unpacked.</param>
+/// <param name="PartsOfDotNet">Number of files that belong to .NET itself, or are translations.</param>
+internal sealed record PackedContents(int Limit, bool HasMain, IReadOnlyList<PackedContents.Assembly> Assemblies, IReadOnlyList<string> OverLimit, IReadOnlyList<string> Unreadable, int PartsOfDotNet)
+{
+    // Assemblies and source are apart, because one can have the name of the other.
+    public const string AssemblyFolder = "assemblies";
+    public const string SourceFolder = "source";
+    private const string FileName = "contents.json";
+
+    /// <param name="Name">Its name in the program.</param>
+    /// <param name="File">Its name in the folder with the assemblies.</param>
+    /// <param name="Problem">Why it has no source; null when it has, or when ILSpy was not asked.</param>
+    internal sealed record Assembly(string Name, string File, string? Problem);
+
+    public Task WriteAsync(string folder, CancellationToken ct) =>
+        System.IO.File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(this, NativeBinaryAnalyzer.JsonOptions), ct);
+
+    /// <summary>Null when the folder is not complete.</summary>
+    public static PackedContents? Read(string folder)
+    {
+        try
+        {
+            var contents = JsonSerializer.Deserialize<PackedContents>(System.IO.File.ReadAllText(Path.Combine(folder, FileName)), NativeBinaryAnalyzer.JsonOptions);
+            return contents is { Assemblies.Count: > 0, OverLimit: not null, Unreadable: not null } && Directory.Exists(Path.Combine(folder, SourceFolder))
+                && contents.Assemblies.All(a => System.IO.File.Exists(Path.Combine(folder, AssemblyFolder, Path.GetFileName(a.File)))) ? contents : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
         }
     }
 }

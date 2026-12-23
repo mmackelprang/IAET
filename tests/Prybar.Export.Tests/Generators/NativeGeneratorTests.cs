@@ -471,4 +471,50 @@ public sealed class NativeGeneratorTests
     [InlineData("/System/Library/Frameworks/Metal.framework/Versions/A/Metal", "graphics")]
     public void Library_purposes_do_not_match_other_names(string library, string? purpose) =>
         NativeFacts.PurposeOf(library).Should().Be(purpose);
+
+    [Fact]
+    public void Packages_unread_libraries_and_missing_calls_are_stated()
+    {
+        var electron = Binary("native/app-binaries/app.asar") with
+        {
+            Kind = AppFileKind.ElectronArchive,
+            Sha256 = new string('e', 64),
+            Package = new PackageManifest { Name = Hostile, Version = "1.2", Description = "token=FakeToken1234567890", Dependencies = [new("axios", "^1.0"), new(Hostile, "2")], DependencyTotal = 2 },
+        };
+        var dotNet = Binary("native/app-binaries/Shop.dll") with
+        {
+            Kind = AppFileKind.DotNet,
+            TypeTotal = 1,
+            Types = [new CodeType("A.B", "class")],
+            SourceFolder = "native/source/x",
+            SourceFileCount = 1,
+            UnreadLibraries = ["vendor.net.dll"],
+            Urls = [new ExtractedUrl { Url = "/1.0/library", Confidence = ConfidenceLevel.Low, SourceFile = "a.cs", LineNumber = 3 }],
+        };
+        var knowledge = new NativeKnowledge { Binaries = [electron, dotNet] };
+
+        var report = NativeReportGenerator.Generate("demo", knowledge);
+        var prompt = NativePromptSection.Generate(knowledge);
+
+        report.Should().Contain("## What it is built from").And.Contain("`axios ^1.0`").And.Contain("HTTP calls: none recognized. This does not mean").And.Contain("`/1.0/library`");
+        prompt.Should().Contain("axios ^1.0").And.Contain("packed inside, not read: vendor.net.dll").And.Contain("none recognized").And.Contain("(method not known) /1.0/library at a.cs:3");
+        (report + prompt).Should().NotContain("FakeToken1234567890");
+        OutsideCode(report).Should().NotMatchRegex(@"(?<!\\)<img").And.NotMatchRegex(@"(?<!\\)\]\(javascript");
+        OutsideCode(prompt).Should().NotMatchRegex(@"(?<!\\)<img");
+    }
+
+    [Fact]
+    public void An_uninstaller_does_not_say_what_the_application_is_for()
+    {
+        var uninstaller = Binary("native/app-binaries/unins000.exe") with { Sha256 = new string('b', 64), NeededLibraries = ["wininet.dll"] };
+        var app = Binary() with { NeededLibraries = ["opengl32.dll"] };
+        var knowledge = new NativeKnowledge
+        {
+            Binaries = [app, uninstaller],
+            Inventory = new AppInventory { Folder = "C:/a", TotalFiles = 2, Files = [File("tool.exe", AppFileKind.Native, main: true, analyzedAs: app.Path), File("unins000.exe", AppFileKind.Native, analyzedAs: uninstaller.Path)] },
+        };
+
+        var report = NativeReportGenerator.Generate("demo", knowledge);
+        report[..report.IndexOf("## Files", StringComparison.Ordinal)].Should().Contain("graphics").And.NotContain("web (HTTP) requests");
+    }
 }

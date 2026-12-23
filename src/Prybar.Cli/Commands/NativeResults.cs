@@ -14,8 +14,13 @@ namespace Prybar.Cli.Commands;
 /// <param name="app">The run over an application, which has its own list of files.</param>
 /// <param name="targets">For other runs, the paths in the project of the files to analyze.</param>
 /// <param name="project">Name of the project, for the commands in the questions.</param>
-internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, IReadOnlyList<string> targets, string project = "<name>")
+/// <param name="time">The clock; the system clock by default.</param>
+internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, IReadOnlyList<string> targets, string project = "<name>", TimeProvider? time = null)
 {
+    /// <summary>A finished file is stored after this time at the latest, however long the next one takes.</summary>
+    internal static readonly TimeSpan LongestDelay = TimeSpan.FromSeconds(5);
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly string _knowledge = Path.Combine(projectDirectory, "knowledge");
     private readonly List<NativeBinaryInfo> _results = [];
 
@@ -39,18 +44,34 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
 
     /// <summary>
     /// Adds a result and saves it, unless the last save was a moment ago and took long: with much stored code, saving
-    /// after each of many small files would take most of the time.
+    /// after each of many small files would take most of the time. <see cref="WhileAsync"/> makes up for it.
     /// </summary>
     public async Task AddAsync(NativeBinaryInfo result, CancellationToken ct)
     {
         _results.Add(result);
-        if (_lastSave == 0 || TimeProvider.System.GetElapsedTime(_lastSave) >= _saveTime * 4)
+        if (_lastSave == 0 || Delay() <= TimeSpan.Zero)
             await SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+    }
+
+    private TimeSpan Delay() => (_saveTime * 4 < LongestDelay ? _saveTime * 4 : LongestDelay) - _time.GetElapsedTime(_lastSave);
+
+    /// <summary>Waits for the analysis of the next file and saves in the meantime what is not saved yet.</summary>
+    public async Task<NativeBinaryInfo> WhileAsync(Task<NativeBinaryInfo> analysis, CancellationToken ct)
+    {
+        if (Unsaved > 0)
+        {
+            var delay = Delay();
+            if (delay > TimeSpan.Zero)
+                await Task.WhenAny(analysis, Task.Delay(delay, _time, ct)).ConfigureAwait(false);
+            if (!analysis.IsCompleted && !ct.IsCancellationRequested)
+                await SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+        }
+        return await analysis.ConfigureAwait(false);
     }
 
     public async Task SaveAsync(bool isFinished, CancellationToken ct)
     {
-        var started = TimeProvider.System.GetTimestamp();
+        var started = _time.GetTimestamp();
         Directory.CreateDirectory(_knowledge);
         var path = Path.Combine(_knowledge, NativeKnowledge.BinariesFile);
         // Another run waits here, so what it stored in the meantime is read again and merged, not overwritten.
@@ -89,8 +110,8 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
         Unknowns = new(Unknowns.Added + unknowns.Added, Unknowns.Reopened + unknowns.Reopened, Unknowns.KeptClosed + unknowns.KeptClosed);
 
         _saved = _results.Count;
-        _lastSave = TimeProvider.System.GetTimestamp();
-        _saveTime = TimeProvider.System.GetElapsedTime(started);
+        _lastSave = _time.GetTimestamp();
+        _saveTime = _time.GetElapsedTime(started);
     }
 
     private static Task WriteAsync(string path, object value, CancellationToken ct) =>

@@ -63,6 +63,26 @@ internal sealed class AssemblyFacts
         }
     }
 
+    /// <summary>The names of the assemblies that a file refers to. Empty when it cannot be read.</summary>
+    public static IReadOnlyList<string> ReferencesOf(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
+            if (!IsDotNet(pe))
+                return [];
+            var tables = new Tables(pe);
+            return tables.Reader.AssemblyReferences.Take(MaxReferences).Select(r => tables.Name(tables.Reader.GetAssemblyReference(r).Name)).ToList();
+        }
+#pragma warning disable CA1031 // Damaged tables give no references.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return [];
+        }
+    }
+
     private static bool IsDotNet(PEReader pe)
     {
         try
@@ -156,7 +176,7 @@ internal sealed class AssemblyFacts
         name.StartsWith('<') && name.IndexOf('>', StringComparison.Ordinal) is > 1 and var end ? name[1..end] : name;
 
     /// <summary>Reads names from the heap itself, because the reader has no way to read only the start of one.</summary>
-    private sealed class Tables
+    internal sealed class Tables
     {
         private readonly System.Collections.Immutable.ImmutableArray<byte> _metadata;
         private readonly int _names;

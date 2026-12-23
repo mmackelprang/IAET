@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 
@@ -8,7 +9,7 @@ namespace Prybar.Native;
 /// Lists the files of an application folder and picks the ones to analyze. Links are never followed: a target
 /// inside the folder is met on its own path, and one outside does not belong to the application.
 /// </summary>
-public static class AppInventoryScanner
+public static partial class AppInventoryScanner
 {
     public const int DefaultMaxFiles = 25;
 
@@ -28,7 +29,7 @@ public static class AppInventoryScanner
         "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
         "If there are none, start scripts count, and then Java archives that can be started. " +
         "The programs of a Java runtime that comes with the application do not count. " +
-        "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
+        "Names that look like an installer, updater, helper or crash reporter, and well-known tools such as ffmpeg, are left out when there are others. " +
         "This is a guess from the file layout, not something the application states.";
 
     private static readonly string[] SupportingNames = ["unins", "setup", "install", "updat", "crash", "helper"];
@@ -335,8 +336,15 @@ public static class AppInventoryScanner
 
     private static int Depth(AppFile file) => file.Path.Count(c => c == '/');
 
-    private static bool IsSupporting(AppFile file) =>
-        SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase));
+    /// <summary>True for an installer, updater, helper or crash reporter, and for a well-known tool that applications bring along.</summary>
+    public static bool IsSupporting(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase)) || BundledTool().IsMatch(Path.GetFileName(file.Path));
+    }
+
+    [GeneratedRegex(@"^(?:ffmpeg|ffprobe|ffplay|7z|7za|7zr|7zg|unrar|curl|wget|aria2c|adb|fastboot|openssl|sqlite3|yt-dlp|youtube-dl|mkvmerge|mkvextract|mp4box|magick|gswin(?:32|64)c?|wkhtmltopdf|pdftotext|cwebp|createdump|elevate|notification_helper|chrome-sandbox)(?:[-_.]?(?:x?64|x86|x86_64|win32|win64|32|arm64))?(?:\.exe)?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex BundledTool();
 
     private static bool StartsWithAny(AppFile file, string[] prefixes) =>
         prefixes.Any(p => Path.GetFileName(file.Path).StartsWith(p, StringComparison.OrdinalIgnoreCase));

@@ -173,7 +173,7 @@ public sealed class ElectronAnalyzerTests : IDisposable
         }
         const string Package = "resources/app/package.json";
         var scripts = ElectronFolder.ScriptsOf(AppInventoryScanner.Scan(_dir, null), Package);
-        scripts.Select(s => s.Path).Should().Equal("resources/app/main.js", "resources/app/sub/b.js");
+        scripts.Select(s => s.Path).Should().Equal("resources/app/main.js", "resources/app/package.json", "resources/app/sub/b.js");
 
         using var packed = new MemoryStream();
         ElectronFolder.Pack(_dir, Package, [.. scripts, scripts[0] with { Path = "resources/app/gone.js" }], packed, default).Should().Equal("resources/app/gone.js");
@@ -182,5 +182,27 @@ public sealed class ElectronAnalyzerTests : IDisposable
         info.Sha256.Should().Be(ElectronFolder.Hash(_dir, Package, scripts, default));
         info.Urls.Select(u => u.SourceFile).Should().BeEquivalentTo("main.js", "sub/b.js");
         info.Unknowns.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Package_json_says_what_the_application_is_built_from()
+    {
+        const string Json = "\uFEFF" + """{"name":"shop","productName":"Shop","version":"1.2.0","description":"Sells","main":"dist/main.js","dependencies":{"axios":"^1.0","odd":{"a":1}},"devDependencies":{"jest":"1"}}""";
+
+        var info = await AnalyzeAsync(Pack(("package.json", Json), ("main.js", "x"), ("node_modules/a/package.json", """{"name":"other"}""")));
+
+        info.Package.Should().BeEquivalentTo(new PackageManifest { Name = "Shop", Version = "1.2.0", Description = "Sells", Main = "dist/main.js", DependencyTotal = 2, Dependencies = [new("axios", "^1.0"), new("odd", "")] });
+        info.Evidence.Should().Contain(x => x.Kind == EvidenceKind.Observation && x.Location!.StartsWith("package.json"));
+
+        foreach (var bad in new[] { "{", "[]", "1" })
+        {
+            var damaged = await AnalyzeAsync(Pack(("package.json", bad)));
+            damaged.Package.Should().BeNull();
+            damaged.Limitations.Should().Contain(l => l.Contains("package.json is damaged"));
+        }
+        (await AnalyzeAsync(Pack(("package.json", """{"name":"\ud800","version":3,"dependencies":{"\ud800":"1"}}""")))).Package.Should().BeEquivalentTo(new PackageManifest { DependencyTotal = 1, Dependencies = [new("(not readable)", "1")] });
+        var many = await AnalyzeAsync(Pack(("package.json", "{\"dependencies\":{" + string.Join(',', Enumerable.Range(0, 400).Select(i => $"\"p{i}\":\"1\"")) + "}}")));
+        many.Package!.DependencyTotal.Should().Be(400);
+        many.Package.Dependencies.Should().HaveCount(300);
     }
 }

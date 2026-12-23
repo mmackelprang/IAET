@@ -231,6 +231,17 @@ public static class NativePromptSection
             };
             if (binary.Kind == AppFileKind.Native)
                 lines.Add($"decompiler: {NativeBinaryAnalyzer.FunctionEngine(binary) ?? "none"}, {NativeFacts.FunctionCount(binary)}");
+            if (binary.Package is { } package)
+            {
+                lines.Add($"package.json states: name {package.Name ?? "not given"}, version {package.Version ?? "not given"}, first script {package.Main ?? "not given"}, description: {package.Description ?? "none"}");
+                Count("packages that applications are built from", package.DependencyTotal - Math.Min(60, package.Dependencies.Count), package.DependencyTotal);
+                foreach (var part in package.Dependencies.Take(60).Chunk(12))
+                    lines.Add($"built from packages: {string.Join(", ", part.Select(d => $"{d.Name} {d.Version}".TrimEnd()))}");
+            }
+            if (binary.UnreadLibraries.Count > 0)
+                lines.Add($"{NativeFacts.Count(binary.UnreadLibraries.Count, "library", "libraries")} packed inside, not read: {string.Join(", ", binary.UnreadLibraries.Take(30))}{(binary.UnreadLibraries.Count > 30 ? ", ..." : string.Empty)}");
+            if (binary.Kind != AppFileKind.Native && !binary.Urls.Any(u => u.HttpMethod is not null))
+                lines.Add("HTTP calls: none recognized, which does not mean that it makes none");
             if (binary.TypeTotal > 0)
             {
                 var spaces = NativeFacts.Namespaces(binary);
@@ -261,7 +272,11 @@ public static class NativePromptSection
             // For code that is only searched for addresses they are the main result.
             var shown = Math.Min(binary.Kind == AppFileKind.Native && binary.TypeTotal == 0 ? 10 : 40, likely);
             addresses = [.. addresses.OrderBy(u => u.HttpMethod is null ? 1 : 0)];
-            Count("web addresses", addresses.Count - shown, addresses.Count);
+            // They are doubtful, but often all that shows what a program asks a server for.
+            var paths = binary.SourceFolder is null ? [] : binary.Urls.Where(u => u.HttpMethod is null && u.Confidence == ConfidenceLevel.Low && u.Url.StartsWith('/')).Take(20).ToList();
+            Count("web addresses", addresses.Count - shown - paths.Count, addresses.Count);
+            if (paths.Count > 0)
+                lines.AddRange(paths.Select(u => $"may send to a server (method not known) {u.Url}{(NativeFacts.Place(u) is { } place ? $" at {place}" : string.Empty)}"));
             lines.AddRange(addresses.Take(shown).Select(u => $"{(u.HttpMethod is null ? "names the address" : "seems to call")} {NativeFacts.Address(u)}{(NativeFacts.Place(u) is { } place ? $" at {place}" : string.Empty)}"));
             return NativeFacts.Fence(string.Join('\n', lines.Select(l => NativeFacts.OneLine(l, 400))));
         }

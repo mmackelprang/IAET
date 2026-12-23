@@ -133,6 +133,14 @@ public sealed record NativeBinaryInfo
     public string? SourceFolder { get; init; }
     public int SourceFileCount { get; init; }
 
+    /// <summary>
+    /// Libraries packed inside the file that were not read. Parts of .NET itself are only counted, in a limitation.
+    /// </summary>
+    public IReadOnlyList<string> UnreadLibraries { get; init; } = [];
+
+    /// <summary>What an Electron application states about itself; null for other files.</summary>
+    public PackageManifest? Package { get; init; }
+
     /// <summary>Which providers contributed ("elf-reader", "strings", "zword", "ghidra").</summary>
     public IReadOnlyList<string> Providers { get; init; } = [];
 

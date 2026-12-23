@@ -47,6 +47,7 @@ internal static class NativeCommand
         var zwordTimeoutOption = CreateZwordTimeoutOption();
         var ilspyPathOption = new Option<string?>("--ilspy-path") { Description = "With --app, ilspycmd executable or its folder, for the C# source of .NET files (default: PRYBAR_ILSPY_PATH / PATH)" };
         var ilspyTimeoutOption = InRange(new Option<int>("--ilspy-timeout") { Description = "Wall-clock budget for one ilspycmd command, in minutes", DefaultValueFactory = _ => 10 }, 1, MaxTimeoutMinutes);
+        var maxPackedOption = InRange(new Option<int>("--max-packed") { Description = "With --app, the maximum number of libraries to read of those packed into one .NET program. The application's own come first", DefaultValueFactory = _ => DotNetOptions.DefaultMaxPacked }, 1, 1000);
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
         var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
         var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
@@ -64,6 +65,7 @@ internal static class NativeCommand
         analyzeCmd.Add(zwordTimeoutOption);
         analyzeCmd.Add(ilspyPathOption);
         analyzeCmd.Add(ilspyTimeoutOption);
+        analyzeCmd.Add(maxPackedOption);
         analyzeCmd.Add(ghidraPathOption);
         analyzeCmd.Add(noGhidraOption);
         analyzeCmd.Add(decompileOption);
@@ -188,7 +190,7 @@ internal static class NativeCommand
             if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
                 await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
 
-            var dotNet = new DotNetOptions { ProjectDirectory = projectDir, UseCache = options.UseCache, Timeout = TimeSpan.FromMinutes(parseResult.GetValue(ilspyTimeoutOption)) };
+            var dotNet = new DotNetOptions { ProjectDirectory = projectDir, UseCache = options.UseCache, MaxPacked = parseResult.GetValue(maxPackedOption), Timeout = TimeSpan.FromMinutes(parseResult.GetValue(ilspyTimeoutOption)) };
             string? ilspyError = null;
             if (app is not null && app.Copies.Any(c => app.FileOf(c) is { Kind: AppFileKind.DotNet } or { IsDotNetBundle: true }))
                 (dotNet, ilspyError) = await FindIlspyAsync(dotNet, options.Engine, parseResult.GetValue(ilspyPathOption), scope.ServiceProvider.GetService<IIlspyRunner>(), ct).ConfigureAwait(false);
@@ -208,9 +210,13 @@ internal static class NativeCommand
                     var before = existing.Find(e => e.Path.Equals(rel, StringComparison.OrdinalIgnoreCase));
                     try
                     {
-                        info = app is null
-                            ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false)
-                            : await AppFileAnalyzer.AnalyzeAsync(path, rel, app.FileOf(path), options, dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }, ct).ConfigureAwait(false);
+                        var file = app?.FileOf(path);
+                        var forDotNet = app is null ? dotNet : dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) };
+                        // On another thread, because parts of the analysis do not wait for anything, and finished files are saved meanwhile.
+                        var analysis = Task.Run(() => file is null
+                            ? NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct)
+                            : AppFileAnalyzer.AnalyzeAsync(path, rel, file, options, forDotNet, ct), ct);
+                        info = await results.WhileAsync(analysis, ct).ConfigureAwait(false);
                         var analyzed = info;
                         info = copies.Describe(EarlierResults.Keep(before, info));
                         engineFailed |= app is null && EngineFailed(options.Engine, analyzed);
@@ -260,7 +266,7 @@ internal static class NativeCommand
             }
 
             Console.WriteLine();
-            Console.WriteLine("Native analysis complete. Knowledge base updated.");
+            Console.WriteLine(app?.IsEmpty == true ? "Nothing to analyze: the folder holds no files." : "Native analysis complete. Knowledge base updated.");
             Console.WriteLine($"  Binaries:    {results.All.Count} analyzed, {results.Stored} in knowledge");
             if (results.Kept > 0)
                 Console.WriteLine($"               {results.Kept} from an earlier --app run kept: not analyzed this time, and not known to have changed");
@@ -282,7 +288,8 @@ internal static class NativeCommand
                 Console.WriteLine("  Read by:");
                 foreach (var line in NativeAppRun.DescribeAnalyzers(app.ToInventory(isFinished: true)))
                     Print($"    {line}");
-                Console.WriteLine($"  Next:        prybar export native-report --project {project}");
+                if (!app.IsEmpty)
+                    Console.WriteLine($"  Next:        prybar export native-report --project {project}");
             }
 
             await projectStore.RefreshStatusAsync(project, ct).ConfigureAwait(false);
@@ -332,12 +339,12 @@ internal static class NativeCommand
         var found = info.Kind is AppFileKind.ElectronArchive or AppFileKind.ElectronFolder
             ? "JavaScript"
             : $".NET | types {info.TypeTotal}, P/Invoke {info.Imports.Count(i => i.DeclaredBy is not null)}";
-        return $"  {found} | HTTP calls {calls}, other addresses {info.Urls.Count - calls}{(info.SourceFolder is null ? string.Empty : $" | {info.SourceFileCount} C# files in {info.SourceFolder}")}";
+        return $"  {found} | HTTP calls {(calls == 0 ? "none recognized" : calls)}, other addresses {info.Urls.Count - calls}{(info.SourceFolder is null ? string.Empty : $" | {info.SourceFileCount} C# files in {info.SourceFolder}")}";
     }
 
     private static Command CreateSearchCmd(IServiceProvider services)
     {
-        var searchCmd = new Command("search", "Bounded search across native strings, symbols, JNI bindings and function names in knowledge/native-binaries.json");
+        var searchCmd = new Command("search", "Bounded search across native strings, symbols, JNI bindings and function names in knowledge/native-binaries.json, and the C# source in native/source");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var queryOption = new Option<string>("--query") { Description = "Case-insensitive substring to look for", Required = true };
         var limitOption = InRange(new Option<int>("--limit") { Description = "Maximum hits to print", DefaultValueFactory = _ => 50 }, 1, int.MaxValue);
@@ -355,14 +362,16 @@ internal static class NativeCommand
             if (binaries is null)
                 return;
 
-            var hits = Search(binaries, query).ToList();
+            using var scope = services.CreateScope();
+            var source = new SourceSearch(scope.ServiceProvider.GetRequiredService<IProjectStore>().GetProjectDirectory(project), binaries, query);
+            var hits = Search(binaries, query).Concat(source.Find(ct)).ToList();
             foreach (var hit in hits.Take(limit))
                 Print($"{hit.Binary}  {hit.Kind,-9} {hit.Value}");
             if (hits.Count > 0)
                 Console.WriteLine();
             Console.WriteLine(hits.Count == 0 ? $"No matches for '{query}' in what is stored."
                 : hits.Count > limit ? $"{limit} of {hits.Count} hits shown; raise --limit to see the rest." : $"{hits.Count} hit(s).");
-            foreach (var gap in binaries.SelectMany(SearchGaps))
+            foreach (var gap in binaries.SelectMany(SearchGaps).Concat(source.Gaps))
                 Print($"Incomplete: {gap}");
             Console.WriteLine("Strings inside binaries are not stored in knowledge; strings referenced by functions need `prybar native analyze` with zword or Ghidra.");
         });
@@ -530,6 +539,10 @@ internal static class NativeCommand
     internal static IEnumerable<string> SearchGaps(NativeBinaryInfo binary)
     {
         var name = Path.GetFileName(binary.Path);
+        if (binary.UnreadLibraries.Count > 0)
+            yield return $"{name}: {binary.UnreadLibraries.Count} {(binary.UnreadLibraries.Count == 1 ? "library" : "libraries")} packed inside were not read, so not searched: {string.Join(", ", binary.UnreadLibraries.Take(40))}{(binary.UnreadLibraries.Count > 40 ? $" and {binary.UnreadLibraries.Count - 40} more" : string.Empty)}.";
+        if (binary.Kind == AppFileKind.DotNet && binary.SourceFolder is null)
+            yield return $"{name}: there is no C# source, so only names and addresses from the metadata were searched.";
         if (binary.Kind != AppFileKind.Native)
         {
             if (binary.TypeTotal > binary.Types.Count)

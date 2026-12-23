@@ -31,7 +31,7 @@ public static partial class NativeArtifactExtractor
         {
             foreach (Match m in UrlPattern().Matches(s.Value))
             {
-                var value = m.Value.TrimEnd('.', ',', ')', ';', '"', '\'');
+                var value = WithoutCertificateBytes(m.Value).TrimEnd('.', ',', ')', ';', '"', '\'');
                 if (!seen.Add(value))
                     continue;
 
@@ -47,6 +47,15 @@ public static partial class NativeArtifactExtractor
         }
         return results;
     }
+
+    /// <summary>
+    /// In a certificate the byte <c>0x30</c>, which reads as "0", follows an address. No top-level domain has a digit, and
+    /// the files that certificates name have few extensions, so there it is not a part of the address.
+    /// </summary>
+    private static string WithoutCertificateBytes(string url) => CertificateBytes().Match(url) is { Success: true } match ? match.Groups["url"].Value : url;
+
+    [GeneratedRegex(@"^(?<url>https?://(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,24})0[^/:.]{0,8}$|^(?<url>https?://[^/]{1,250}/.{0,1000}?(?:\.(?:crl|crt|cer|p7[bc])|(?<=/)CPS))0.{0,8}$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture)]
+    private static partial Regex CertificateBytes();
 
     /// <summary>Low for hosts that stand in examples and XML names, medium for an address with placeholders.</summary>
     internal static ConfidenceLevel ConfidenceOf(string url) =>

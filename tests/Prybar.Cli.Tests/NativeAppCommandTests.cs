@@ -358,7 +358,7 @@ public sealed class NativeAppCommandTests : IDisposable
         // The process can end here at any time, without a chance to clean up.
         await new NativeResults(Project, null, targets).SaveAsync(isFinished: false, default);
 
-        const string sentence = "An analysis was stopped before it was finished. 2 files were not reached; 1 of them has results of an earlier run.";
+        const string sentence = "An analysis is not finished: it was stopped, or is still going on. 2 files were not reached yet; 1 of them has results of an earlier run.";
         (await LoadAsync())!.Unfinished.Should().Be(sentence);
         foreach (var (command, file) in new[] { ("native-report", "native-report.md"), ("smart-client-prompt", "smart-client-prompt.md") })
         {
@@ -367,7 +367,7 @@ public sealed class NativeAppCommandTests : IDisposable
         }
 
         await RunNativeAsync("analyze", "--binary", Path.Combine(App, "a.so"));
-        (await LoadAsync())!.Unfinished.Should().EndWith(" 1 file was not reached.", "the other file is still missing");
+        (await LoadAsync())!.Unfinished.Should().EndWith(" 1 file was not reached yet.", "the other file is still missing");
         await RunNativeAsync("analyze", "--binary", Path.Combine(App, "b.so"));
         (await LoadAsync())!.Unfinished.Should().BeNull();
     }
@@ -394,10 +394,10 @@ public sealed class NativeAppCommandTests : IDisposable
         var stopped = (await LoadAsync())!;
         stopped.Inventory!.IsUnfinished.Should().BeTrue();
         stopped.Binaries.Select(stopped.DisplayName).Should().Equal("main", "b.so");
-        stopped.Binaries[1].Limitations.Should().Contain(l => l.Contains("stopped before it reached this file"));
+        stopped.Binaries[1].Limitations.Should().Contain(l => l.Contains("did not reach this file"));
         stopped.Inventory.Files.Single(f => f.Path == "c.so").NotAnalyzedReason.Should().Be(AppInventory.NotReachedReason);
         (await ExportAsync("native-report")).Should().Be(0);
-        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("stopped before it was finished. 2 files were not reached; 1 of them has results of an earlier run.");
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("is still going on. 2 files were not reached yet; 1 of them has results of an earlier run.");
 
         (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
         (await LoadAsync())!.Inventory!.IsUnfinished.Should().BeFalse();
@@ -1016,5 +1016,86 @@ public sealed class NativeAppCommandTests : IDisposable
         File.Delete(Path.Combine(App, "Shop.dll"));
         await RunMixedAsync();
         Directory.Exists(folder).Should().BeFalse();
+    }
+
+    /// <summary>A clock that stands still between saves, and whose timers end at once.</summary>
+    private sealed class SlowSaves : TimeProvider
+    {
+        private long _now = 1;
+        public TimeSpan Step { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Add(ref _now, Step.Ticks);
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => base.CreateTimer(callback, state, TimeSpan.Zero, period);
+    }
+
+    [Fact]
+    public async Task A_finished_file_is_saved_while_the_next_one_takes_long()
+    {
+        await CreateProjectAsync();
+        NativeBinaryInfo Result(string name) => new() { Path = "native/binaries/" + name, Sha256 = new string('a', 64), Format = BinaryFormat.Elf };
+        Directory.CreateDirectory(Path.Combine(Project, "native"));
+        var time = new SlowSaves { Step = TimeSpan.FromSeconds(1) };
+        var results = new NativeResults(Project, null, [], time: time);
+        await results.AddAsync(Result("a.so"), default);
+        time.Step = TimeSpan.Zero;
+        await results.AddAsync(Result("app.asar"), default);
+        results.Unsaved.Should().Be(1, "the save before was slow");
+
+        var next = new TaskCompletionSource<NativeBinaryInfo>();
+        var waiting = results.WhileAsync(next.Task, default);
+        for (var i = 0; i < 200 && results.Unsaved > 0; i++)
+            await Task.Delay(20);
+
+        waiting.IsCompleted.Should().BeFalse();
+        (await LoadAsync())!.Binaries.Select(b => b.Path).Should().Contain("native/binaries/app.asar");
+        next.SetResult(Result("c.so"));
+        (await waiting).Path.Should().Be("native/binaries/c.so");
+    }
+
+    [Fact]
+    public async Task Search_reads_the_stored_source_and_says_what_it_did_not_search()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+        File.Delete(Path.Combine(App, "shop"));
+        await RunMixedAsync();
+        var binaries = (await LoadAsync())!.Binaries;
+
+        var search = new SourceSearch(Project, binaries, "API/orders");
+        search.Find(default).Should().ContainSingle().Which.Should().Match<(string Binary, string Kind, string Value)>(h => h.Binary == "Shop.dll" && h.Kind == "source" && h.Value.StartsWith("Client.cs:1: ") && h.Value.Contains("/api/orders"));
+        search.Gaps.Should().BeEmpty();
+
+        var outside = new SourceSearch(Project, [binaries[0] with { SourceFolder = "../../app" }], "x");
+        outside.Find(default).Should().BeEmpty();
+        outside.Gaps.Should().ContainSingle();
+        NativeCommand.SearchGaps(binaries[0] with { UnreadLibraries = ["vendor.net.dll"] }).Should().Contain(g => g.Contains("not searched: vendor.net.dll"));
+
+
+        (await RunAsync("native", "search", "--project", "demo", "--query", "orders")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Empty_folders_and_damaged_archives_are_not_passed_over()
+    {
+        await CreateProjectAsync();
+        var target = Path.Combine(_dir, "projects", "demo");
+        NativeAppRun.Start(App, target, 25, null, [], default).Describe().Should().StartWith("Nothing was found");
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        Put("resources/app.asar", [1, 2, 3, 4]);
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+        (await LoadAsync())!.OpenUnknowns.Should().ContainSingle().Which.Question.Should().Contain("resources/app.asar").And.Contain("damaged");
+    }
+
+    [Fact]
+    public async Task An_unpacked_electron_application_states_its_packages()
+    {
+        await CreateProjectAsync();
+        Put("chrome_100_percent.pak", [1]);
+        Put("resources/app/package.json", """{"name":"shop","dependencies":{"axios":"1"}}"""u8.ToArray());
+
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        (await LoadAsync())!.Binaries.Should().ContainSingle().Which.Package!.Dependencies.Should().Equal(new PackageDependency("axios", "1"));
     }
 }

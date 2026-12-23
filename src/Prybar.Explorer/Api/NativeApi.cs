@@ -61,6 +61,8 @@ internal static class NativeApi
                 binary.TypeTotal,
                 binary.SourceFolder,
                 binary.SourceFileCount,
+                binary.UnreadLibraries,
+                binary.Package,
                 binary.Architecture,
                 binary.Bitness,
                 binary.SizeBytes,

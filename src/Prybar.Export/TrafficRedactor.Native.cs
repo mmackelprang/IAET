@@ -35,6 +35,7 @@ public sealed partial class TrafficRedactor
         {
             Urls = [.. known.Urls.Select(u => u with { Url = SecretRedactor.Redact(RedactUrl(u.Url)) })],
             Limitations = [.. known.Limitations.Select(SecretRedactor.Redact)],
+            Package = known.Package is null ? null : Change(known.Package, SecretRedactor.Redact),
         };
     }
 
@@ -96,6 +97,17 @@ public sealed partial class TrafficRedactor
         Evidence = [.. binary.Evidence.Select(e => e with { Location = Known(e.Location), Limitations = Known(e.Limitations) })],
         Unknowns = [.. binary.Unknowns.Select(WithoutKnown)],
         Limitations = Known(binary.Limitations),
+        UnreadLibraries = [.. binary.UnreadLibraries.Select(RedactName)],
+        Package = binary.Package is null ? null : Change(binary.Package, t => ReplaceKnown(t)),
+    };
+
+    private static PackageManifest Change(PackageManifest package, Func<string, string> change) => package with
+    {
+        Name = package.Name is null ? null : change(package.Name),
+        Version = package.Version is null ? null : change(package.Version),
+        Description = package.Description is null ? null : change(package.Description),
+        Main = package.Main is null ? null : change(package.Main),
+        Dependencies = [.. package.Dependencies.Select(d => new PackageDependency(change(d.Name), change(d.Version)))],
     };
 
     private NativeFunction WithoutKnown(NativeFunction function) => function with

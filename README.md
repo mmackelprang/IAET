@@ -199,7 +199,7 @@ prybar
 │   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]
 │   │             [--engine auto|zword|ghidra|none]
 │   │             [--zword-path <path>]  [--zword-timeout <minutes>]  [--ghidra-path <dir>]
-│   │             [--ilspy-path <path>]  [--ilspy-timeout <minutes>]
+│   │             [--ilspy-path <path>]  [--ilspy-timeout <minutes>]  [--max-packed <n>]
 │   │             [--decompile]  [--max-functions <n>]  [--no-ghidra]  [--no-cache]
 │   │             [--language <ghidra-lang-id>]  [--ghidra-timeout <minutes>]
 │   ├── search    --project <name>  --query <text>  [--limit <n>]

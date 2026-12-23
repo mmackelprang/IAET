@@ -73,6 +73,22 @@ public static class ElectronAnalyzer
             };
         }
 
+        PackageManifest? package = null;
+        if (content.Entries.FirstOrDefault(x => x.Path == "package.json") is { } manifest)
+        {
+            if (manifest.Size <= PackageReader.MaxFile)
+            {
+                var bytes = new byte[manifest.Size];
+                archive.Position = manifest.Offset;
+                await archive.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+                package = PackageReader.Read(bytes);
+            }
+            if (package is null)
+                limitations.Add("Its package.json is damaged or too large, so the name, version and packages of the application are not known.");
+            else
+                evidence.Add(NewEvidence(EvidenceKind.Observation, ArchiveProvider, $"package.json: name, version and {package.DependencyTotal} packages", ConfidenceLevel.High, ["The author wrote this file, and nothing checks it", "Packages that the scripts already contain can be missing"]));
+        }
+
         var scripts = content.Entries.Where(e => IsScript(e.Path)).ToList();
         var packages = scripts.RemoveAll(e => IsPackage(e.Path));
         // Code that V8 compiled ahead of time has the extension .jsc.
@@ -124,6 +140,7 @@ public static class ElectronAnalyzer
         return info with
         {
             Urls = addresses.Best(),
+            Package = package,
             Providers = [ArchiveProvider, ScriptProvider],
             Limitations = limitations,
             Evidence = evidence,

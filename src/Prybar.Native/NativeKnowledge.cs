@@ -25,7 +25,7 @@ public sealed record NativeKnowledge
     /// <inheritdoc cref="StoredBinaries"/>
     public IReadOnlyList<string> NotReached { get; init; } = [];
 
-    /// <summary>Says that an analysis was stopped and how many files are left; null when nothing is.</summary>
+    /// <summary>Says that an analysis is not finished and how many files are left; null when nothing is.</summary>
     public string? Unfinished
     {
         get
@@ -37,8 +37,8 @@ public sealed record NativeKnowledge
                 + NotReached.Count(path => !Binaries.Any(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase)));
             var total = Math.Max(withoutResults, (app?.NotReached ?? 0) + NotReached.Count);
             var earlier = total - withoutResults;
-            return "An analysis was stopped before it was finished."
-                + (total == 0 ? string.Empty : $" {total} {(total == 1 ? "file was" : "files were")} not reached")
+            return "An analysis is not finished: it was stopped, or is still going on."
+                + (total == 0 ? string.Empty : $" {total} {(total == 1 ? "file was" : "files were")} not reached yet")
                 + (earlier == 0 ? string.Empty : $"; {(total == 1 ? "it" : $"{earlier} of them")} {(earlier == 1 ? "has" : "have")} results of an earlier run")
                 + (total == 0 ? string.Empty : ".");
         }

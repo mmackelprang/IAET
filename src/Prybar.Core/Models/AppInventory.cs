@@ -86,7 +86,7 @@ public sealed record AppInventory
     /// <summary>How many files the unfinished run left, those with results of an earlier run included.</summary>
     public int NotReached { get; init; }
 
-    public const string NotReachedReason = "not reached, because the run was stopped";
+    public const string NotReachedReason = "not reached: the run was stopped, or is still going on";
 
     /// <summary>Number of files not analyzed, by reason. Covers every file, also those not in <see cref="Files"/>.</summary>
     public IReadOnlyDictionary<string, int> NotAnalyzed { get; init; } = new Dictionary<string, int>();

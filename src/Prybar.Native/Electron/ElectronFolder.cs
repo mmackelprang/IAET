@@ -13,7 +13,7 @@ namespace Prybar.Native.Electron;
 /// </summary>
 public static class ElectronFolder
 {
-    /// <summary>The files of the unpacked application that hold scripts, in a fixed order.</summary>
+    /// <summary>The files of the unpacked application that hold scripts, and its <c>package.json</c>, in a fixed order.</summary>
     /// <param name="files">All files of the application.</param>
     /// <param name="package">The <c>package.json</c> that stands for the folder.</param>
     public static IReadOnlyList<AppFile> ScriptsOf(IEnumerable<AppFile> files, string package)
@@ -21,7 +21,7 @@ public static class ElectronFolder
         ArgumentNullException.ThrowIfNull(package);
         var folder = package[..(package.LastIndexOf('/') + 1)];
         return files
-            .Where(f => f.Path.StartsWith(folder, StringComparison.Ordinal) && HasScript(f)
+            .Where(f => f.Path.StartsWith(folder, StringComparison.Ordinal) && (f.Path == package || HasScript(f))
                 && !IsInPackage(f, package))
             .OrderBy(f => f.Path, StringComparer.Ordinal)
             .ToList();
