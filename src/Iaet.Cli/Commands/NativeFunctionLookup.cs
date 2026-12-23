@@ -182,7 +182,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         {
             Line("Strings:");
             foreach (var s in strings)
-                Line($"  \"{s}\"");
+                Line($"  \"{CStringEscapes.Encode(s)}\"");
         }
         var jni = binary.JniBindings.FirstOrDefault(j => j.Symbol.Equals(name, StringComparison.Ordinal));
         if (jni is not null)

@@ -37,5 +37,17 @@ public sealed class KnowledgeLockTests : IDisposable
         (await act.Should().ThrowAsync<CliException>()).WithMessage("native-binaries.json was not updated*another run*knowledge.lock*");
     }
 
+    [Fact]
+    public async Task Other_errors_are_not_blamed_on_another_run()
+    {
+        var missing = Path.Combine(_dir, "missing");
+
+        var app = () => KnowledgeLock.AcquireForApp(missing);
+        var merge = () => KnowledgeLock.AcquireAsync("native-binaries.json", Path.Combine(missing, "x.lock"), TimeSpan.FromMinutes(1), default);
+
+        app.Should().Throw<CliException>().Which.Message.Should().Contain("cannot be set").And.NotContain("nother");
+        (await merge.Should().ThrowAsync<CliException>()).Which.Message.Should().Contain("cannot be set").And.NotContain("nother run");
+    }
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 }

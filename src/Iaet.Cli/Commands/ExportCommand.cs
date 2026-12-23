@@ -222,6 +222,7 @@ internal static class ExportCommand
             if (outputPath == "-")
             {
                 Console.Write(report);
+                await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
                 return 0;
             }
             if (string.IsNullOrEmpty(outputPath))
@@ -231,6 +232,7 @@ internal static class ExportCommand
             }
             await File.WriteAllTextAsync(outputPath, report, ct).ConfigureAwait(false);
             Console.WriteLine($"Native report written to {outputPath}");
+            await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
             Console.WriteLine(NativeReportGenerator.RedactionNotice);
             return 0;
         });
@@ -493,9 +495,21 @@ internal static class ExportCommand
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
             Console.WriteLine(DescribeRedaction(prompt, redactor));
             if (native is not null)
+            {
+                await WarnAboutProblemsAsync(native).ConfigureAwait(false);
                 Console.WriteLine(NativeReportGenerator.RedactionNotice);
+            }
         });
 
         return cmd;
+    }
+
+    /// <summary>The document states these too, but it is easy to miss there.</summary>
+    private static async Task WarnAboutProblemsAsync(NativeKnowledge knowledge)
+    {
+        foreach (var problem in knowledge.Problems)
+            await Console.Error.WriteLineAsync($"Warning: {TerminalText.Escape(problem)}").ConfigureAwait(false);
+        if (knowledge.Unfinished is { } unfinished)
+            await Console.Error.WriteLineAsync($"Warning: {unfinished}").ConfigureAwait(false);
     }
 }

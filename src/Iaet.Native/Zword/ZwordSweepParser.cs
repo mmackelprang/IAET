@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Native.Zword;
 
@@ -36,12 +37,17 @@ public static partial class ZwordSweepParser
     public const int MaxPseudocodeChars = 20_000;
     private const string FragmentHeader = "// unwind part:";
 
-    public static ZwordSweep ParseFile(string path, int maxFunctions, bool includePseudocode) =>
-        Parse(File.ReadLines(path), maxFunctions, includePseudocode);
+    /// <param name="path">The exported file.</param>
+    /// <param name="maxFunctions">How many functions to return.</param>
+    /// <param name="includePseudocode">Whether the functions hold their pseudocode.</param>
+    /// <param name="image">The analyzed file, to complete the texts that zword cut.</param>
+    public static ZwordSweep ParseFile(string path, int maxFunctions, bool includePseudocode, byte[]? image = null) =>
+        Parse(File.ReadLines(path), maxFunctions, includePseudocode, image);
 
-    public static ZwordSweep Parse(IEnumerable<string> lines, int maxFunctions, bool includePseudocode)
+    public static ZwordSweep Parse(IEnumerable<string> lines, int maxFunctions, bool includePseudocode, byte[]? image = null)
     {
         ArgumentNullException.ThrowIfNull(lines);
+        var cutTexts = image is null ? null : new CutTexts(image);
         var functions = new List<NativeFunction>();
         var starts = new HashSet<ulong>();
         int total = 0, complete = 0, partial = 0, other = 0, fragments = 0, malformed = 0;
@@ -76,7 +82,7 @@ public static partial class ZwordSweepParser
                     Name = DefaultName(address),
                     EntryAddress = FormatAddress(address),
                     Status = status,
-                    ReferencedStrings = ExtractStrings(pseudocode),
+                    ReferencedStrings = ExtractStrings(pseudocode, cutTexts),
                     Pseudocode = includePseudocode && pseudocode.Length > 0 ? Cap(pseudocode) : null,
                 });
             }
@@ -109,14 +115,25 @@ public static partial class ZwordSweepParser
     }
 
     /// <summary>
-    /// String literals zword resolved in the pseudocode, which it prints as <c>"text" /* 0xaddress */</c>. Escapes are
-    /// kept as printed, and a literal zword shortened ends in "...".
+    /// Texts that zword resolved in the pseudocode, which it prints as <c>"text" /* 0xaddress */</c>. They are returned
+    /// as they are in the file: escapes are decoded here and nowhere else, and a text printed as several literals is one.
     /// </summary>
-    public static IReadOnlyList<string> ExtractStrings(string pseudocode) =>
-        ResolvedString().Matches(pseudocode)
-            .Select(m => m.Groups["text"].Value + (m.Groups["cut"].Success ? "..." : string.Empty))
+    public static IReadOnlyList<string> ExtractStrings(string pseudocode) => ExtractStrings(pseudocode, null);
+
+    private static List<string> ExtractStrings(string pseudocode, CutTexts? cutTexts) =>
+        new PseudocodeLiterals(pseudocode).ResolvedTexts()
+            .Select(t => ReadText(pseudocode, t, cutTexts))
             .Distinct(StringComparer.Ordinal)
             .ToList();
+
+    private static string ReadText(string pseudocode, PseudocodeLiterals.Resolved resolved, CutTexts? cutTexts)
+    {
+        var text = string.Concat(resolved.Parts.Select(p => CStringEscapes.Decode(pseudocode[p.Start..p.End])));
+        if (!resolved.IsCut)
+            return text;
+        return resolved is { Address: { } address, Length: { } length } && cutTexts?.Complete(address, text, resolved.IsWide, length) is { } whole
+            ? whole : text + "... (cut by zword)";
+    }
 
     /// <summary>
     /// Names called in the pseudocode. Only indented lines are read, because signatures and declarations start in the
@@ -125,7 +142,7 @@ public static partial class ZwordSweepParser
     public static IReadOnlyList<string> ExtractCalls(string pseudocode)
     {
         ArgumentNullException.ThrowIfNull(pseudocode);
-        var code = CommentOrLiteral().Replace(pseudocode, " ");
+        var code = new PseudocodeLiterals(pseudocode).WithoutLiteralsAndComments();
         return code.Split('\n')
             .Where(line => line.StartsWith(' ') || line.StartsWith('\t'))
             .SelectMany(line => CalledName().Matches(line))
@@ -156,16 +173,6 @@ public static partial class ZwordSweepParser
         return ok;
     }
 
-    [GeneratedRegex("""
-        "(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|//[^\n]*|/\*[\s\S]*?\*/
-        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
-    private static partial Regex CommentOrLiteral();
-
     [GeneratedRegex(@"(?<![\w$?@:.>~])(?<name>[A-Za-z_$?][\w$?@]*(::~?[\w$?@]+)*)\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
     private static partial Regex CalledName();
-
-    [GeneratedRegex("""
-        "(?<text>(?:[^"\\\n]|\\.)*)" /\* 0x[0-9a-f]+(?<cut>, truncated)?
-        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
-    private static partial Regex ResolvedString();
 }

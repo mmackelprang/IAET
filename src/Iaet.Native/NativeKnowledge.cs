@@ -22,6 +22,28 @@ public sealed record NativeKnowledge
     /// <summary>Open unknowns about native code; those of other analyzers are left out.</summary>
     public IReadOnlyList<ResidualUnknown> OpenUnknowns { get; init; } = [];
 
+    /// <inheritdoc cref="StoredBinaries"/>
+    public IReadOnlyList<string> NotReached { get; init; } = [];
+
+    /// <summary>Says that an analysis was stopped and how many files are left; null when nothing is.</summary>
+    public string? Unfinished
+    {
+        get
+        {
+            var app = Inventory is { IsUnfinished: true } ? Inventory : null;
+            if (app is null && NotReached.Count == 0)
+                return null;
+            var withoutResults = (app?.NotAnalyzed.GetValueOrDefault(AppInventory.NotReachedReason) ?? 0)
+                + NotReached.Count(path => !Binaries.Any(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase)));
+            var total = Math.Max(withoutResults, (app?.NotReached ?? 0) + NotReached.Count);
+            var earlier = total - withoutResults;
+            return "An analysis was stopped before it was finished."
+                + (total == 0 ? string.Empty : $" {total} {(total == 1 ? "file was" : "files were")} not reached")
+                + (earlier == 0 ? string.Empty : $"; {(total == 1 ? "it" : $"{earlier} of them")} {(earlier == 1 ? "has" : "have")} results of an earlier run")
+                + (total == 0 ? string.Empty : ".");
+        }
+    }
+
     /// <summary>Knowledge files that exist but could not be read.</summary>
     public IReadOnlyList<string> Problems { get; init; } = [];
 
@@ -80,7 +102,7 @@ public sealed record NativeKnowledge
 
         var problems = new List<string>();
         var inventory = await KnowledgeReader.ReadObjectAsync<AppInventory>(Path.Combine(knowledgeDirectory, InventoryFile), problems, ct).ConfigureAwait(false);
-        var binaries = await KnowledgeReader.ReadListAsync<NativeBinaryInfo>(Path.Combine(knowledgeDirectory, BinariesFile), "binaries", problems, ct).ConfigureAwait(false);
+        var (binaries, notReached) = await KnowledgeReader.ReadBinariesAsync(Path.Combine(knowledgeDirectory, BinariesFile), problems, ct).ConfigureAwait(false);
         var unknowns = await KnowledgeReader.ReadListAsync<ResidualUnknown>(Path.Combine(knowledgeDirectory, UnknownsFile), "unknowns", problems, ct).ConfigureAwait(false);
 
         var position = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -93,6 +115,7 @@ public sealed record NativeKnowledge
         {
             Binaries = binaries.OrderBy(b => position.GetValueOrDefault(b.Path, int.MaxValue)).ToList(),
             Inventory = inventory,
+            NotReached = notReached,
             OpenUnknowns = unknowns.Where(u => u.Status == UnknownStatus.Open && NativeSources.Contains(u.Source, StringComparer.Ordinal)).ToList(),
             Problems = problems,
         };

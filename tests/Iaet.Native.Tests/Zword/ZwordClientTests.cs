@@ -92,9 +92,10 @@ public sealed class ZwordClientTests
     {
         var zword = new FakeZword().On("sweep-export", """{"exported":null,"status":"pending"}""");
 
-        var (summary, _, error) = await Client(zword).SweepAsync(FakeZword.PeId, "unused.tsv");
+        var (summary, _, error, foundNothing) = await Client(zword).SweepAsync(FakeZword.PeId, "unused.tsv");
 
         summary.Should().BeNull();
+        foundNothing.Should().BeFalse();
         error.Should().Contain("status pending");
     }
 

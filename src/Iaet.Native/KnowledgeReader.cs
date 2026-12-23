@@ -1,7 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 
 namespace Iaet.Native;
+
+/// <summary>The content of <see cref="NativeKnowledge.BinariesFile"/>.</summary>
+/// <param name="Binaries">The analyzed binaries.</param>
+/// <param name="NotReached">Files from <c>--binary</c> or an APK that a stopped run left, by their path in the project.</param>
+public sealed record StoredBinaries(IReadOnlyList<NativeBinaryInfo> Binaries, IReadOnlyList<string> NotReached);
 
 /// <summary>
 /// Reads knowledge files that people and agents also edit. A null holds nothing, so it is dropped wherever it stands
@@ -18,12 +25,33 @@ public static class KnowledgeReader
         return problems.Count == 0 ? items : throw new InvalidDataException(problems[0]);
     }
 
+    /// <summary>Reads the file with the analyzed binaries and fails on any damaged entry. For code that writes it back.</summary>
+    /// <exception cref="InvalidDataException">The file or an entry is damaged; the message names the file.</exception>
+    public static async Task<StoredBinaries> ReadBinariesAsync(string path, CancellationToken ct = default)
+    {
+        var problems = new List<string>();
+        var stored = await ReadBinariesAsync(path, problems, ct).ConfigureAwait(false);
+        return problems.Count == 0 ? stored : throw new InvalidDataException(problems[0]);
+    }
+
+    internal static async Task<StoredBinaries> ReadBinariesAsync(string path, List<string> problems, CancellationToken ct)
+    {
+        var notReached = new List<string>();
+        var binaries = await ReadListAsync<NativeBinaryInfo>(path, "binaries", problems, ct, root =>
+        {
+            if (root.TryGetProperty("notReached", out var list) && list.ValueKind == JsonValueKind.Array)
+                notReached.AddRange(list.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!));
+        }).ConfigureAwait(false);
+        return new StoredBinaries(binaries, notReached);
+    }
+
     /// <summary>Reads what can be read and adds a line to <paramref name="problems"/> for the rest.</summary>
-    internal static async Task<List<T>> ReadListAsync<T>(string path, string property, List<string> problems, CancellationToken ct) where T : class
+    internal static async Task<List<T>> ReadListAsync<T>(string path, string property, List<string> problems, CancellationToken ct, Action<JsonElement>? readMore = null) where T : class
     {
         var items = new List<T>();
         await ReadAsync(path, problems, root =>
         {
+            readMore?.Invoke(root);
             if (!root.TryGetProperty(property, out var list) || list.ValueKind == JsonValueKind.Null)
                 return;
             if (list.ValueKind != JsonValueKind.Array)
@@ -81,7 +109,7 @@ public static class KnowledgeReader
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            problems.Add($"knowledge/{Path.GetFileName(path)} could not be read, so what it holds is missing here: {ex.Message}");
+            problems.Add($"knowledge/{Path.GetFileName(path)} could not be read, so what it holds is missing here: {LocalPaths.Hide(ex.Message, path, Path.GetDirectoryName(path))}");
         }
     }
 

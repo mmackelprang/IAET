@@ -4,7 +4,7 @@ using Iaet.Core.Models;
 namespace Iaet.Native;
 
 /// <summary>
-/// Tells from the headers whether a file holds no machine code, such as a DLL with only resources. Headers are
+/// Tells whether the headers mark nothing in a file as code, as in a DLL with only resources. Headers are
 /// untrusted, so the answer is yes only when they are complete and plain; in any doubt the file counts as code.
 /// </summary>
 public static class CodeCheck
@@ -38,13 +38,18 @@ public static class CodeCheck
         return true;
     }
 
-    /// <summary>Uses the program headers only: a file without them, such as an object file, counts as code.</summary>
+    /// <summary>
+    /// Uses the program headers: a file without them, such as an object file, counts as code. So does a file with an
+    /// entry point, because firmware can run code from a segment that is not marked as executable.
+    /// </summary>
     private static bool ElfHasNoCode(ReadOnlySpan<byte> image)
     {
         if (image.Length < 64 || image[4] is not (1 or 2) || image[5] is not (1 or 2))
             return false;
         var is64 = image[4] == 2;
         var little = image[5] == 1;
+        if ((is64 ? U64(image[24..], little) : U32(image[24..], little)) != 0)
+            return false;
         var offset = is64 ? U64(image[32..], little) : U32(image[28..], little);
         var entrySize = U16(image[(is64 ? 54 : 42)..], little);
         var count = U16(image[(is64 ? 56 : 44)..], little);

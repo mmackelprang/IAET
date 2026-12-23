@@ -30,7 +30,7 @@ public sealed class NativeGeneratorTests
     [Fact]
     public void Report_tells_what_the_application_is_with_labels_and_gaps()
     {
-        var app = Binary(functions: Function("sub_1000", null, "tool, a recorder for radios\\n\\nUsage: tool [-f hertz]", "Tuned to %u Hz.")) with
+        var app = Binary(functions: Function("sub_1000", null, "tool, a recorder for radios\n\nUsage: tool [-f hertz]", "Tuned to %u Hz.")) with
         {
             NeededLibraries = ["radio.dll", "WS2_32.dll", "strange.dll"],
             Imports = [new NativeSymbol { Name = "radio_open", Library = "radio.dll" }],
@@ -69,6 +69,58 @@ public sealed class NativeGeneratorTests
         report.Should().Contain("`tool.exe`: 3 functions are missing.");
         report.Should().Contain("1 of 3 files was not analyzed").And.Contain("needs a .NET decompiler");
         report.Should().Contain("Which protocol? Next step: Capture traffic.");
+    }
+
+    [Fact]
+    public void Ordinary_guids_are_not_called_bluetooth()
+    {
+        string[] guids = ["12345678-1234-1234-1234-123456789abc", "6e400001-b5a3-f393-e0a9-e50e24dcca9e"];
+        string Report(params string[] ids) => NativeReportGenerator.Generate("x", new NativeKnowledge { Binaries = [Binary() with { BleUuids = ids }] });
+
+        Report(guids).Should().NotContain("Bluetooth");
+        Report([.. guids, "0000180f-0000-1000-8000-00805f9b34fb"]).Should().Contain("hold 1 text in the form of a standard Bluetooth identifier");
+        NativePromptSection.Generate(new NativeKnowledge { Binaries = [Binary() with { BleUuids = guids }] }).Should().Contain("- 2 other GUIDs");
+    }
+
+    [Fact]
+    public void Texts_are_quoted_as_they_are_and_completely()
+    {
+        var usage = "usage: tool file\n" + string.Concat(Enumerable.Range(0, 60).Select(i => $"\t-{i} does something useful\n"));
+        var knowledge = new NativeKnowledge { Binaries = [Binary(functions: Function("f", null, usage, @"Cannot open C:\new folder\temp\readme file"))] };
+
+        var report = NativeReportGenerator.Generate("x", knowledge);
+
+        report.Should().Contain("\t-59 does something useful").And.Contain(@"`Cannot open C:\new folder\temp\readme file`");
+        NativePromptSection.Generate(knowledge).Should().Contain("-59 does something useful").And.Contain(@"C:\new folder\temp\readme");
+        NativeReportGenerator.Generate("x", new NativeKnowledge { Binaries = [Binary(functions: Function("f", null, usage + new string('x', 9000)))] })
+            .Should().Contain("(cut by IAET, 10");
+    }
+
+    [Fact]
+    public void Report_names_the_start_of_java_applications_and_files_analyzed_in_part()
+    {
+        AppFile Listed(string path, AppFileKind kind, string? role, long size, bool main = false, string? analyzedAs = null) =>
+            new() { Path = path, Kind = kind, Role = role, SizeBytes = size, IsMain = main, AnalyzedAs = analyzedAs, NotAnalyzedReason = analyzedAs is null ? "r" : null };
+        var broken = Binary("native/app-binaries/bad.so") with { Limitations = ["ELF parse failed: x"] };
+        var knowledge = new NativeKnowledge
+        {
+            Binaries = [broken],
+            Inventory = AppInventoryScanner.Build("C:/apps/tool", 25,
+            [
+                Listed("bin/tool.bat", AppFileKind.Script, AppFileClassifier.ScriptRole, 10, main: true),
+                Listed("lib/tool.jar", AppFileKind.Java, AppFileClassifier.JavaProgramRole, 80 << 20),
+                Listed("lib/a.jar", AppFileKind.Java, "Java library", 5),
+                Listed("lib/bad.so", AppFileKind.Native, "library", 5, analyzedAs: broken.Path),
+                Listed("data.bin", AppFileKind.Other, null, 7 << 20),
+            ]),
+        };
+
+        var report = NativeReportGenerator.Generate("x", knowledge);
+
+        report.Should().Contain("The main program is `bin/tool.bat` (start script)").And.Contain("seems to be a Java application").And.Contain("`lib/tool.jar` (80 MB)")
+            .And.Contain("2 Java archives, 1 script, 1 other").And.Contain("largest other files: `data.bin` (7 MB)").And.Contain("only in part: its structure could not be read")
+            .And.NotContain("No program file was found");
+        NativePromptSection.Generate(knowledge).Should().Contain("only in part: its structure could not be read");
     }
 
     [Fact]

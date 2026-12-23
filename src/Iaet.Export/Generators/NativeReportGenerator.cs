@@ -17,6 +17,9 @@ public static class NativeReportGenerator
     private const int MaxLibraries = 60;
     private const int MaxExports = 150;
     private const int MaxTexts = 12;
+    private const int MaxQuotedText = 6_000;
+    private const int MaxTextLine = 600;
+    private const int MaxLargest = 5;
     private const int MaxFunctions = 10;
     private const int MaxDetailedBinaries = 10;
 
@@ -84,9 +87,11 @@ public static class NativeReportGenerator
         {
             Line("## Overview");
             Line();
+            if (knowledge.Unfinished is { } unfinished)
+                Line($"- **Incomplete:** {unfinished} Run `iaet native analyze` again.");
             if (_app is not null)
             {
-                var kinds = _app.KindCounts.Select(k => $"{k.Value} {KindName(k.Key)}");
+                var kinds = _app.KindCounts.Select(k => KindCount(k.Key, k.Value));
                 Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
                 var main = _app.Files.Where(f => f.IsMain).ToList();
                 var unread = _app.KindCounts.GetValueOrDefault(AppFileKind.Unreadable);
@@ -101,9 +106,14 @@ public static class NativeReportGenerator
                 if (main.Count(f => f.StatedAs is not null) is > 8 and var stated)
                     Line($"- The names that {NativeFacts.Count(stated - 8, "more main program")} state are in the knowledge files.");
                 Runtimes(main);
+                JavaAndScripts(main);
                 var foreign = _binaries.Where(knowledge.IsOutsideApp).ToList();
                 if (foreign.Count > 0)
                     Line($"- **Not part of the application:** This project also holds the analysis of {string.Join(", ", foreign.Take(8).Select(b => NativeFacts.Code(knowledge.DisplayName(b))))}{AndMore(foreign.Count, 8)}, analyzed on its own or from an APK.");
+            }
+            else if (_binaries.Count == 0)
+            {
+                Line("- No file was analyzed.");
             }
             else
             {
@@ -134,9 +144,9 @@ public static class NativeReportGenerator
             var bindings = _distinct.Sum(b => b.JniBindings.Count);
             if (bindings > 0)
                 Line($"- **Observed:** {NativeFacts.Count(bindings, "function")} can be called from Java by name. The list is in the knowledge files.");
-            var uuids = _distinct.Sum(b => b.BleUuids.Count);
+            var uuids = NativeFacts.BluetoothIds(_distinct);
             if (uuids > 0)
-                Line($"- **Observed:** The files hold {NativeFacts.Count(uuids, "text")} in the form of a Bluetooth identifier. The list is in the knowledge files.");
+                Line($"- **Observed:** The files hold {NativeFacts.Count(uuids, "text")} in the form of a standard Bluetooth identifier. The list is in the knowledge files.");
             Line();
             SelfDescriptions();
         }
@@ -160,8 +170,21 @@ public static class NativeReportGenerator
                 Line("- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the archive, and this document does not cover it.");
         }
 
+        private void JavaAndScripts(List<AppFile> main)
+        {
+            var archives = _app!.Files.Where(f => f.Kind == AppFileKind.Java).OrderByDescending(f => f.SizeBytes).ToList();
+            if (main.Count == 0 || main.Any(f => f.Kind is not (AppFileKind.Script or AppFileKind.Java)))
+                return;
+            if (archives.Count > 0)
+                Line($"- **Inferred:** This seems to be a Java application: it is started by {(main[0].Kind == AppFileKind.Script ? "a script" : "a Java archive")}, and its largest Java archive is {NativeFacts.Code(archives[0].Path)} ({NativeFacts.Size(archives[0].SizeBytes)}). This document does not cover Java code. A Java decompiler can read it.");
+            else
+                Line("- **Inferred:** This application is started by a script, which is text that you can read yourself. This document does not cover it.");
+        }
+
         private static string DescribeProgram(AppFile file)
         {
+            if (file.Kind is AppFileKind.Script or AppFileKind.Java)
+                return $"{NativeFacts.Code(file.Path)} ({file.Role})";
             var machine = file.Kind == AppFileKind.DotNet ? ".NET" : $"{(file.Bitness > 0 ? $"{file.Bitness}-bit " : string.Empty)}{file.Architecture}";
             return $"{NativeFacts.Code(file.Path)} ({file.Role}, {machine})";
         }
@@ -186,7 +209,7 @@ public static class NativeReportGenerator
                 return;
             Line("### In its own words");
             Line();
-            Line("**Observed:** These texts are in the files. The author wrote them, and nothing here checks them. A text that ends in `...` may have been cut by the decompiler.");
+            Line("**Observed:** These texts are in the files. The author wrote them, and nothing here checks them. A text that was cut says so at its end.");
             Line();
             NativeBinaryInfo? previous = null;
             foreach (var (binary, text) in texts)
@@ -195,8 +218,8 @@ public static class NativeReportGenerator
                 if (binary != previous)
                     Line($"{Name(binary)}:\n");
                 previous = binary;
-                var shown = NativeFacts.Redact(NativeFacts.Unescape(text)).Trim();
-                Line(NativeFacts.Fence(shown.Length > 1500 ? shown[..1500] + "\n(cut by IAET)" : shown));
+                var shown = NativeFacts.Redact(text).Trim();
+                Line(NativeFacts.Fence(shown.Length > MaxQuotedText ? $"{shown[..MaxQuotedText]}\n(cut by IAET, {shown.Length} characters in all)" : shown));
                 Line();
             }
         }
@@ -217,7 +240,7 @@ public static class NativeReportGenerator
                 foreach (var file in code.Take(MaxFiles))
                 {
                     var stated = file.StatedAs is null || file.IsMain ? string.Empty : $"; calls itself {NativeFacts.Code(file.StatedAs, 100)}";
-                    Line($"| {NativeFacts.Code(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.FromEarlierRun ? "yes, in an earlier run" : file.AnalyzedAs is not null ? "yes" : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
+                    Line($"| {NativeFacts.Code(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.AnalyzedAs is not null ? Analyzed(file) : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
                 }
                 Line();
                 if (code.Count > MaxFiles)
@@ -227,6 +250,9 @@ public static class NativeReportGenerator
             {
                 if (_app.FilesNotListed > 0)
                     Line($"The knowledge files list {_app.Files.Count} files and only count the other {_app.FilesNotListed}.\n");
+                var others = _app.Files.Where(f => f.Kind == AppFileKind.Other && f.SizeBytes > 0).OrderByDescending(f => f.SizeBytes).ToList();
+                if (others.Count > 0)
+                    Line($"The largest other files: {string.Join(", ", others.Take(MaxLargest).Select(f => $"{NativeFacts.Code(f.Path)} ({NativeFacts.Size(f.SizeBytes)})"))}{AndMore(others.Count, MaxLargest)}.\n");
                 Line("All files that were not analyzed, by reason:");
                 Line();
                 foreach (var (reason, count) in _app.NotAnalyzed)
@@ -235,21 +261,30 @@ public static class NativeReportGenerator
             }
         }
 
+        private string Analyzed(AppFile file)
+        {
+            var problem = _binaries.FirstOrDefault(b => b.Path.Equals(file.AnalyzedAs, StringComparison.OrdinalIgnoreCase)) is { } binary ? NativeBinaryAnalyzer.ProblemOf(binary) : null;
+            return (problem is null ? "yes" : "only in part: " + problem) + (file.FromEarlierRun ? ", in an earlier run" : string.Empty);
+        }
+
         private static string DescribeFile(AppFile file) => file.Kind switch
         {
             AppFileKind.Native => $"{file.Role ?? "native code"}, {NativeFacts.FormatName(file.Format)}, {file.Architecture}",
             AppFileKind.DotNet => $".NET {file.Role}",
             AppFileKind.ElectronArchive => "Electron archive",
+            AppFileKind.Java or AppFileKind.Script => file.Role ?? "script",
             _ => "not opened",
         };
 
-        private static string KindName(AppFileKind kind) => kind switch
+        private static string KindCount(AppFileKind kind, int count) => kind switch
         {
-            AppFileKind.Native => "with native code",
-            AppFileKind.DotNet => "with .NET code",
-            AppFileKind.ElectronArchive => "Electron archive",
-            AppFileKind.Unreadable => "not opened",
-            _ => "other",
+            AppFileKind.Native => $"{count} with native code",
+            AppFileKind.DotNet => $"{count} with .NET code",
+            AppFileKind.ElectronArchive => NativeFacts.Count(count, "Electron archive"),
+            AppFileKind.Java => NativeFacts.Count(count, "Java archive"),
+            AppFileKind.Script => NativeFacts.Count(count, "script"),
+            AppFileKind.Unreadable => $"{count} not opened",
+            _ => $"{count} other",
         };
 
         // ------------------------------------------------------------------
@@ -373,7 +408,7 @@ public static class NativeReportGenerator
                 Line($"{Name(binary)}:");
                 Line();
                 foreach (var text in texts.Take(MaxTexts))
-                    Line($"- {NativeFacts.Code(NativeFacts.Unescape(text))}");
+                    Line($"- {NativeFacts.Code(text, MaxTextLine)}");
                 if (texts.Count > MaxTexts)
                     Line($"-{More(texts.Count, MaxTexts, "text")}");
                 Line();
@@ -407,7 +442,7 @@ public static class NativeReportGenerator
                 Line("|---|---|---|---|");
                 foreach (var function in notable.Take(MaxFunctions))
                 {
-                    var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.Code(NativeFacts.Unescape(t), 60));
+                    var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.Code(t, 60));
                     Line($"| {NativeFacts.Code(function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} | {NativeFacts.Code(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? "not stated")} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
                 }
                 Line();

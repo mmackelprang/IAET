@@ -31,7 +31,8 @@ internal static class NativeApi
                 knowledge.Inventory,
                 Unknowns = knowledge.OpenUnknowns,
                 knowledge.Problems,
-                Binaries = knowledge.Binaries.Select(b => new { b.Path, Name = knowledge.Label(b) }),
+                knowledge.Unfinished,
+                Binaries = knowledge.Binaries.Select(b => new { b.Path, Name = knowledge.Label(b), Problem = NativeBinaryAnalyzer.ProblemOf(b) }),
             });
         });
 

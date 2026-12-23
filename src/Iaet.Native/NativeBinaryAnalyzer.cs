@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Iaet.Native.Elf;
 using Iaet.Native.Extractors;
 using Iaet.Native.Ghidra;
@@ -68,8 +69,8 @@ public static class NativeBinaryAnalyzer
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    /// <summary>The limitation of a file for which no engine is needed.</summary>
-    public const string NoCode = "This file holds no machine code (for example only resources), so there are no functions to recover.";
+    /// <summary>The limitation of a file for which no engine is needed. It states what was checked, not more.</summary>
+    public const string NoCode = "No section or segment of this file is marked as code and it has no entry point, so there are no functions to recover. Code inside resources or data was not looked for.";
 
     internal const string TablesNotRead = "import and export tables were not read";
 
@@ -156,7 +157,7 @@ public static class NativeBinaryAnalyzer
             }
             catch (InvalidDataException ex)
             {
-                limitations.Add($"ELF parse failed: {ex.Message}");
+                limitations.Add($"{ElfFailed}: {ex.Message}");
                 unknowns.Add(new ResidualUnknown
                 {
                     Id = $"elf-parse-{fileName}",
@@ -202,8 +203,10 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, CodeCheck.HasNoCode(bytes, detection.Format), options, providers, evidence, unknowns, limitations);
+        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, bytes, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
+        var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
+            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, .. run.EnginePaths]);
 
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
@@ -249,7 +252,33 @@ public static class NativeBinaryAnalyzer
             Evidence = evidence,
             Unknowns = unknowns,
             Limitations = limitations,
-            Engine = run.Report,
+            Engine = report,
+        };
+    }
+
+    /// <summary>
+    /// Messages of engines and of the system can hold paths of this computer. What is stored goes into reports and
+    /// prompts, so the paths are taken out here, and the full messages are only returned for the console.
+    /// </summary>
+    private static EngineReport WithoutPaths(EngineReport report, List<Evidence> evidence, List<ResidualUnknown> unknowns, List<string> limitations, IReadOnlyList<string?> known)
+    {
+        string Hide(string text) => LocalPaths.Hide(text, known);
+        var full = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < limitations.Count; i++)
+        {
+            var hidden = Hide(limitations[i]);
+            if (hidden != limitations[i])
+                full.TryAdd(hidden, limitations[i]);
+            limitations[i] = hidden;
+        }
+        for (var i = 0; i < evidence.Count; i++)
+            evidence[i] = evidence[i] with { Limitations = evidence[i].Limitations.Select(Hide).ToList() };
+        for (var i = 0; i < unknowns.Count; i++)
+            unknowns[i] = unknowns[i] with { Question = Hide(unknowns[i].Question), SuggestedAction = unknowns[i].SuggestedAction is { } action ? Hide(action) : null };
+        return report with
+        {
+            Gaps = report.Gaps.Select(g => new EngineGap(Hide(g.Limitation), g.Reason is null ? null : Hide(g.Reason))).ToList(),
+            FullMessages = full,
         };
     }
 
@@ -268,6 +297,18 @@ public static class NativeBinaryAnalyzer
         return binary.Providers.Contains("ghidra", StringComparer.Ordinal) ? "ghidra"
             : binary.Providers.Contains("zword", StringComparer.Ordinal) ? "zword" : null;
     }
+
+    /// <summary>What stopped a part of the analysis of this file, in a few words; null when nothing did.</summary>
+    public static string? ProblemOf(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        if (binary.Limitations.Any(l => l.StartsWith(ElfFailed, StringComparison.Ordinal)))
+            return "its structure could not be read";
+        return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith("zword run failed", StringComparison.Ordinal) || l.StartsWith("Ghidra run failed", StringComparison.Ordinal))
+            ? "the decompiler failed on it" : null;
+    }
+
+    private const string ElfFailed = "ELF parse failed";
 
     /// <summary>Maps <c>libfoo.so</c> to the name Java passes to <c>System.loadLibrary</c> (<c>foo</c>).</summary>
     public static string LoadLibraryName(string fileName)
