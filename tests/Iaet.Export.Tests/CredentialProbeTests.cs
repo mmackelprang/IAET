@@ -1,6 +1,5 @@
 #pragma warning disable CA5394 // Random gives the same test data in every run.
 
-using System.Diagnostics;
 using System.Text.Json;
 using FluentAssertions;
 using Iaet.Core.Models;
@@ -227,23 +226,24 @@ public sealed class CredentialProbeTests
     public void Nested_documents_are_bounded_in_depth_and_time(string kind)
     {
         var redactor = new TrafficRedactor();
-        var urls = string.Concat(Enumerable.Repeat("https://x.test/?u=", 20_000)) + "token=fakeDeep1";
-        var text = kind switch
+        const int size = 5_000;
+        // Fewer levels give a quarter of the text.
+        string Mixed(int levels) => Enumerable.Range(0, levels).Aggregate("""{"token":"fakeDeep2"}""",
+            (inner, _) => """{"a":"http://x.test/?u=""" + Uri.EscapeDataString(inner) + "\"} z");
+        string Strings(int levels) => Enumerable.Range(0, levels).Aggregate("""{"token":"fakeDeep2"}""",
+            (inner, _) => JsonSerializer.Serialize(new { a = "x " + inner, b = inner.Length }));
+        string Urls(int count) => string.Concat(Enumerable.Repeat("https://x.test/?u=", count)) + "token=fakeDeep1";
+        string Text(int count) => kind switch
         {
-            "urls" => "see " + urls,
-            "url" => urls,
-            "mixed" or "strings" => """{"token":"fakeDeep2"}""",
-            _ => "<a b='" + string.Concat(Enumerable.Repeat("<a b=\"", 100_000)) + "token=fakeDeep4",
+            "urls" => "see " + Urls(count),
+            "url" => Urls(count),
+            "mixed" => Mixed(count == size ? 9 : 4),
+            "strings" => Strings(count == size ? 12 : 10),
+            _ => "<a b='" + string.Concat(Enumerable.Repeat("<a b=\"", count * 5)) + "token=fakeDeep4",
         };
-        for (var i = 0; i < 9 && kind == "mixed"; i++)
-            text = """{"a":"http://x.test/?u=""" + Uri.EscapeDataString(text) + "\"} z";
-        for (var i = 0; i < 12 && kind == "strings"; i++)
-            text = JsonSerializer.Serialize(new { a = "x " + text, b = text.Length });
-        var watch = Stopwatch.StartNew();
 
-        redactor.RedactBody(text).Should().NotContain("fakeDeep").And.Contain("REDACTED");
-
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
+        LinearTime.Check(Text, size, text =>
+            redactor.RedactBody(text).Should().NotContain("fakeDeep").And.Contain("REDACTED"));
     }
 
     [Theory]

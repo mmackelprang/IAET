@@ -9,31 +9,31 @@ namespace Iaet.Export.Tests;
 /// </summary>
 internal static class LinearTime
 {
-    private const int Length = 200_000;
-    private static readonly TimeSpan Fast = TimeSpan.FromSeconds(4);
+    private const int Length = 50_000;
+    private static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(250);
 
-    public static void Check(string part, Action<string> work)
+    /// <summary>Works on 50,000 characters of the repeated part.</summary>
+    public static void Check(string part, Action<string> work) =>
+        Check(count => string.Concat(Enumerable.Repeat(part, count)), Length / part.Length, work);
+
+    /// <summary>Works on a text that is made for a size.</summary>
+    public static void Check(Func<int, string> text, int size, Action<string> work)
     {
-        var full = Measure(part, Length, work);
-        if (full < Fast)
+        var fullText = text(size);
+        if (Measure(fullText, work) < Fast)
             return;
 
         // Four times the text takes about 4 times as long when time is linear, and 16 times when it is quadratic.
-        var quarter = Shortest(part, Length / 4, work);
-        full = Shortest(part, Length, work);
+        var quarter = Shortest(text(size / 4), work);
+        var full = Shortest(fullText, work);
         (full / quarter).Should().BeLessThan(8, "{0} for the full text and {1} for a quarter of it must be linear", full, quarter);
     }
 
-    private static TimeSpan Shortest(string part, int length, Action<string> work)
-    {
-        var first = Measure(part, length, work);
-        var second = Measure(part, length, work);
-        return first < second ? first : second;
-    }
+    private static TimeSpan Shortest(string text, Action<string> work) =>
+        Enumerable.Range(0, 3).Min(_ => Measure(text, work));
 
-    private static TimeSpan Measure(string part, int length, Action<string> work)
+    private static TimeSpan Measure(string text, Action<string> work)
     {
-        var text = string.Concat(Enumerable.Repeat(part, length / part.Length));
         var watch = Stopwatch.StartNew();
         work(text);
         return watch.Elapsed;
