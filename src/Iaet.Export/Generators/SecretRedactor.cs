@@ -86,7 +86,7 @@ internal static partial class SecretRedactor
     private static partial Regex Placeholder();
 
     private const string NameWord =
-        "(?:YOUR|MY|THE|NEW|OLD|SOME|DB|USER|ADMIN|APP|API|ACCESS|CLIENT|AUTH|REFRESH|BEARER|ID|INSERT|ENTER|HERE|KEY|APIKEY|PASSWORD|PASSWD|PASSPHRASE|PASSCODE|PASS|PWD|SECRET|TOKEN|CREDENTIALS?|SIGNATURE)";
+        "(?:YOUR|MY|THE|NEW|OLD|SOME|DB|USER|ADMIN|APP|API|ACCESS|CLIENT|AUTH|REFRESH|BEARER|ID|INSERT|ENTER|HERE|KEY|APIKEY|REDACTED|PASSWORD|PASSWD|PASSPHRASE|PASSCODE|PASS|PWD|SECRET|TOKEN|CREDENTIALS?|SIGNATURE)";
 
     // YOUR_PASSWORD, [SECRET] or {password}. TOPSECRET can be a password, and {hunter2} is how ODBC quotes one.
     [GeneratedRegex("^(?:" + NameWord + "(?:[_-]" + NameWord + @")*|[\[{(%](?i:" + NameWord + "(?:[_. -]" + NameWord + @")*)[\]})%])$", WholeValue)]

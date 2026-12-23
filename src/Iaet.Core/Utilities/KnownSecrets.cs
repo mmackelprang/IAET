@@ -220,6 +220,12 @@ public sealed class KnownSecrets
                         characters[0] = (char)unit;
                         return 6;
                     }
+                    if (text[i + 1] is 'x' && i + 3 < text.Length
+                        && byte.TryParse(text.AsSpan(i + 2, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code))
+                    {
+                        characters[0] = (char)code;
+                        return 4;
+                    }
                     characters[0] = text[i + 1] switch { 'n' => '\n', 'r' => '\r', 't' => '\t', var c and ('"' or '\\' or '/' or '\'') => c, _ => '\\' };
                     return characters[0] == '\\' && text[i + 1] != '\\' ? 1 : 2;
 

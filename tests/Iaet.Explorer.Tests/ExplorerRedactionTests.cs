@@ -26,11 +26,12 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
     private static readonly byte[] TextFrame = Encoding.UTF8.GetBytes("""{"token":"FakeBinary1"}""");
     private static readonly byte[] BinaryFrame = [0xFF, 0x00, .. Encoding.UTF8.GetBytes("FakeBinary2")];
 
-    /// <summary>Text from executables. It has its own rules, and its generated reports are redacted.</summary>
-    private static readonly string[] NativeRoutes =
-    [
-        "/api/projects/{name}/native", "/api/projects/{name}/native/binary", "/api/projects/{name}/native/function",
-    ];
+    /// <summary>What a route needs after its path.</summary>
+    private static readonly Dictionary<string, string> Queries = new()
+    {
+        ["/api/projects/{name}/native/binary"] = "?path=native/REDACTED_SECRET.dll",
+        ["/api/projects/{name}/native/function"] = "?path=native/REDACTED_SECRET.dll&address=0x10",
+    };
 
     private readonly string _root = Directory.CreateTempSubdirectory("iaet-explorer-hide").FullName;
     private readonly FakeCatalog _catalog = new();
@@ -45,6 +46,17 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
             ["project.json"] = """{"name":"shop","displayName":"Shop FakeStoredValue","targetType":"web","entryPoints":[{"url":"https://ann:FakeUserInfo@shop.test/","label":"Main"}],"status":"new"}""",
             [".env.iaet"] = "PW=FakeStoredValue\n",
             ["knowledge/endpoints.json"] = """{"endpoints":[{"signature":"POST /login","example":{"password":"FakeKnown"},"seen":"FakeLearned123456"}]}""",
+            ["knowledge/native-binaries.json"] = """
+                {"notReached":["native/FakeStoredValue2.dll"],
+                 "binaries":[{"path":"native/FakeStoredValue.dll","sourcePath":"C:\\x\\FakeStoredValue.dll","sha256":"x","format":"pe","neededLibraries":["FakeStoredValue.dll"],"providers":["ghidra"],
+                  "imports":[{"name":"send","library":"FakeStoredValue.dll"}],"exports":[{"name":"FakeStoredValue","forwardsTo":"FakeLearned123456"}],
+                  "urls":[{"url":"https://x.test/?token=FakeUrl","confidence":"high"},{"url":"https://x.test/FakeLearned123456","confidence":"high"}],
+                  "libraries":[{"library":"zlib","confidence":"high","matchedIndicators":["FakeStoredValue"]}],"limitations":["No FakeStoredValue"],
+                  "functions":[{"name":"FakeStoredValue","entryAddress":"0x10","callers":["FakeStoredValue"],"callees":["FakeLearned123456"],"referencedStrings":["FakeStoredValue","password=FakeString1"],
+                   "pseudocode":"login(\"F\\x61keStoredValue\", \"FakeStoredValue\"); set(\"password=FakeCode1\");"}]}]}
+                """,
+            ["knowledge/app-inventory.json"] = """{"folder":"FakeStoredValue","mainSelection":"FakeStoredValue","totalFiles":1,"files":[{"path":"FakeStoredValue.exe","kind":"other","statedAs":"FakeStoredValue"}]}""",
+            ["knowledge/unknowns.json"] = """{"unknowns":[{"id":"u1","question":"What is FakeStoredValue?","source":"zword","context":"password=FakeContext1","suggestedAction":"Try FakeLearned123456"}]}""",
             ["output/report.md"] = "- `X-Auth-Token: FakeOld1`\n- GET /u/FakeLearned123456/orders\n",
             ["output/collection.json"] = """{"header":[{"key":"Authorization","value":"FakeOld2"}]}""",
             ["output/diagrams/a.mmd"] = "A->>B: GET /?token=FakeDiagram",
@@ -87,17 +99,15 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
             ["requestId"] = [.. _catalog.Requests.Take(3).Select(r => r.Id.ToString())],
             ["format"] = ["report", "html", "openapi", "postman", "csharp", "har"],
             ["name"] = ["shop"],
-            ["file"] = ["endpoints.json", "report.md", "collection.json", "a.mmd"],
+            ["file"] = ["endpoints.json", "native-binaries.json", "app-inventory.json", "unknowns.json", "report.md", "collection.json", "a.mmd"],
         };
         var called = new List<string>();
 
         foreach (var route in _app!.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
         {
             var pattern = "/" + route.RoutePattern.RawText!.TrimStart('/');
-            if (NativeRoutes.Contains(pattern))
-                continue;
             var method = new HttpMethod(route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods[0] ?? "GET");
-            var addresses = new List<string> { pattern };
+            var addresses = new List<string> { pattern + Queries.GetValueOrDefault(pattern) };
             foreach (var parameter in route.RoutePattern.Parameters)
             {
                 values.Should().ContainKey(parameter.Name, because: $"{pattern} needs a value to be tested with");
@@ -114,7 +124,7 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
                 found++;
                 var text = await response.Content.ReadAsStringAsync();
                 CredentialProbes.FoundIn(text).Should().BeEmpty(because: address);
-                text.Should().NotContain("Fake", because: address)
+                text.Should().NotContain("Fake", because: address).And.NotContain("akeStoredValue", because: address)
                     .And.NotContain(Convert.ToBase64String(TextFrame), because: address)
                     .And.NotContain(Convert.ToBase64String(BinaryFrame), because: address);
                 response.Content.Headers.ToString().Should().NotContain("Fake", because: address);

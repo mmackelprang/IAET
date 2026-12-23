@@ -217,8 +217,8 @@ internal static class ExportCommand
             if (knowledge is null)
                 throw new CliException($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.");
 
-            var report = (await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false))
-                .RemoveKnown(NativeReportGenerator.Generate(config.DisplayName, knowledge));
+            var redactor = await CreateRedactorForFilesAsync(scope.ServiceProvider).ConfigureAwait(false);
+            var report = redactor.RemoveKnown(NativeReportGenerator.Generate(config.DisplayName, redactor.Redact(knowledge)));
             if (outputPath == "-")
             {
                 Console.Write(report);
@@ -452,7 +452,7 @@ internal static class ExportCommand
             }
 
             if (native is not null)
-                sb.AppendLine(NativePromptSection.Generate(native).TrimEnd().ReplaceLineEndings()).AppendLine();
+                sb.AppendLine(NativePromptSection.Generate(redactor.Redact(native)).TrimEnd().ReplaceLineEndings()).AppendLine();
 
             // === Requirements ===
             sb.AppendLine("## Client Requirements");

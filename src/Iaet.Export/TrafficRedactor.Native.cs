@@ -1,0 +1,123 @@
+using Iaet.Core.Models;
+using Iaet.Export.Generators;
+using Iaet.Native;
+
+namespace Iaet.Export;
+
+public sealed partial class TrafficRedactor
+{
+    /// <summary>
+    /// Removes stored and learned secrets from findings about native code, before a generator shortens a text and leaves
+    /// half of one. The generators hide what looks like a credential themselves.
+    /// </summary>
+    public NativeKnowledge Redact(NativeKnowledge knowledge)
+    {
+        ArgumentNullException.ThrowIfNull(knowledge);
+        return WithoutKnown(knowledge) with
+        {
+            Binaries = [.. knowledge.Binaries.Select(b => WithoutKnown(b) with { Functions = [.. b.Functions.Select(WithoutKnown)] })],
+        };
+    }
+
+    /// <summary>The overview for a page. The binaries in it keep their functions as they are.</summary>
+    internal NativeKnowledge RedactOverview(NativeKnowledge knowledge)
+    {
+        var known = WithoutKnown(knowledge) with { Binaries = [.. knowledge.Binaries.Select(WithoutKnown)] };
+        return known with { OpenUnknowns = [.. known.OpenUnknowns.Select(RedactForms)] };
+    }
+
+    /// <summary>One binary for a page. Its functions stay as they are.</summary>
+    internal NativeBinaryInfo RedactDetails(NativeBinaryInfo binary)
+    {
+        var known = WithoutKnown(binary);
+        return known with
+        {
+            Urls = [.. known.Urls.Select(u => u with { Url = SecretRedactor.Redact(RedactUrl(u.Url)) })],
+            Limitations = [.. known.Limitations.Select(SecretRedactor.Redact)],
+        };
+    }
+
+    /// <summary>One function for a page, by the same rules as in the report.</summary>
+    internal NativeFunction RedactDetails(NativeFunction function)
+    {
+        var known = WithoutKnown(function);
+        return known with
+        {
+            Pseudocode = known.Pseudocode is null ? null : SecretRedactor.RedactCode(known.Pseudocode),
+            ReferencedStrings = [.. known.ReferencedStrings.Select(SecretRedactor.Redact)],
+        };
+    }
+
+    /// <summary>The path of a binary as pages show it.</summary>
+    internal string RedactBinaryPath(string path) => RedactName(path);
+
+    private static ResidualUnknown RedactForms(ResidualUnknown unknown) => unknown with
+    {
+        Question = SecretRedactor.Redact(unknown.Question),
+        Context = unknown.Context is null ? null : SecretRedactor.Redact(unknown.Context),
+        SuggestedAction = unknown.SuggestedAction is null ? null : SecretRedactor.Redact(unknown.SuggestedAction),
+    };
+
+    private NativeKnowledge WithoutKnown(NativeKnowledge knowledge) => knowledge with
+    {
+        Inventory = knowledge.Inventory is not { } app ? null : app with
+        {
+            Folder = RedactName(app.Folder),
+            MainSelection = ReplaceKnown(app.MainSelection),
+            UnpackedElectronApp = Known(app.UnpackedElectronApp),
+            Files = [.. app.Files.Select(f => f with
+            {
+                Path = RedactName(f.Path),
+                Role = Known(f.Role),
+                StatedAs = Known(f.StatedAs),
+                AnalyzedAs = f.AnalyzedAs is null ? null : RedactName(f.AnalyzedAs),
+                NotAnalyzedReason = Known(f.NotAnalyzedReason),
+            })],
+        },
+        OpenUnknowns = [.. knowledge.OpenUnknowns.Select(WithoutKnown)],
+        NotReached = [.. knowledge.NotReached.Select(RedactName)],
+        Problems = Known(knowledge.Problems),
+    };
+
+    private NativeBinaryInfo WithoutKnown(NativeBinaryInfo binary) => binary with
+    {
+        Path = RedactName(binary.Path),
+        SourcePath = binary.SourcePath is null ? null : RedactName(binary.SourcePath),
+        NeededLibraries = [.. binary.NeededLibraries.Select(RedactName)],
+        Imports = [.. binary.Imports.Select(WithoutKnown)],
+        Exports = [.. binary.Exports.Select(WithoutKnown)],
+        JniBindings = [.. binary.JniBindings.Select(j => j with { Symbol = RedactName(j.Symbol), JavaClass = RedactName(j.JavaClass), JavaMethod = RedactName(j.JavaMethod) })],
+        Urls = [.. binary.Urls.Select(u => u with { Url = ReplaceKnown(u.Url, UrlMark), Context = Known(u.Context) })],
+        Libraries = [.. binary.Libraries.Select(l => l with { MatchedIndicators = Known(l.MatchedIndicators) })],
+        Evidence = [.. binary.Evidence.Select(e => e with { Location = Known(e.Location), Limitations = Known(e.Limitations) })],
+        Unknowns = [.. binary.Unknowns.Select(WithoutKnown)],
+        Limitations = Known(binary.Limitations),
+    };
+
+    private NativeFunction WithoutKnown(NativeFunction function) => function with
+    {
+        Name = RedactName(function.Name),
+        Callers = [.. function.Callers.Select(RedactName)],
+        Callees = [.. function.Callees.Select(RedactName)],
+        ReferencedStrings = Known(function.ReferencedStrings),
+        Pseudocode = Known(function.Pseudocode),
+    };
+
+    private NativeSymbol WithoutKnown(NativeSymbol symbol) => symbol with
+    {
+        Name = RedactName(symbol.Name),
+        Library = symbol.Library is null ? null : RedactName(symbol.Library),
+        ForwardsTo = symbol.ForwardsTo is null ? null : RedactName(symbol.ForwardsTo),
+    };
+
+    private ResidualUnknown WithoutKnown(ResidualUnknown unknown) => unknown with
+    {
+        Question = ReplaceKnown(unknown.Question),
+        Context = Known(unknown.Context),
+        SuggestedAction = Known(unknown.SuggestedAction),
+    };
+
+    private string? Known(string? text) => text is null ? null : ReplaceKnown(text);
+
+    private List<string> Known(IReadOnlyList<string> texts) => [.. texts.Select(t => ReplaceKnown(t))];
+}

@@ -1216,6 +1216,8 @@ A value is hidden when
 
 Stored values have limits. Fewer than 4 characters, or only the address of a server, are not looked for, and the export says how many that were. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types or Base64.
 
+In the **Native** tab, `native-report` and the native part of the smart prompt, stored and learned values are hidden, and what looks like a credential in texts and pseudocode.
+
 **Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. IAET finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
 
 | Where | What you see instead |
@@ -1236,7 +1238,7 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 - names in other languages than English
 - a hash of 32, 40 or 64 hex digits, or a GUID, in a path: these are nearly always ids
 - in `.env.iaet` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `iaet secrets set` for a secret that begins like that
-- what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), log files in `logs/`, and the **Native** tab of the Explorer
+- what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), and log files in `logs/`
 
 A harmless value can be hidden too. **Read a file before you share it.**
 

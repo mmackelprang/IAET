@@ -154,6 +154,11 @@ public sealed class ExportRedactionTests : IDisposable
             ["knowledge/protocols.json"] = """{"streams":[{"url":"wss://x.test/?token=FakeProtocol1"}]}""",
             ["knowledge/dependencies.json"] = """{"authChains":[{"steps":[{"provides":"access_token","sample_token":"FakeChain1"}]}]}""",
             ["knowledge/network-analysis.json"] = """{"headers":{"Authorization":"Bearer FakeNetwork1"}}""",
+            ["knowledge/native-binaries.json"] = $$"""
+                {"binaries":[{"path":"native/a.dll","sha256":"x","format":"pe","exports":[{"name":"go"}],"urls":[{"url":"https://x.test/s3cr/t+FakeStored","confidence":"high"}],
+                  "functions":[{"name":"go","entryAddress":"0x10","referencedStrings":["{{new string('w', 30)}} usage: go s3cr/t+FakeStored FakeLearned123456 password=FakeText1"],
+                   "pseudocode":"login(\"s3cr/t+FakeStored\", \"FakeLearned123456\"); set(\"password=FakeCode1\"); /* {{new string('x', 2_880)}} s3cr/t+FakeStored s3cr/t+FakeStored s3cr/t+FakeStored s3cr/t+FakeStored */"}]}]}
+                """,
             ["knowledge/cookies.json"] = """{"cookies":[{"name":"SID","value":"FakeCookie1"}]}""",
             ["cookies/1.json"] = """{"capturedAt":"2025","cookies":[{"name":"SID","value":"FakeCookie2"}]}""",
             ["output/api.yaml"] = "openapi: 3.1.0\n# s3cr/t+FakeStored\nexample: https://x.test/?token=FakeYaml1\n",
@@ -166,13 +171,16 @@ public sealed class ExportRedactionTests : IDisposable
         }
 
         await RunAsync("export", "smart-client-prompt", "--project", "shop");
+        await RunAsync("export", "native-report", "--project", "shop");
         var copy = Path.Combine(_dir.FullName, "copy");
         await DashboardCommand.CopyRedactedAsync(project, copy, await ExportCommand.CreateRedactorForFilesAsync(_services));
 
         var prompt = await File.ReadAllTextAsync(Path.Combine(project, "output", "smart-client-prompt.md"));
         prompt.Should().NotContain("Fake").And.NotContain("123456").And.Contain("\"provides\":\"access_token\"").And.Contain("[REDACTED:PW]");
+        prompt.Should().Contain("login(\"[REDACTED:PW]\"").And.NotContain("s3cr");
+        (await File.ReadAllTextAsync(Path.Combine(project, "output", "native-report.md"))).Should().NotContain("Fake").And.NotContain("s3cr").And.Contain("REDACTED");
         var copies = Directory.GetFiles(copy, "*", SearchOption.AllDirectories);
-        copies.Should().HaveCount(13, "everything the generator reads is copied, with the project file and the prompt, except the summary");
+        copies.Should().HaveCount(15, "everything the generator reads is copied, with the project file and the prompt, except the summary");
         foreach (var file in copies)
             (await File.ReadAllTextAsync(file)).Should().NotContain("Fake", because: file).And.NotContain("123456");
     }
