@@ -363,8 +363,15 @@ internal static partial class SecretRedactor
     /// </summary>
     private static int BareEnd(string text, int start, int limit)
     {
-        if (start < limit && text[start] == '{' && text.IndexOf('}', start, limit - start) is var close and > 0 && text.AsSpan(start, close - start).IndexOfAny('\r', '\n') < 0)
-            return close + 1;
+        if (start < limit && text[start] == '{')
+        {
+            var close = text.AsSpan(start, limit - start).IndexOfAny('}', '\r', '\n');
+            if (close >= 0 && text[start + close] == '}')
+                return start + close + 1;
+            // Without an end, the rest of the line counts. It is not read again, however many such values it holds.
+            if (limit == text.Length && limit - start > DecisionLength)
+                return close >= 0 ? start + close : limit;
+        }
         var run = 0;
         for (var i = start; i < limit; i++)
         {

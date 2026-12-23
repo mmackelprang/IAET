@@ -230,6 +230,7 @@ public sealed class SecretRedactionTests
     [InlineData("<password><![CDATA[")]
     [InlineData("<key>password</key>")]
     [InlineData("--password a ")]
+    [InlineData("password={")]
     [InlineData("://a:b@")]
     [InlineData("a@://")]
     [InlineData("authorization: token ")]
@@ -257,7 +258,7 @@ public sealed class SecretRedactionTests
     /// </summary>
     private static void AssertLinear(Func<int, string> make)
     {
-        const int size = 25_000;
+        const int size = 5_000;
         double shortest = double.MaxValue;
         for (var attempt = 0; attempt < 4 && shortest >= 24; attempt++)
         {

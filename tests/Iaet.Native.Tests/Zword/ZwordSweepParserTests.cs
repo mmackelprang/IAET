@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text;
 using FluentAssertions;
+using Iaet.Native.Extractors;
 using Iaet.Native.Zword;
 
 namespace Iaet.Native.Tests.Zword;
@@ -96,13 +98,71 @@ public sealed class ZwordSweepParserTests
         Read(string.Empty, 99).Should().Be(start + "... (cut by zword)", "no text with this length begins like that");
     }
 
-    [Fact]
-    public async Task Unfinished_literals_take_no_long_time()
-    {
-        var code = string.Concat(Enumerable.Repeat("\"\" ", 50_000)) + string.Concat(Enumerable.Repeat("\"\\", 50_000));
+    [Theory]
+    [InlineData("""f("a", "b" /* 0x1f */, L"c" /* 0x2 */)""", "b", "c")]
+    [InlineData("""x = '"'; f("text" /* 0x1 */)""", "text")]
+    [InlineData("""f("never closed); g("text" /* 0x1 */)""", "text")]
+    [InlineData("""f("a\\" /* 0x1 */, "b\"c" /* 0x2 */)""", "a\\", "b\"c")]
+    [InlineData("""f("a"    "b" /* 0x1 */)""", "b")]
+    [InlineData("""f("a" /* 0x */, "b" /* 0x1, truncated, bytes */)""", "b")]
+    [InlineData("\"a\\\nb\" /* 0x1 */")]
+    public void Texts_are_found_from_any_quote(string code, params string[] expected) =>
+        ZwordSweepParser.ExtractStrings(code).Should().Equal(expected);
 
-        // Quadratic time would need minutes.
-        var strings = await Task.Run(() => ZwordSweepParser.ExtractStrings(code)).WaitAsync(TimeSpan.FromSeconds(20));
-        strings.Should().BeEmpty();
+    [Theory]
+    [InlineData("""/* open(1) */ close(2); // read(3)""", "close")]
+    [InlineData("""/* never closed open(1); "a(" 'b(' c(2)""", "open", "c")]
+    [InlineData("""open("never closed); read(1);""", "open", "read")]
+    [InlineData("""put('"'); get('"');""", "put", "get")]
+    [InlineData("""a::b("x\"y(", ns::~T(1));""", "a::b", "ns::~T")]
+    public void Calls_are_read_outside_literals_and_comments(string code, params string[] expected) =>
+        ZwordSweepParser.ExtractCalls(" " + code).Should().Equal(expected);
+
+    /// <summary>
+    /// A literal or comment can begin at every one of these parts and never end. Compares two sizes, because the time
+    /// itself depends on the machine and on the coverage tool: eight times the text takes about 8 times as long when
+    /// the time is linear, and 64 times when it is quadratic.
+    /// </summary>
+    [Theory]
+    [InlineData("\"\\")]
+    [InlineData("'\\")]
+    [InlineData("\"\" ")]
+    [InlineData("\\\"")]
+    [InlineData("/*")]
+    [InlineData("\"' ")]
+    [InlineData("a::")]
+    [InlineData("3.", 50_000)]
+    [InlineData("1.2.3 ", 50_000)]
+    public void Time_grows_with_the_length_of_hostile_text(string part, int size = 4_000)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        var ratio = double.MaxValue;
+        for (var attempt = 0; attempt < 4 && ratio >= 24; attempt++)
+        {
+            var small = Math.Max(Measure(size), TimeSpan.FromMilliseconds(1).Ticks);
+            ratio = Math.Min(ratio, (double)Measure(size * 8) / small);
+        }
+        ratio.Should().BeLessThan(24);
+
+        long Measure(int length)
+        {
+            var text = string.Concat(Enumerable.Repeat(part, length / part.Length));
+            var watch = Stopwatch.StartNew();
+            ZwordSweepParser.ExtractStrings(text + "\" /* 0x");
+            ZwordSweepParser.ExtractCalls(" " + text);
+            LibraryFingerprinter.Fingerprint([new ExtractedString("sqlite_master deflate 1. " + text, 0, "ascii")], []);
+            return watch.Elapsed.Ticks;
+        }
+    }
+
+    [Fact]
+    public void Version_of_a_library_is_read_from_a_text_that_names_it()
+    {
+        string? Version(string text) => LibraryFingerprinter.Fingerprint([new ExtractedString(text, 0, "ascii")], []).Single().Version;
+
+        Version("3.45.1 sqlite_master").Should().Be("3.45.1");
+        Version("sqlite_master 3.45.1").Should().BeNull();
+        Version("SQLite version 3.40.0 sqlite3_").Should().Be("3.40.0");
+        Version("1.3.1 deflate 1.").Should().Be("1.3.1");
     }
 }

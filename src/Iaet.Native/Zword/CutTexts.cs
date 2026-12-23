@@ -1,5 +1,5 @@
-using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Iaet.Native.Zword;
@@ -53,21 +53,17 @@ internal sealed class CutTexts(byte[] image)
         var rest = image.AsSpan(at);
         if (!rest.StartsWith(beginning))
             return null;
-        var end = 0;
-        if (isWide)
-        {
-            while (end + 1 < rest.Length && BinaryPrimitives.ReadUInt16LittleEndian(rest[end..]) != 0)
-                end += 2;
-        }
-        else
-        {
-            end = rest.IndexOf((byte)0);
-        }
         // Zword counts bytes. The length proves that this is the text it means, not another one that begins the same.
-        if (end < 0 || end != length)
+        // The end is tested first, because that takes no time when many texts lead to one place without an end.
+        var unit = isWide ? 2 : 1;
+        if (length % unit != 0 || rest.Length - unit < length || rest.Slice(length, unit).ContainsAnyExcept((byte)0))
             return null;
-        var text = isWide ? Encoding.Unicode.GetString(rest[..end]) : Encoding.UTF8.GetString(rest[..end]);
+        var bytes = rest[..length];
+        if (isWide ? MemoryMarshal.Cast<byte, char>(bytes).Contains('\0') : bytes.Contains((byte)0))
+            return null;
+        var encoding = isWide ? Encoding.Unicode : Encoding.UTF8;
+        var text = encoding.GetString(bytes[..Math.Min(length, MaxLength * 4)]);
         return text.Length <= MaxLength ? text
-            : string.Create(CultureInfo.InvariantCulture, $"{text[..MaxLength]}... (cut by IAET, {text.Length} characters in the file)");
+            : string.Create(CultureInfo.InvariantCulture, $"{text[..MaxLength]}... (cut by IAET, {encoding.GetCharCount(bytes)} characters in the file)");
     }
 }

@@ -121,19 +121,17 @@ public static partial class ZwordSweepParser
     public static IReadOnlyList<string> ExtractStrings(string pseudocode) => ExtractStrings(pseudocode, null);
 
     private static List<string> ExtractStrings(string pseudocode, CutTexts? cutTexts) =>
-        ResolvedString().Matches(pseudocode)
-            .Select(m => ReadText(m, cutTexts))
+        new PseudocodeLiterals(pseudocode).ResolvedTexts()
+            .Select(t => ReadText(pseudocode, t, cutTexts))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-    private static string ReadText(Match match, CutTexts? cutTexts)
+    private static string ReadText(string pseudocode, PseudocodeLiterals.Resolved resolved, CutTexts? cutTexts)
     {
-        var text = string.Concat(match.Groups["text"].Captures.Select(c => CStringEscapes.Decode(c.Value)));
-        if (!match.Groups["length"].Success)
+        var text = string.Concat(resolved.Parts.Select(p => CStringEscapes.Decode(pseudocode[p.Start..p.End])));
+        if (!resolved.IsCut)
             return text;
-        return int.TryParse(match.Groups["length"].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var length)
-            && TryParseAddress(match.Groups["address"].Value, out var address)
-            && cutTexts?.Complete(address, text, match.Value.StartsWith('L'), length) is { } whole
+        return resolved is { Address: { } address, Length: { } length } && cutTexts?.Complete(address, text, resolved.IsWide, length) is { } whole
             ? whole : text + "... (cut by zword)";
     }
 
@@ -144,7 +142,7 @@ public static partial class ZwordSweepParser
     public static IReadOnlyList<string> ExtractCalls(string pseudocode)
     {
         ArgumentNullException.ThrowIfNull(pseudocode);
-        var code = CommentOrLiteral().Replace(pseudocode, " ");
+        var code = new PseudocodeLiterals(pseudocode).WithoutLiteralsAndComments();
         return code.Split('\n')
             .Where(line => line.StartsWith(' ') || line.StartsWith('\t'))
             .SelectMany(line => CalledName().Matches(line))
@@ -175,16 +173,6 @@ public static partial class ZwordSweepParser
         return ok;
     }
 
-    [GeneratedRegex("""
-        "(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|//[^\n]*|/\*[\s\S]*?\*/
-        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
-    private static partial Regex CommentOrLiteral();
-
     [GeneratedRegex(@"(?<![\w$?@:.>~])(?<name>[A-Za-z_$?][\w$?@]*(::~?[\w$?@]+)*)\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
     private static partial Regex CalledName();
-
-    [GeneratedRegex("""
-        L?"(?<text>(?>(?:[^"\\\n]|\\.)*))"(?>(?:\ {0,3}(?:L|u8|u|U)?"(?<text>(?>(?:[^"\\\n]|\\.)*))"){0,64})\ /\*\ (?<address>0x[0-9a-f]+)(?:,\ truncated,\ (?<length>[0-9]+)\ bytes)?
-        """, RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
-    private static partial Regex ResolvedString();
 }
