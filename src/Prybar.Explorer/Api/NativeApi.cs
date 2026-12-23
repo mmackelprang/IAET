@@ -48,6 +48,7 @@ internal static class NativeApi
             var overview = redactor.RedactOverview(knowledge! with { Binaries = [original] });
             var binary = redactor.RedactDetails(original);
 
+            var paths = NativeFacts.ServerPaths(binary).ToHashSet<ExtractedUrl>(ReferenceEqualityComparer.Instance);
             var exported = NativeFacts.ExportedNames(binary);
             var ordered = NativeFacts.NotableFunctions(original).Concat(original.Functions).Distinct(ReferenceEqualityComparer.Instance).Cast<NativeFunction>()
                 .Select(f => f with { Name = redactor.RedactFieldPath(f.Name) });
@@ -63,6 +64,7 @@ internal static class NativeApi
                 binary.SourceFileCount,
                 binary.UnreadLibraries,
                 binary.Package,
+                Assemblies = binary.Assemblies.Select(a => new { a.Name, a.Version, BuiltFor = NativeFacts.TargetFramework(a), a.References, a.ReferenceTotal }),
                 binary.Architecture,
                 binary.Bitness,
                 binary.SizeBytes,
@@ -72,7 +74,11 @@ internal static class NativeApi
                 binary.FunctionTotal,
                 binary.Limitations,
                 binary.Libraries,
-                Urls = binary.Urls.Where(u => u.Confidence != ConfidenceLevel.Low).Select(NativeFacts.Address),
+                // As in the report: the likely ones, and paths that names in the source connect with a server.
+                Urls = binary.Urls.Where(u => u.Confidence != ConfidenceLevel.Low && !paths.Contains(u)).Select(NativeFacts.Address),
+                ServerPaths = paths.Select(u => new { u.Url, Place = NativeFacts.Place(u) }),
+                UrlsLeftOut = binary.Urls.Count(u => u.Confidence == ConfidenceLevel.Low && !paths.Contains(u)),
+                UrlMarks = NativeFacts.MarksIn(binary.Urls),
                 Exports = binary.Exports.Select(e => new { e.Name, e.ForwardsTo }),
                 Imports = GroupImports(binary),
                 Functions = ordered.Select(f => new

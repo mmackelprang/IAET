@@ -49,7 +49,7 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
             ["knowledge/native-binaries.json"] = """
                 {"notReached":["native/FakeStoredValue2.dll"],
                  "binaries":[{"path":"native/FakeStoredValue.dll","sourcePath":"C:\\x\\FakeStoredValue.dll","sha256":"x","format":"pe","neededLibraries":["FakeStoredValue.dll"],"providers":["ghidra"],
-                  "types":[{"name":"FakeStoredValue.Client","kind":"class"}],"typeTotal":1,"sourceFolder":"native/source/FakeStoredValue.dll/x",
+                  "types":[{"name":"FakeStoredValue.Client","kind":"class"}],"typeTotal":1,"assemblies":[{"name":"FakeStoredValue","targetFramework":"FakeStoredValue","references":[{"name":"FakeStoredValue","version":"1"}]}],"sourceFolder":"native/source/FakeStoredValue.dll/x",
                   "imports":[{"name":"send","library":"FakeStoredValue.dll","declaredBy":"N.FakeStoredValue"}],"exports":[{"name":"FakeStoredValue","forwardsTo":"FakeLearned123456"}],
                   "urls":[{"url":"https://x.test/?token=FakeUrl","confidence":"high","httpMethod":"GET","sourceFile":"FakeStoredValue.cs","lineNumber":2},{"url":"https://x.test/FakeLearned123456","confidence":"high"}],
                   "libraries":[{"library":"zlib","confidence":"high","matchedIndicators":["FakeStoredValue"]}],"limitations":["No FakeStoredValue"],

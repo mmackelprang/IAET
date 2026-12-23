@@ -608,6 +608,12 @@ function nativeBinary(projectName, b) {
       h('dl', {class: 'native-facts'}, [['Name', b.package.name], ['Version', b.package.version], ['First script', b.package.main], ['Description', b.package.description]].filter(x => x[1]).map(x => fact(x[0], x[1]))),
       b.package.dependencies.length ? pagedList(b.package.dependencies, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: d => d.name, placeholder: 'Find a package',
         row: d => h('li', {}, h('code', {}, d.name), ' ' + d.version)}) : null) : null,
+    b.assemblies.length ? h('div', {class: 'data-card'}, h('h3', {}, 'What it is built from'),
+      h('p', {class: 'native-note'}, 'Observed in the .NET metadata: the target framework, and the assemblies it was built against. The application can come with other versions.'),
+      b.assemblies.map((a, i) => h('details', i ? {} : {open: ''}, h('summary', {}, a.name + ' ' + (a.version || '') + ', built for ' + a.builtFor),
+        a.references.length ? pagedList([...a.references].sort((x, y) => x.isDotNet - y.isDotNet), {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: a.references.length > 10 ? r => r.name : null, placeholder: 'Find an assembly',
+          row: r => h('li', {}, h('code', {}, r.name), ' ' + r.version + (r.isDotNet ? ', a part of .NET' : ''))}) : h('p', {class: 'native-note'}, 'It refers to no other assembly.'),
+        a.referenceTotal > a.references.length ? h('p', {class: 'native-note'}, plural(a.referenceTotal - a.references.length, 'more reference') + ' not stored.') : null))) : null,
     b.typeTotal ? h('div', {class: 'data-card'}, h('h3', {}, '.NET types (' + b.typeTotal + ')'),
       b.typeTotal > b.types.length ? h('p', {class: 'native-note'}, 'Only ' + b.types.length + ' of them were stored.') : null,
       pagedList(b.types, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: t => t.name, placeholder: 'Find a type',
@@ -623,9 +629,13 @@ function nativeBinary(projectName, b) {
     !isNative && !importCount ? null : h('div', {class: 'data-card'}, h('h3', {}, (isNative ? 'Imports by library (' : 'Calls into native libraries (P/Invoke) (') + importCount + ')'),
       b.imports.length ? b.imports.map(g => h('details', {}, h('summary', {}, (g.library || 'library not recorded') + ' (' + g.names.length + ')' + (g.purpose ? ': usually for ' + g.purpose : '')),
         h('div', {class: 'native-names'}, h('code', {}, g.names.join(', ') || 'No names recorded for this library.')))) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
-    b.urls.length ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + b.urls.length + ')'),
-      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.'),
-      pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))})) : null);
+    b.urls.length || b.serverPaths.length || b.urlsLeftOut ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + (b.urls.length + b.serverPaths.length + b.urlsLeftOut) + ')'),
+      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.' + (b.urlMarks ? ' ' + b.urlMarks : '')),
+      b.urls.length ? pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))}) : null,
+      b.serverPaths.length ? h('div', {}, h('h3', {}, 'Paths that seem to be sent to a server (' + b.serverPaths.length + ')'),
+        h('p', {class: 'native-note'}, 'Inferred from the names around them in the C# source. The HTTP method is not known.'),
+        pagedList(b.serverPaths, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u.url), u.place ? ' at ' + u.place : '')})) : null,
+      b.urlsLeftOut ? h('p', {class: 'native-note'}, b.urlsLeftOut + (b.urlsLeftOut === 1 ? ' doubtful address' : ' doubtful addresses') + ' (short or incomplete) not shown here, only in knowledge/native-binaries.json.') : null) : null);
 }
 
 function nativeFunction(projectName, path, f) {

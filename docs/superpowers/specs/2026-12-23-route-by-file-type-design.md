@@ -103,3 +103,11 @@ holds one APK and the run would replace it; unpacked Electron applications on ma
   are inferences with low confidence and have no method.
 - Saving is delayed by at most five seconds after a slow save, and happens while the next file is analyzed.
 - `ilspycmd` always gets `--disable-updatecheck`, unless it refuses the option.
+- A library in a package is a part of .NET only with a public key token of Microsoft or as "runtimepack" in `.deps.json`. The
+  name alone does not count, so an own `System.Shop.dll` is read or named.
+- A constant is left out when its text is not among the texts that the code loads. The compiler copies constants to where
+  they are used, so the metadata shows this without following names.
+- An `--app` run refuses a folder that is empty, unreadable or lost more than half of the analyzed files, unless
+  `--accept-missing` is given. A file with the same name in another folder counts as present, as after an update.
+- A failed save does not end a run. Results stay in memory for the next save, and only the last one is an error.
+- The search for JavaScript calls ends after 20,000 calls per script, with a limitation.

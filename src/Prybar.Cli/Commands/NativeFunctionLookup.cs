@@ -22,6 +22,9 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
     /// <summary>One line per searched binary without a match, saying whether that settles the question.</summary>
     public IReadOnlyList<string> Misses => _misses;
 
+    /// <summary>Whether the name is one of a .NET type, whose source the misses name.</summary>
+    public bool IsType { get; private set; }
+
     public async Task<IReadOnlyList<string>> FindAsync(IReadOnlyList<NativeBinaryInfo> binaries, string nameOrAddress, string? binaryFilter, CancellationToken ct)
     {
         var dossiers = new List<string>();
@@ -40,6 +43,14 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             }
             if (stored.Count > 0)
                 continue;
+
+            var types = DotNetTypeSource.Find(projectDirectory, binary, nameOrAddress, ct);
+            if (types.Count > 0)
+            {
+                IsType = true;
+                _misses.AddRange(types);
+                continue;
+            }
 
             // The stored list can be truncated, and an address inside a function matches no stored start.
             var (found, zwordAnswered) = fromZword

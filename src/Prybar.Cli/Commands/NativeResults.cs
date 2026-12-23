@@ -29,6 +29,15 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
     private long _lastSave;
     private TimeSpan _saveTime;
 
+    /// <summary>What was stored before a save that failed half-way.</summary>
+    private List<NativeBinaryInfo>? _before;
+
+    /// <summary>How long the last save of a run waits for a program that has a file open. Nothing is analyzed meanwhile.</summary>
+    internal TimeSpan Patience { get; init; } = KnowledgeLock.Patience;
+
+    /// <summary>The same for the saves between two files, which can be made up for later.</summary>
+    internal TimeSpan ShortPatience { get; init; } = TimeSpan.FromSeconds(5);
+
     public IReadOnlyList<NativeBinaryInfo> All => _results;
 
     /// <summary>Number of binaries in the knowledge file.</summary>
@@ -50,7 +59,25 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
     {
         _results.Add(result);
         if (_lastSave == 0 || Delay() <= TimeSpan.Zero)
-            await SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+            await TrySaveAsync(ShortPatience, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Saves what is finished. A failure is only reported: the results stay here for the next save.</summary>
+    /// <returns>Whether it was saved.</returns>
+    public async Task<bool> TrySaveAsync(TimeSpan patience, CancellationToken ct)
+    {
+        try
+        {
+            await SaveAsync(isFinished: false, patience, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is CliException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // As after a slow save, the next one is not tried at once.
+            (_lastSave, _saveTime) = (_time.GetTimestamp(), LongestDelay);
+            await Console.Error.WriteLineAsync($"Warning: {Unsaved} finished {(Unsaved == 1 ? "result is" : "results are")} not saved yet: {TerminalText.Escape(ex.Message)}").ConfigureAwait(false);
+            return false;
+        }
     }
 
     private TimeSpan Delay() => (_saveTime * 4 < LongestDelay ? _saveTime * 4 : LongestDelay) - _time.GetElapsedTime(_lastSave);
@@ -64,20 +91,53 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
             if (delay > TimeSpan.Zero)
                 await Task.WhenAny(analysis, Task.Delay(delay, _time, ct)).ConfigureAwait(false);
             if (!analysis.IsCompleted && !ct.IsCancellationRequested)
-                await SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+                await TrySaveAsync(ShortPatience, ct).ConfigureAwait(false);
         }
         return await analysis.ConfigureAwait(false);
     }
 
+    /// <exception cref="CliException">It could not be saved; the message says why.</exception>
     public async Task SaveAsync(bool isFinished, CancellationToken ct)
+    {
+        try
+        {
+            await SaveAsync(isFinished, Patience, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new CliException(ex.Message + (Unsaved == 0 ? string.Empty
+                : $" {Unsaved} finished {(Unsaved == 1 ? "result is" : "results are")} not saved. Run the same command again when the file can be used; what the decompilers made is kept and used again."), ex);
+        }
+    }
+
+    /// <summary>Tries again until the time is over, as long as another program has a file open.</summary>
+    private async Task SaveAsync(bool isFinished, TimeSpan patience, CancellationToken ct)
+    {
+        var started = TimeProvider.System.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                await SaveOnceAsync(isFinished, patience, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (IOException ex) when (FileInUse.Is(ex) && TimeProvider.System.GetElapsedTime(started) < patience)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task SaveOnceAsync(bool isFinished, TimeSpan patience, CancellationToken ct)
     {
         var started = _time.GetTimestamp();
         Directory.CreateDirectory(_knowledge);
         var path = Path.Combine(_knowledge, NativeKnowledge.BinariesFile);
         // Another run waits here, so what it stored in the meantime is read again and merged, not overwritten.
-        using var held = await KnowledgeLock.AcquireAsync(path, Path.Combine(projectDirectory, "native", "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
+        using var held = await KnowledgeLock.AcquireAsync(path, Path.Combine(projectDirectory, "native", "knowledge.lock"), patience, ct).ConfigureAwait(false);
         var (before, left) = await KnowledgeReader.ReadBinariesAsync(path, ct).ConfigureAwait(false);
         var stored = before.ToList();
+        _before ??= stored;
         for (var i = _saved; i < _results.Count; i++)
             _results[i] = EarlierResults.Keep(stored.Find(s => s.Path.Equals(_results[i].Path, StringComparison.OrdinalIgnoreCase)), _results[i]);
 
@@ -85,7 +145,7 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
         var unchanged = app?.Kept(isFinished) ?? [];
         var kept = app is null ? stored : [.. stored.Where(b => !NativeKnowledge.IsAppCopy(b.Path)), .. unchanged];
         var known = kept.Concat(_results).Select(b => b.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Dropped += stored.Count(b => !known.Contains(b.Path));
+        var dropped = _before.Count(b => !known.Contains(b.Path));
         Kept = unchanged.Count;
         var merged = NativeCommand.MergeBinaries(kept, _results);
         // A file stays in this list until a run analyzes it or it is deleted.
@@ -106,9 +166,11 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
             fresh.Select(r => r.Path),
             fresh.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null || r.Engine?.Outcome == EngineOutcome.NoCode).Select(r => r.Path),
             ct,
-            app is null ? null : question => IsFromEarlierAppRun(question, stored, [.. _results, .. unchanged])).ConfigureAwait(false);
+            app is null ? null : question => IsFromEarlierAppRun(question, _before, [.. _results, .. unchanged])).ConfigureAwait(false);
         Unknowns = new(Unknowns.Added + unknowns.Added, Unknowns.Reopened + unknowns.Reopened, Unknowns.KeptClosed + unknowns.KeptClosed);
 
+        Dropped += dropped;
+        _before = null;
         _saved = _results.Count;
         _lastSave = _time.GetTimestamp();
         _saveTime = _time.GetElapsedTime(started);

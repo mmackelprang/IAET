@@ -165,6 +165,9 @@ public static partial class DotNetAnalyzer
         private readonly List<CodeType> _types = [];
         private readonly List<NativeSymbol> _imports = [];
         private readonly List<string> _unread = [];
+        private readonly List<DotNetAssembly> _assemblies = [];
+        private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _unused = new(StringComparer.Ordinal);
         private readonly FoundAddresses _addresses = new();
         private readonly string _name = Path.GetFileName(path);
         private int _typeTotal;
@@ -172,6 +175,10 @@ public static partial class DotNetAnalyzer
         private int _sourceFiles;
         private int _incompleteFiles;
         private int _unreadFiles;
+        private int _references;
+
+        /// <summary>Whether <see cref="_loaded"/> has every path that the code loads.</summary>
+        private bool _isLoadedComplete = true;
 
         /// <summary>Relative to the project: one folder per file name, and in it one per content and version.</summary>
         private string FileFolder => $"{SourceFolder}{_name}/";
@@ -289,7 +296,8 @@ public static partial class DotNetAnalyzer
             _typeTotal += facts.TypeTotal;
             _importTotal += facts.ImportTotal;
             _addresses.Add(NativeArtifactExtractor.ExtractUrls(facts.Strings, inBundle ?? info.Path));
-            List<string> limits = ["P/Invoke declarations can be called; they need not be.", "Constants and attribute values are not among the texts."];
+            AddAssembly(facts);
+            List<string> limits = ["P/Invoke declarations can be called; they need not be.", "Constants and attribute values are not among the texts.", "References name the versions that the file was built against; the application can come with others."];
             if (facts.Damage is { } damage)
             {
                 var what = $"{(inBundle is null ? "Its" : inBundle + ": its")} .NET metadata is damaged or protected ({damage}), so types, P/Invoke declarations and addresses can be missing.";
@@ -308,6 +316,22 @@ public static partial class DotNetAnalyzer
                 facts.Damage is null ? ConfidenceLevel.High : ConfidenceLevel.Medium, limits));
             return !facts.MayLeadElsewhere;
         }
+
+        private void AddAssembly(AssemblyFacts facts)
+        {
+            if (facts.Paths is { } paths && facts.Damage is null)
+                _loaded.UnionWith(paths);
+            else
+                _isLoadedComplete = false;
+            if (facts.Assembly is not { } assembly)
+                return;
+            // Many packed files with long lists would make the stored data very large.
+            var kept = assembly.References.Take(MaxReferences - _references).ToList();
+            _references += kept.Count;
+            _assemblies.Add(assembly with { References = kept });
+        }
+
+        private const int MaxReferences = 3_000;
 
         // ------------------------------------------------------------------ Source
 
@@ -464,7 +488,7 @@ public static partial class DotNetAnalyzer
             IReadOnlyList<string> damaged = [];
             if (image is not null)
             {
-                damaged = CosturaReader.Unpack(image, dump);
+                damaged = CosturaReader.Unpack(image, dump, ct);
                 main = Path.Combine(dump, _name);
                 await File.WriteAllBytesAsync(main, image, ct).ConfigureAwait(false);
             }
@@ -475,22 +499,23 @@ public static partial class DotNetAnalyzer
                 main = Directory.EnumerateFiles(dump, "*.runtimeconfig.json").Order(StringComparer.Ordinal).Select(f => f[..^".runtimeconfig.json".Length] + ".dll").FirstOrDefault(File.Exists);
             }
             var all = Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories).Where(ReferenceFolders.IsProgramFile).ToList();
-            var own = all.Where(f => f == main || !PackedLibraries.IsPartOfDotNet(f)).ToList();
-            var assemblies = PackedLibraries.Order(main, own.Where(IsDotNet), dump);
+            var types = PackedLibraries.LibraryTypes(dump);
+            var own = Checked(all).Where(f => f == main || !DotNetParts.IsPartOrTranslation(f, types.GetValueOrDefault(Path.GetFileNameWithoutExtension(f)))).ToList();
+            var assemblies = PackedLibraries.Order(main, Checked(own).Where(IsDotNet), types, ct);
             if (assemblies.Count == 0)
                 return "ilspycmd found no assembly of the application in it";
 
             var assemblyFolder = Directory.CreateDirectory(Path.Combine(target, PackedContents.AssemblyFolder)).FullName;
             var sourceFolder = Directory.CreateDirectory(Path.Combine(target, PackedContents.SourceFolder)).FullName;
             // ILSpy looks for references here, and a list of dependencies can name paths too.
-            var isUnsafe = Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories)
+            var isUnsafe = Checked(Directory.EnumerateFiles(dump, "*", SearchOption.AllDirectories))
                 .Where(f => f.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) || (ReferenceFolders.IsProgramFile(f) && AssemblyFacts.CanLeadElsewhere(f)))
                 .ToHashSet(StringComparer.Ordinal);
 
             var chosen = assemblies.Take(options.MaxPacked).ToList();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var kept = new List<PackedContents.Assembly>();
-            foreach (var assembly in chosen)
+            foreach (var assembly in Checked(chosen))
             {
                 var name = Path.GetFileNameWithoutExtension(assembly);
                 for (var n = 2; !names.Add(name); n++)
@@ -516,6 +541,16 @@ public static partial class DotNetAnalyzer
                 return failed.Problem;
             await new PackedContents(options.MaxPacked, main is not null, kept, assemblies.Skip(chosen.Count).Select(InDump).ToList(), [.. own.Except(assemblies).Select(InDump), .. damaged], all.Count - own.Count).WriteAsync(target, ct).ConfigureAwait(false);
             return null;
+
+            // A large program has hundreds of files, and Ctrl+C must not wait for all of them.
+            IEnumerable<string> Checked(IEnumerable<string> files)
+            {
+                foreach (var file in files)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    yield return file;
+                }
+            }
 
             string InDump(string file) => Path.GetRelativePath(dump, file).Replace('\\', '/');
         }
@@ -543,7 +578,7 @@ public static partial class DotNetAnalyzer
                 var source = await File.ReadAllTextAsync(file.FullName, ct).ConfigureAwait(false);
                 if (source.Contains("ICSharpCode.Decompiler.DecompilerException", StringComparison.Ordinal))
                     _incompleteFiles++;
-                var found = CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/')).ToList();
+                var found = CSharpHttpExtractor.Extract(source, Path.GetRelativePath(root, file.FullName).Replace('\\', '/'), _isLoadedComplete ? _loaded : null, _unused).ToList();
                 paths += found.Count(u => u.HttpMethod is null && u.Url.StartsWith('/'));
                 _addresses.Add(found);
             }
@@ -553,6 +588,8 @@ public static partial class DotNetAnalyzer
                 limits.Add($"ILSpy could not decompile a part of {_incompleteFiles} of {_sourceFiles} source files; they say where.");
             if (_unreadFiles > 0)
                 limits.Add($"{_unreadFiles} of {_sourceFiles} source files were too large to be searched for addresses.");
+            if (_unused.Count > 0)
+                limits.Add($"{NumberOf(_unused.Count, "constant with a path is", "constants with paths are")} not among the addresses, because this file does not use {(_unused.Count == 1 ? "it" : "them")} itself.");
             if (_isWithoutReferences)
                 limits.Add("ILSpy did not look at the other files of the application, because one of them refers to a file by a path or could not be checked. The source is less exact.");
             _limitations.AddRange(limits);
@@ -582,6 +619,8 @@ public static partial class DotNetAnalyzer
             Confidence = confidence,
             Limitations = limitations,
         };
+
+        private static string NumberOf(int count, string one, string many) => $"{count} {(count == 1 ? one : many)}";
 
         /// <summary>Stores the text without paths of this computer, and keeps the full one for the console.</summary>
         private void AddLimitation(string text)
@@ -632,6 +671,7 @@ public static partial class DotNetAnalyzer
                 Imports = [.. info.Imports, .. _imports],
                 NeededLibraries = info.NeededLibraries.Union(_imports.Select(i => i.Library!), StringComparer.OrdinalIgnoreCase).ToList(),
                 Urls = [.. urls, .. info.Urls.Where(u => !known.Contains(u.Url))],
+                Assemblies = _assemblies,
                 SourceFolder = folder,
                 SourceFileCount = _sourceFiles,
                 UnreadLibraries = _unread,

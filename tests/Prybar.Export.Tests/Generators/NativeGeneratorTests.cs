@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 using Prybar.Export.Generators;
 using Prybar.Native;
 
@@ -502,6 +503,50 @@ public sealed class NativeGeneratorTests
         OutsideCode(report).Should().NotMatchRegex(@"(?<!\\)<img").And.NotMatchRegex(@"(?<!\\)\]\(javascript");
         OutsideCode(prompt).Should().NotMatchRegex(@"(?<!\\)<img");
     }
+
+    [Fact]
+    public void Assemblies_target_framework_and_shown_paths_are_stated()
+    {
+        var assembly = new DotNetAssembly
+        {
+            Name = "Shop",
+            Version = "1.2.0.0",
+            TargetFramework = ".NETFramework,Version=v4.8",
+            References = [new("System.Windows.Forms", "4.0.0.0", IsDotNet: true), new("Newtonsoft.Json", "13.0.0.0", IsDotNet: false), new(Hostile, "1.0", IsDotNet: false)],
+            ReferenceTotal = 4,
+        };
+        var binary = Binary("native/app-binaries/Shop.exe") with
+        {
+            Kind = AppFileKind.DotNet,
+            NeededLibraries = [],
+            Imports = [],
+            SourceFolder = "native/source/x",
+            Assemblies = [assembly],
+            Urls = [.. Enumerable.Range(0, 20).Select(i => new ExtractedUrl { Url = $"/1.0/p{i}/{AddressText.EndNotRead}", Confidence = ConfidenceLevel.Low })],
+        };
+        var knowledge = new NativeKnowledge { Binaries = [binary] };
+
+        var report = NativeReportGenerator.Generate("demo", knowledge);
+        var prompt = NativePromptSection.Generate(knowledge);
+
+        report.Should().Contain("`Shop 1.2.0.0`, built for .NET Framework 4.8. Libraries: `Newtonsoft.Json 13.0.0.0`").And.Contain("Parts of .NET: `System.Windows.Forms 4.0.0.0`. 1 more references were not stored.");
+        report.Should().NotContain("No library list was read").And.Contain("5 doubtful addresses").And.Contain("its end could not be read");
+        prompt.Should().Contain("assembly Shop 1.2.0.0, built for .NET Framework 4.8").And.Contain("built against: Newtonsoft.Json 13.0.0.0").And.Contain("1 of 4 references of .NET assemblies").And.Contain("its end could not be read");
+        OutsideCode(report).Should().NotMatchRegex(@"(?<!\\)<img");
+        OutsideCode(prompt).Should().NotMatchRegex(@"(?<!\\)<img");
+    }
+
+    [Theory]
+    [InlineData(".NETFramework,Version=v4.0,Profile=Client", null, ".NET Framework 4.0 (Client Profile)")]
+    [InlineData(".NETCoreApp,Version=v3.1", null, ".NET Core 3.1")]
+    [InlineData(".NETCoreApp,Version=v10.0", null, ".NET 10.0")]
+    [InlineData(".NETStandard,Version=v2.0", null, ".NET Standard 2.0")]
+    [InlineData("Silverlight", null, "Silverlight")]
+    [InlineData(null, "v2.0.50727", ".NET Framework 2.0, 3.0 or 3.5")]
+    [InlineData(null, "v4.0.30319", "not stated")]
+    [InlineData(null, null, "not stated")]
+    public void Target_frameworks_have_their_usual_names(string? target, string? runtime, string expected) =>
+        NativeFacts.TargetFramework(new DotNetAssembly { Name = "a", TargetFramework = target, RuntimeVersion = runtime }).Should().StartWith(expected);
 
     [Fact]
     public void An_uninstaller_does_not_say_what_the_application_is_for()

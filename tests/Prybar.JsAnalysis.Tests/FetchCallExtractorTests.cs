@@ -49,7 +49,11 @@ public sealed class FetchCallExtractorTests
     [InlineData("""fetch("/a/1",{headers:{method:"PUT"},body:"} method:'PUT'"})""", "GET /a/1")]
     [InlineData("""fetch("/a/1",{headers:h({a:1}),"method":'delete'})""", "DELETE /a/1")]
     [InlineData("fetch(\"/a/1\", {\n  // method: \"PUT\"\n  method: \"POST\",\n})", "POST /a/1")]
-    [InlineData("""fetch("/a/"+id+"/b",{method:"PUT"})""", "PUT /a/{…}")]
+    [InlineData("""fetch("/a/"+id+"/b",{method:"PUT"})""", "PUT /a/{…}/b")]
+    [InlineData("""fetch("/a/"+(b+"/no")+c+'/d?e='+f(1,2),{method:"PUT"})""", "PUT /a/{…}/d?e={…}")]
+    [InlineData("""fetch("/a/"+"b\"c"+`/${d}`)""", "GET /a/{…}")]
+    [InlineData("""fetch("/a/".concat(b),{method:"PUT"})""", "PUT /a/{…end-not-read}")]
+    [InlineData("""fetch("/a/"+b""", " /a/{…}{…end-not-read}")]
     [InlineData("""window.fetch("/a/1")""", "GET /a/1")]
     [InlineData("""prefetch("/a/1");store.fetch("/a/2")""", null)]
     [InlineData("""indexedDB.open("a","/b/c")""", null)]
@@ -73,12 +77,22 @@ public sealed class FetchCallExtractorTests
     [InlineData("x(\"https://a.test/b\");")]
     [InlineData("fetch(")]
     [InlineData("fetch(\"/a")]
+    [InlineData("fetch(\"/a\"+")]
     public void Time_grows_with_the_length_of_a_minified_line(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
         LinearTime.Check(part, text => FetchCallExtractor.Extract(text, "a.js"));
         LinearTime.Check(part, text => UrlExtractor.Extract(text, "a.js"));
         LinearTime.Check(part, text => WebSocketUrlExtractor.Extract(text, "a.js"));
+    }
+
+    /// <summary>30 MB took 16 seconds, because each call reads the ones inside it.</summary>
+    [Fact]
+    public void A_script_with_endless_calls_is_read_up_to_a_limit()
+    {
+        var calls = FetchCallExtractor.Extract(string.Concat(Enumerable.Repeat("fetch(\"/a\"+", FetchCallExtractor.MaxCalls + 5)), "a.js");
+
+        calls.Should().HaveCount(FetchCallExtractor.MaxCalls);
     }
 
     [Fact]

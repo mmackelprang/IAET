@@ -190,10 +190,15 @@ public static class NativeReportGenerator
         private void Packages()
         {
             var packages = _distinct.Where(b => b.Package is not null).ToList();
-            if (packages.Count == 0)
+            var dotNet = _distinct.Where(b => b.Assemblies.Count > 0).ToList();
+            if (packages.Count + dotNet.Count == 0)
                 return;
             Line("## What it is built from");
             Line();
+            if (dotNet.Count > 0)
+                Assemblies(dotNet);
+            if (packages.Count == 0)
+                return;
             Line("**Observed** in `package.json`. The author wrote it, and nothing here checks it. Packages that were merged into the scripts can be missing.");
             Line();
             foreach (var (binary, package) in packages.Take(MaxDetailedBinaries).Select(b => (b, b.Package!)))
@@ -210,6 +215,33 @@ public static class NativeReportGenerator
             }
             if (packages.Count > MaxDetailedBinaries)
                 Line($"The packages of {NativeFacts.Count(packages.Count - MaxDetailedBinaries, "more file")} are in the knowledge files.\n");
+        }
+
+        /// <summary>From the metadata of .NET files. The parts of .NET itself show what kind of program it is.</summary>
+        private void Assemblies(List<NativeBinaryInfo> files)
+        {
+            Line("**Observed** in the metadata of the .NET files: the target framework, and the assemblies each file was built against, with their versions. The application can come with other versions. Which of them are parts of .NET is **inferred** from the name and the public key token.");
+            Line();
+            foreach (var binary in files.Take(MaxFiles))
+            {
+                Line($"### {Name(binary)}: .NET");
+                Line();
+                foreach (var assembly in binary.Assemblies)
+                {
+                    var own = assembly.References.Where(r => !r.IsDotNet).ToList();
+                    var parts = assembly.References.Where(r => r.IsDotNet).ToList();
+                    Line($"- {NativeFacts.Code($"{assembly.Name} {assembly.Version}".TrimEnd(), 150)}, built for {NativeFacts.Prose(NativeFacts.TargetFramework(assembly))}. "
+                        + (assembly.ReferenceTotal == 0 ? "It refers to no other assembly."
+                            : $"Libraries: {(own.Count == 0 ? "none" : List(own))}. Parts of .NET: {(parts.Count == 0 ? "none" : List(parts))}.")
+                        + (assembly.ReferenceTotal > assembly.References.Count ? $" {assembly.ReferenceTotal - assembly.References.Count} more references were not stored." : string.Empty));
+                }
+                Line();
+            }
+            if (files.Count > MaxFiles)
+                Line($"The references of {NativeFacts.Count(files.Count - MaxFiles, "more file")} are in the knowledge files.\n");
+
+            static string List(List<AssemblyReferenceInfo> references) =>
+                string.Join(", ", references.Take(MaxPackages).Select(r => NativeFacts.Code($"{r.Name} {r.Version}", 100))) + AndMore(references.Count, MaxPackages);
         }
 
         private void DotNet()
@@ -244,9 +276,10 @@ public static class NativeReportGenerator
         private static string HttpCalls(NativeBinaryInfo binary)
         {
             var calls = binary.Urls.Count(u => u.HttpMethod is not null);
-            var paths = binary.Urls.Where(u => u.HttpMethod is null && u.Url.StartsWith('/')).ToList();
+            var paths = NativeFacts.ServerPaths(binary);
             return (calls > 0 ? $"HTTP calls recognized (**inferred**): {calls}. There can be more, with addresses that are built from variables." : "HTTP calls: none recognized. This does not mean that it makes none: an address that is built from variables, or a client class of its own, is not recognized.")
-                + (paths.Count == 0 ? string.Empty : $" Paths that seem to be sent to a server (**inferred**, method not known): {string.Join(", ", paths.Take(MaxServerPaths).Select(u => NativeFacts.Code(u.Url, 200)))}{AndMore(paths.Count, MaxServerPaths)}.");
+                + (paths.Count == 0 ? string.Empty : $" Paths that seem to be sent to a server (**inferred**, method not known): {string.Join(", ", paths.Take(MaxServerPaths).Select(u => NativeFacts.Code(u.Url, 200)))}{AndMore(paths.Count, MaxServerPaths)}.")
+                + (NativeFacts.MarksIn(paths.Take(MaxServerPaths)) is { } marks ? " " + marks : string.Empty);
         }
 
         private const int MaxServerPaths = 15;
@@ -387,7 +420,9 @@ public static class NativeReportGenerator
                 .ToList();
             if (uses.Count == 0)
             {
-                Line("No library list was read. That does not prove that there is none; see [What is not known](#what-is-not-known).");
+                Line(_distinct.Any(b => b.Assemblies.Count > 0)
+                    ? "No native libraries were found. The .NET assemblies are under [What it is built from](#what-it-is-built-from)."
+                    : "No library list was read. That does not prove that there is none; see [What is not known](#what-is-not-known).");
                 Line();
             }
             else
@@ -465,12 +500,15 @@ public static class NativeReportGenerator
                 .Where(x => x.Url.Confidence != ConfidenceLevel.Low)
                 .GroupBy(x => NativeFacts.Address(x.Url), StringComparer.Ordinal)
                 .OrderBy(g => g.First().Url.HttpMethod is null ? 1 : 0).ToList();
-            var doubtful = _distinct.Sum(b => b.Urls.Count(u => u.Confidence == ConfidenceLevel.Low));
+            // The section about .NET code shows the paths, as many as it has room for.
+            var doubtful = _distinct.Sum(b => b.Urls.Count(u => u.Confidence == ConfidenceLevel.Low) - NativeFacts.ServerPaths(b).Take(MaxServerPaths).Count(u => u.Confidence == ConfidenceLevel.Low));
             if (urls.Count > 0)
             {
                 Line("**Observed** web addresses. They are in the file; that does not show that the program contacts them.");
                 if (urls.Any(u => u.First().Url.HttpMethod is not null))
                     Line("\nAn HTTP method in front is **inferred** from the name of the call around the address. A path without a server belongs to a base address that is set elsewhere.");
+                if (NativeFacts.MarksIn(urls.Take(40).Select(u => u.First().Url)) is { } marks)
+                    Line("\n" + marks);
                 Line();
                 foreach (var url in urls.Take(40))
                     Line($"- {NativeFacts.Code(url.Key)} in {string.Join(", ", url.Select(x => x.Binary).Distinct().Take(3).Select(Name))}{AndMore(url.Select(x => x.Binary).Distinct().Count(), 3)}{(NativeFacts.Place(url.First().Url) is { } place ? $", at {NativeFacts.Code(place)}" : string.Empty)}");

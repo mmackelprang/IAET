@@ -65,10 +65,15 @@ internal sealed class NativeAppRun
         return first == "." || File.Exists(Path.Combine(projects, first, "project.json"));
     }
 
-    public static NativeAppRun Start(string folder, string projectDir, int maxFiles, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
+    public static NativeAppRun Start(string folder, string projectDir, int maxFiles, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct, bool acceptMissing = false)
     {
         // The projects folder can lie inside the application folder. It holds copies of these files.
         var scanned = AppInventoryScanner.Scan(folder, RealPath(Path.GetDirectoryName(Path.GetFullPath(projectDir))!), ct);
+        if (!acceptMissing && WhyNotReplace(folder, scanned, earlier, stored) is { } reason)
+        {
+            throw new CliException($"{reason} Results of an earlier --app run are stored, and this run would remove them. If the folder is on another computer or drive, check that it is connected. "
+                + "If the files are really gone, add --accept-missing. Nothing was analyzed or changed.");
+        }
         var (files, selected) = AppInventoryScanner.Select(scanned, maxFiles, CopyNames(earlier));
         var run = new NativeAppRun(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), maxFiles, [.. files]);
 
@@ -104,6 +109,33 @@ internal sealed class NativeAppRun
         run.FindDecompiledPackage(Path.Combine(projectDir, "apk"));
         return run;
     }
+
+    /// <summary>
+    /// Says why a folder does not look like the application that was analyzed before, or null. A share that is not
+    /// connected is an empty folder, and one whose connection breaks can show only some of its files.
+    /// </summary>
+    private static string? WhyNotReplace(string folder, IReadOnlyList<AppFile> scanned, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored)
+    {
+        if (!stored.Any(b => NativeKnowledge.IsAppCopy(b.Path)))
+            return null;
+        if (scanned.Count == 0)
+            return $"{folder} holds no files.";
+        if (scanned.All(f => f.Kind == AppFileKind.Unreadable))
+            return $"No file in {folder} could be read.";
+        if (earlier is null || !IsFolderOf(folder, earlier))
+            return null;
+        // A new version can move its files to another folder.
+        var names = scanned.Select(f => Path.GetFileName(f.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var before = earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)).DistinctBy(f => f.AnalyzedAs, StringComparer.OrdinalIgnoreCase).ToList();
+        var gone = before.Count(f => !names.Contains(Path.GetFileName(f.Path)) && !IsBelowUnreadableFolder(f.Path, scanned));
+        return gone * 2 > before.Count ? $"{gone} of the {before.Count} files that were analyzed in {folder} are not there any more." : null;
+    }
+
+    private static bool IsFolderOf(string folder, AppInventory inventory) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)).Equals(inventory.Folder, AppInventoryScanner.PathComparison);
+
+    private static bool IsBelowUnreadableFolder(string path, IEnumerable<AppFile> files) =>
+        files.Any(f => f.NotAnalyzedReason == AppInventoryScanner.FolderNotReadable && path.StartsWith(f.Path + "/", AppInventoryScanner.PathComparison));
 
     private void PackScripts(AppFile package, string copy, CancellationToken ct)
     {
@@ -148,13 +180,20 @@ internal sealed class NativeAppRun
     /// </summary>
     private void FindUnchanged(AppInventory earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
     {
-        var isSameFolder = _folder.Equals(earlier.Folder, AppInventoryScanner.PathComparison);
+        var isSameFolder = IsFolderOf(_folder, earlier);
         foreach (var old in earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)))
         {
             ct.ThrowIfCancellationRequested();
             var at = _files.FindIndex(f => f.Path == old.Path && (AppInventoryScanner.CanBeAnalyzed(f.Kind) || AppInventoryScanner.IsUnreadableNow(f)));
             var result = stored.FirstOrDefault(b => b.Path.Equals(old.AnalyzedAs, StringComparison.OrdinalIgnoreCase));
-            if (at < 0 || result is null)
+            if (result is null)
+                continue;
+            if (at < 0 && isSameFolder && IsBelowUnreadableFolder(old.Path, _files))
+            {
+                at = _files.Count;
+                _files.Add(new AppFile { Path = old.Path, Kind = AppFileKind.Unreadable, NotAnalyzedReason = "its folder could not be read" });
+            }
+            if (at < 0)
                 continue;
             bool? unchanged = ContentHash(_files[at], ct) is { } sha ? sha.Equals(result.Sha256, StringComparison.OrdinalIgnoreCase) : null;
             // Without a look at the content, the same name in another folder says nothing.

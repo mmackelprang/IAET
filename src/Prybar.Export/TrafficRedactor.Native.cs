@@ -36,6 +36,7 @@ public sealed partial class TrafficRedactor
             Urls = [.. known.Urls.Select(u => u with { Url = SecretRedactor.Redact(RedactUrl(u.Url)) })],
             Limitations = [.. known.Limitations.Select(SecretRedactor.Redact)],
             Package = known.Package is null ? null : Change(known.Package, SecretRedactor.Redact),
+            Assemblies = [.. known.Assemblies.Select(a => Change(a, SecretRedactor.Redact))],
         };
     }
 
@@ -47,6 +48,21 @@ public sealed partial class TrafficRedactor
         {
             Pseudocode = known.Pseudocode is null ? null : SecretRedactor.RedactCode(known.Pseudocode),
             ReferencedStrings = [.. known.ReferencedStrings.Select(SecretRedactor.Redact)],
+        };
+    }
+
+    /// <summary>What <c>prybar native search</c> prints, by the same rules as in the report.</summary>
+    /// <param name="kind">"url", "string", "source" for a line of code, "note" for a sentence, or anything else for a name.</param>
+    /// <param name="text">The whole text: half a credential would not be recognized.</param>
+    public string RedactFound(string kind, string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return kind switch
+        {
+            "url" => SecretRedactor.Redact(RedactUrl(text)),
+            "string" or "note" => SecretRedactor.Redact(ReplaceKnown(text)),
+            "source" => RedactCode(text),
+            _ => RedactName(text),
         };
     }
 
@@ -99,6 +115,15 @@ public sealed partial class TrafficRedactor
         Limitations = Known(binary.Limitations),
         UnreadLibraries = [.. binary.UnreadLibraries.Select(RedactName)],
         Package = binary.Package is null ? null : Change(binary.Package, t => ReplaceKnown(t)),
+        Assemblies = [.. binary.Assemblies.Select(a => Change(a, RedactName))],
+    };
+
+    private static DotNetAssembly Change(DotNetAssembly assembly, Func<string, string> change) => assembly with
+    {
+        Name = change(assembly.Name),
+        TargetFramework = assembly.TargetFramework is null ? null : change(assembly.TargetFramework),
+        RuntimeVersion = assembly.RuntimeVersion is null ? null : change(assembly.RuntimeVersion),
+        References = [.. assembly.References.Select(r => r with { Name = change(r.Name) })],
     };
 
     private static PackageManifest Change(PackageManifest package, Func<string, string> change) => package with

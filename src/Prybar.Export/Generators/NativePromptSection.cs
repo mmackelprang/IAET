@@ -20,6 +20,10 @@ public static class NativePromptSection
 
     private const int MaxFunctionNames = 40;
 
+    private const int MaxAssemblies = 10;
+
+    private const int MaxReferences = 40;
+
     /// <summary>For usage texts, which tell more about a program than anything else.</summary>
     private const int MaxDescription = 2_500;
 
@@ -238,6 +242,14 @@ public static class NativePromptSection
                 foreach (var part in package.Dependencies.Take(60).Chunk(12))
                     lines.Add($"built from packages: {string.Join(", ", part.Select(d => $"{d.Name} {d.Version}".TrimEnd()))}");
             }
+            foreach (var assembly in binary.Assemblies.Take(MaxAssemblies))
+            {
+                lines.Add($"assembly {assembly.Name} {assembly.Version}, built for {NativeFacts.TargetFramework(assembly)}");
+                foreach (var part in assembly.References.OrderBy(r => r.IsDotNet).Take(MaxReferences).Chunk(10))
+                    lines.Add($"built against: {string.Join(", ", part.Select(r => $"{r.Name} {r.Version}"))}");
+                Count("references of .NET assemblies", assembly.ReferenceTotal - Math.Min(MaxReferences, assembly.References.Count), assembly.ReferenceTotal);
+            }
+            Count(".NET assemblies packed inside the files", binary.Assemblies.Count - MaxAssemblies, binary.Assemblies.Count);
             if (binary.UnreadLibraries.Count > 0)
                 lines.Add($"{NativeFacts.Count(binary.UnreadLibraries.Count, "library", "libraries")} packed inside, not read: {string.Join(", ", binary.UnreadLibraries.Take(30))}{(binary.UnreadLibraries.Count > 30 ? ", ..." : string.Empty)}");
             if (binary.Kind != AppFileKind.Native && !binary.Urls.Any(u => u.HttpMethod is not null))
@@ -272,12 +284,13 @@ public static class NativePromptSection
             // For code that is only searched for addresses they are the main result.
             var shown = Math.Min(binary.Kind == AppFileKind.Native && binary.TypeTotal == 0 ? 10 : 40, likely);
             addresses = [.. addresses.OrderBy(u => u.HttpMethod is null ? 1 : 0)];
-            // They are doubtful, but often all that shows what a program asks a server for.
-            var paths = binary.SourceFolder is null ? [] : binary.Urls.Where(u => u.HttpMethod is null && u.Confidence == ConfidenceLevel.Low && u.Url.StartsWith('/')).Take(20).ToList();
+            var paths = NativeFacts.ServerPaths(binary).Where(u => u.Confidence == ConfidenceLevel.Low).Take(20).ToList();
             Count("web addresses", addresses.Count - shown - paths.Count, addresses.Count);
             if (paths.Count > 0)
                 lines.AddRange(paths.Select(u => $"may send to a server (method not known) {u.Url}{(NativeFacts.Place(u) is { } place ? $" at {place}" : string.Empty)}"));
             lines.AddRange(addresses.Take(shown).Select(u => $"{(u.HttpMethod is null ? "names the address" : "seems to call")} {NativeFacts.Address(u)}{(NativeFacts.Place(u) is { } place ? $" at {place}" : string.Empty)}"));
+            if (NativeFacts.MarksIn(paths.Concat(addresses.Take(shown))) is { } marks)
+                lines.Add(marks);
             return NativeFacts.Fence(string.Join('\n', lines.Select(l => NativeFacts.OneLine(l, 400))));
         }
     }

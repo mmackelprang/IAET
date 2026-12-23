@@ -196,7 +196,7 @@ prybar
 │   └── ble        --project <name>  [--trace-dataflow]  [--hci-log <path>]
 │
 ├── native
-│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]
+│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]  [--accept-missing]
 │   │             [--engine auto|zword|ghidra|none]
 │   │             [--zword-path <path>]  [--zword-timeout <minutes>]  [--ghidra-path <dir>]
 │   │             [--ilspy-path <path>]  [--ilspy-timeout <minutes>]  [--max-packed <n>]

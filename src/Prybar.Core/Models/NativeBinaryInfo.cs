@@ -37,6 +37,30 @@ public sealed record NativeSymbol
 /// <param name="Kind">"class", "interface", "struct", "enum" or "delegate".</param>
 public sealed record CodeType(string Name, string Kind);
 
+/// <summary>What the metadata of a .NET assembly states about it.</summary>
+public sealed record DotNetAssembly
+{
+    public required string Name { get; init; }
+    public string? Version { get; init; }
+
+    /// <summary>As the compiler wrote it: <c>.NETFramework,Version=v4.8</c>. Null when it does not say, as before .NET 4.</summary>
+    public string? TargetFramework { get; init; }
+
+    /// <summary>The runtime version in the head of the metadata: <c>v2.0.50727</c> or <c>v4.0.30319</c>.</summary>
+    public string? RuntimeVersion { get; init; }
+
+    /// <summary>The assemblies it was built against. The compiler leaves out those that the code does not use.</summary>
+    public IReadOnlyList<AssemblyReferenceInfo> References { get; init; } = [];
+
+    /// <summary>How many there are; more than <see cref="References"/> holds when that list was cut.</summary>
+    public int ReferenceTotal { get; init; }
+}
+
+/// <param name="Name">Name of the assembly.</param>
+/// <param name="Version">Version it was built against. The one that comes with the application can be another.</param>
+/// <param name="IsDotNet">Whether it is a part of .NET itself, judged by its name and public key token.</param>
+public sealed record AssemblyReferenceInfo(string Name, string Version, bool IsDotNet);
+
 /// <summary>
 /// A JNI export decoded from its mangled symbol name: <c>Java_com_example_Foo_bar</c> →
 /// class <c>com.example.Foo</c>, method <c>bar</c>. This is the bridge between decompiled Java
@@ -128,6 +152,9 @@ public sealed record NativeBinaryInfo
 
     /// <summary>How many types there are; more than <see cref="Types"/> holds when that list was cut.</summary>
     public int TypeTotal { get; init; }
+
+    /// <summary>The .NET assembly, or those that were read in a program that is packed into one file, the main one first.</summary>
+    public IReadOnlyList<DotNetAssembly> Assemblies { get; init; } = [];
 
     /// <summary>Folder in the project with the decompiled C# source; null when there is none.</summary>
     public string? SourceFolder { get; init; }

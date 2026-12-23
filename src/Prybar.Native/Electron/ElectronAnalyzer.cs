@@ -1,5 +1,6 @@
 using System.Text;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 using Prybar.JsAnalysis;
 
 namespace Prybar.Native.Electron;
@@ -112,7 +113,10 @@ public static class ElectronAnalyzer
             archive.Position = script.Offset;
             await archive.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
             var text = Encoding.UTF8.GetString(bytes);
-            addresses.Add(FetchCallExtractor.Extract(text, script.Path));
+            var calls = FetchCallExtractor.Extract(text, script.Path);
+            if (calls.Count == FetchCallExtractor.MaxCalls)
+                limitations.Add($"{ShortText.Of(script.Path, 200)}: the search for calls ended after {FetchCallExtractor.MaxCalls}.");
+            addresses.Add(calls);
             addresses.Add(WebSocketUrlExtractor.Extract(text, script.Path));
             addresses.Add(UrlExtractor.Extract(text, script.Path));
         }

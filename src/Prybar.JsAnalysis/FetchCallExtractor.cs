@@ -1,22 +1,32 @@
+using System.Buffers;
+using System.Text;
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 
 namespace Prybar.JsAnalysis;
 
 /// <summary>
 /// Finds <c>fetch</c> and <c>XMLHttpRequest.open</c> calls with a written address. The method is null when the call takes
-/// it from somewhere else. A placeholder at the end of an address stands for the parts that the code adds.
+/// it from somewhere else. A placeholder in an address stands for a part that the code adds.
 /// </summary>
 public static partial class FetchCallExtractor
 {
-    /// <summary>Stands for a part of an address that is not written in the code.</summary>
-    private const string Placeholder = "{\u2026}";
-
     /// <summary>Limits the work per call. The method of a call with longer options is unknown.</summary>
     private const int MaxCallLength = 2_000;
 
+    /// <summary>
+    /// The search ends after this many calls, which is far more than a real script has. Calls can lie inside each other, so
+    /// without a limit a large hostile file takes minutes.
+    /// </summary>
+    public const int MaxCalls = 20_000;
+
+    /// <summary>A text with one of these has an escape or a space, or is more than one text.</summary>
+    private static readonly SearchValues<char> NoPlainText = SearchValues.Create("\\\"'` \r\n");
+
     private static readonly string[] Methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
+    /// <summary>Returns the calls in the order of the script, at most <see cref="MaxCalls"/>.</summary>
     public static IReadOnlyList<ExtractedUrl> Extract(string jsContent, string sourceFile)
     {
         if (string.IsNullOrEmpty(jsContent))
@@ -36,15 +46,17 @@ public static partial class FetchCallExtractor
                 continue; // Databases, windows and files are opened too.
             var end = match.Index + match.Length;
             var call = new Call(jsContent.AsSpan(end, Math.Min(MaxCallLength, jsContent.Length - end)));
-            var isPart = call.SkipRestOfArgument();
+            var rest = call.ReadRestOfAddress();
             results.Add(new ExtractedUrl
             {
-                Url = match.Groups["url"].Value + (isPart ? Placeholder : string.Empty),
+                Url = match.Groups["url"].Value + rest,
                 HttpMethod = isFetch ? call.ReadFetchMethod() : method,
                 SourceFile = sourceFile,
                 LineNumber = line,
                 Confidence = ConfidenceLevel.High,
             });
+            if (results.Count == MaxCalls)
+                break;
         }
         return results;
     }
@@ -57,14 +69,31 @@ public static partial class FetchCallExtractor
         private readonly ReadOnlySpan<char> _text = text;
         private int _at;
 
-        /// <summary>Goes to the comma or bracket that ends the first argument. True when the code adds something to the address.</summary>
-        public bool SkipRestOfArgument()
+        /// <summary>
+        /// Goes to the comma or bracket that ends the first argument, and returns what the code adds to the address: its
+        /// texts, and a placeholder for everything else.
+        /// </summary>
+        public string ReadRestOfAddress()
         {
+            var added = new StringBuilder();
             SkipSpace();
+            while (Current == '+')
+            {
+                _at++;
+                SkipSpace();
+                var start = _at;
+                SkipValue(untilPlus: true);
+                var part = _text[start.._at].Trim();
+                if (part is ['"' or '\'', .., var last] && last == part[0] && part[1..^1].IndexOfAny(NoPlainText) < 0)
+                    added.Append(part[1..^1]);
+                else if (!added.ToString().EndsWith(AddressText.Placeholder, StringComparison.Ordinal))
+                    added.Append(AddressText.Placeholder);
+            }
             if (Current is ',' or ')')
-                return false;
+                return added.ToString();
+            // Something like "/a".concat(b), or a call longer than the limit.
             SkipValue();
-            return true;
+            return added.Append(AddressText.EndNotRead).ToString();
         }
 
         public string? ReadFetchMethod()
@@ -135,7 +164,7 @@ public static partial class FetchCallExtractor
         }
 
         /// <summary>Goes to the comma or closing bracket behind a value, or to the end of the text.</summary>
-        private void SkipValue()
+        private void SkipValue(bool untilPlus = false)
         {
             var depth = 0;
             while (_at < _text.Length)
@@ -153,6 +182,7 @@ public static partial class FetchCallExtractor
                         break;
                     case ')' or ']' or '}' when depth-- == 0:
                     case ',' when depth == 0:
+                    case '+' when depth == 0 && untilPlus:
                         return;
                 }
                 _at++;

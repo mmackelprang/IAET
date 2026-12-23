@@ -11,31 +11,24 @@ internal static class PackedLibraries
 {
     private const int MaxDependencyFile = 16 * 1024 * 1024;
 
-    /// <summary>Parts of the .NET runtime that are not .NET code themselves.</summary>
-    private static readonly string[] RuntimeNames =
-        ["coreclr", "clrjit", "clrgc", "clretwrc", "mscordaccore", "mscordbi", "mscorrc", "hostpolicy", "hostfxr", "msquic", "ucrtbase", "api-ms-win-", "vcruntime", "D3DCompiler_47_cor3", "PenImc_cor3", "PresentationNative_cor3", "wpfgfx_cor3", "Accessibility.", "DirectWriteForwarder.", "ReachFramework."];
-
     private static readonly string[] KnownNames =
     [
         "Autofac", "AutoMapper", "Avalonia", "AWSSDK.", "Azure.", "BouncyCastle.", "Castle.", "CommandLine.", "CommunityToolkit.", "ControlzEx", "Costura", "CsvHelper", "Dapper", "DevExpress.",
         "EntityFramework", "FluentValidation", "Google.", "Grpc.", "HarfBuzzSharp", "HtmlAgilityPack", "Humanizer", "ICSharpCode.", "log4net", "MahApps.", "MaterialDesign", "MediatR", "MessagePack", "Mono.",
         "MySql.", "NAudio", "Newtonsoft.", "NLog", "Npgsql", "Ookii.", "Polly", "Prism.", "protobuf-net", "ReactiveUI", "RestSharp", "Serilog", "SharpCompress", "SkiaSharp", "Splat", "SQLitePCLRaw.", "StackExchange.",
-        "Telerik.", "TagLibSharp", "Xceed.", "YamlDotNet",
+        "Telerik.", "TagLibSharp", "Microsoft.", "System.", "Xceed.", "YamlDotNet",
     ];
-
-    /// <summary>True for a part of .NET and for a translation, which say little about the application.</summary>
-    public static bool IsPartOfDotNet(string path) => DotNetAnalyzer.IsFrameworkName(path) || StartsWith(path, RuntimeNames);
 
     private static bool StartsWith(string path, string[] names) => names.Any(n => Path.GetFileName(path).StartsWith(n, StringComparison.OrdinalIgnoreCase));
 
     /// <param name="main">The main assembly, or null when it is not known.</param>
     /// <param name="files">The assemblies.</param>
-    /// <param name="folder">Where the program was unpacked; its <c>.deps.json</c> says which libraries come from packages.</param>
-    public static IReadOnlyList<string> Order(string? main, IEnumerable<string> files, string folder)
+    /// <param name="types">The result of <see cref="LibraryTypes"/>.</param>
+    /// <param name="ct">Cancels the work.</param>
+    public static IReadOnlyList<string> Order(string? main, IEnumerable<string> files, Dictionary<string, string> types, CancellationToken ct)
     {
         var all = files.ToList();
-        var types = LibraryTypes(folder);
-        var distance = Distances(main, all);
+        var distance = Distances(main, all, ct);
         var company = main is null ? null : CompanyOf(main);
         var family = main is null ? null : FamilyOf(main);
         return all.OrderBy(Rank).ThenBy(f => distance.GetValueOrDefault(f, int.MaxValue)).ThenBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
@@ -69,7 +62,7 @@ internal static class PackedLibraries
     }
 
     /// <summary>Over how many references the main assembly leads to each file.</summary>
-    private static Dictionary<string, int> Distances(string? main, List<string> files)
+    private static Dictionary<string, int> Distances(string? main, List<string> files, CancellationToken ct)
     {
         var distances = new Dictionary<string, int>(StringComparer.Ordinal);
         if (main is null)
@@ -79,6 +72,7 @@ internal static class PackedLibraries
         distances[main] = 0;
         while (next.TryDequeue(out var file))
         {
+            ct.ThrowIfCancellationRequested();
             foreach (var name in AssemblyFacts.ReferencesOf(file))
             {
                 if (byName.TryGetValue(name, out var found) && distances.TryAdd(found, distances[file] + 1))
@@ -88,8 +82,11 @@ internal static class PackedLibraries
         return distances;
     }
 
-    /// <summary>"project", "package" and so on by the name of the library, from the list that .NET puts next to a program.</summary>
-    private static Dictionary<string, string> LibraryTypes(string folder)
+    /// <summary>The properties of a library that name its files.</summary>
+    private static readonly string[] FileLists = ["runtime", "native"];
+
+    /// <summary>"project", "package", "runtimepack" and so on by the name of the library, from the list (<c>.deps.json</c>) that .NET puts next to a program.</summary>
+    public static Dictionary<string, string> LibraryTypes(string folder)
     {
         var types = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.deps.json").Where(f => f.Length <= MaxDependencyFile))
@@ -105,9 +102,9 @@ internal static class PackedLibraries
                 // A package can hold files with other names than its own.
                 foreach (var library in json.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject()))
                 {
-                    if (!types.TryGetValue(library.Name.Split('/')[0], out var type) || !library.Value.TryGetProperty("runtime", out var runtime))
+                    if (!types.TryGetValue(library.Name.Split('/')[0], out var type))
                         continue;
-                    foreach (var path in runtime.EnumerateObject())
+                    foreach (var path in FileLists.Where(p => library.Value.TryGetProperty(p, out _)).SelectMany(p => library.Value.GetProperty(p).EnumerateObject()))
                         types.TryAdd(path.Name[(path.Name.LastIndexOf('/') + 1)..] is var name && name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name, type);
                 }
             }

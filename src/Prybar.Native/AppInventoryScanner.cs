@@ -60,7 +60,7 @@ public static partial class AppInventoryScanner
             }
             catch (Exception ex) when (directory != root && ex is (IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException))
             {
-                files.Add(Unreadable(prefix.TrimEnd('/'), "folder could not be read"));
+                files.Add(Unreadable(prefix.TrimEnd('/'), FolderNotReadable));
                 continue;
             }
 
@@ -154,6 +154,9 @@ public static partial class AppInventoryScanner
         ArgumentNullException.ThrowIfNull(file);
         return file.Kind == AppFileKind.Unreadable && (file.NotAnalyzedReason == AccessDenied || file.NotAnalyzedReason?.StartsWith(NotReadable, StringComparison.Ordinal) == true);
     }
+
+    /// <summary>Reason of a folder that could not be listed. Nothing is known about the files in it.</summary>
+    public const string FolderNotReadable = "folder could not be read";
 
     private const string AccessDenied = "access denied";
     private const string NotReadable = "could not be read";

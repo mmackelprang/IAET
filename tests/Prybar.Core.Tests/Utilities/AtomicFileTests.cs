@@ -21,5 +21,19 @@ public sealed class AtomicFileTests : IDisposable
         Directory.GetFiles(_dir).Should().ContainSingle();
     }
 
+    [Fact]
+    public async Task A_file_that_stays_open_elsewhere_is_named_as_the_cause()
+    {
+        var path = Path.Combine(_dir, "knowledge.json");
+        await File.WriteAllTextAsync(path, "old");
+        using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        (await FluentActions.Awaiting(() => FileInUse.OpenReadAsync(path)).Should().ThrowAsync<IOException>()).Which.Should().Match<IOException>(ex => FileInUse.Is(ex));
+        // Other systems replace a file that is open.
+        if (OperatingSystem.IsWindows())
+            (await FluentActions.Awaiting(() => AtomicFile.WriteAllTextAsync(path, "new")).Should().ThrowAsync<IOException>().WithMessage("*another program has it open*")).Which.Should().Match<IOException>(ex => FileInUse.Is(ex));
+        FileInUse.Is(new IOException("disk full")).Should().BeFalse();
+    }
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 }

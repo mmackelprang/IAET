@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
 using System.Text;
 using Prybar.Core.Models;
 using Prybar.Native.Extractors;
@@ -37,6 +38,14 @@ internal sealed class AssemblyFacts
     /// <summary>The texts that the code loads. Constants and attribute values are stored elsewhere.</summary>
     public IReadOnlyList<ExtractedString> Strings => _strings;
 
+    /// <summary>All texts among them that start with a slash, short ones too. Null when there are too many to keep.</summary>
+    public IReadOnlySet<string>? Paths => _paths.Count < MaxPaths ? _paths : null;
+    private readonly HashSet<string> _paths = new(StringComparer.Ordinal);
+    private const int MaxPaths = 100_000;
+
+    /// <summary>Null when the metadata was damaged before this could be read.</summary>
+    public DotNetAssembly? Assembly { get; private set; }
+
     /// <summary>Why the metadata could not be read to its end; null when it was.</summary>
     public string? Damage { get; private set; }
 
@@ -60,6 +69,32 @@ internal sealed class AssemblyFacts
 #pragma warning restore CA1031
         {
             return true;
+        }
+    }
+
+    /// <summary>The public key token (empty without a key) and the culture (empty except for a translation) of an assembly.</summary>
+    internal sealed record AssemblyIdentity(string Token, string Culture);
+
+    /// <summary>Null for a file that is no .NET assembly or cannot be read.</summary>
+    public static AssemblyIdentity? IdentityOf(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
+            if (!IsDotNet(pe))
+                return null;
+            var tables = new Tables(pe);
+            if (!tables.Reader.IsAssembly)
+                return null;
+            var assembly = tables.Reader.GetAssemblyDefinition();
+            return new AssemblyIdentity(tables.TokenOf(assembly.PublicKey, isKey: true), tables.Name(assembly.Culture));
+        }
+#pragma warning disable CA1031 // As above.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return null;
         }
     }
 
@@ -129,6 +164,7 @@ internal sealed class AssemblyFacts
         // First, because it decides whether another tool may read the file.
         MayLeadElsewhere = true;
         MayLeadElsewhere = LeadsElsewhere(tables);
+        Assembly = tables.Describe();
 
         foreach (var handle in reader.TypeDefinitions.Take(MaxRows))
         {
@@ -166,8 +202,11 @@ internal sealed class AssemblyFacts
         var text = MetadataTokens.UserStringHandle(0);
         while (!(text = reader.GetNextHandle(text)).IsNil)
         {
-            if (reader.GetUserString(text) is { Length: > 7 } value)
+            var value = reader.GetUserString(text);
+            if (value.Length > 7)
                 _strings.Add(new ExtractedString(value, reader.GetHeapOffset(text), "user string"));
+            if (value.StartsWith('/') && _paths.Count < MaxPaths)
+                _paths.Add(value);
         }
     }
 
@@ -214,6 +253,61 @@ internal sealed class AssemblyFacts
                 return string.Empty;
             var shown = Start(handle);
             return shown.IndexOf((byte)0) is var end and >= 0 ? Encoding.UTF8.GetString(shown[..end]) : Encoding.UTF8.GetString(shown) + "...";
+        }
+
+        /// <summary>The version, target framework and references. A list that was cut says so.</summary>
+        public DotNetAssembly Describe()
+        {
+            var references = Reader.AssemblyReferences.Take(MaxStoredReferences).Select(Reader.GetAssemblyReference)
+                .Select(r => new AssemblyReferenceInfo(Name(r.Name), r.Version.ToString(), DotNetParts.IsPart(Name(r.Name), TokenOf(r.PublicKeyOrToken, r.Flags.HasFlag(AssemblyFlags.PublicKey))))).ToList();
+            var assembly = Reader.IsAssembly ? Reader.GetAssemblyDefinition() : (AssemblyDefinition?)null;
+            return new DotNetAssembly
+            {
+                Name = Name(assembly?.Name ?? Reader.GetModuleDefinition().Name),
+                Version = assembly?.Version.ToString(),
+                TargetFramework = assembly is { } definition ? TargetFramework(definition) : null,
+                RuntimeVersion = Reader.MetadataVersion is { Length: > 0 and < 64 } version ? version : null,
+                References = references,
+                ReferenceTotal = Reader.AssemblyReferences.Count,
+            };
+        }
+
+        private const int MaxStoredReferences = 200;
+
+        private string? TargetFramework(AssemblyDefinition assembly)
+        {
+            foreach (var handle in assembly.GetCustomAttributes().Take(10_000))
+            {
+                var attribute = Reader.GetCustomAttribute(handle);
+                if (attribute.Constructor.Kind != HandleKind.MemberReference
+                    || Reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent is not { Kind: HandleKind.TypeReference } parent
+                    || Reader.GetTypeReference((TypeReferenceHandle)parent) is var type && (Name(type.Name) != "TargetFrameworkAttribute" || Name(type.Namespace) != "System.Runtime.Versioning"))
+                    continue;
+                try
+                {
+                    var value = Reader.GetBlobReader(attribute.Value);
+                    return value.Length < 1024 && value.ReadUInt16() == 1 && value.ReadSerializedString() is { Length: > 0 } name ? name : null;
+                }
+                catch (BadImageFormatException)
+                {
+                    return null; // One damaged value says nothing about the rest.
+                }
+            }
+            return null;
+        }
+
+        /// <summary>The last eight bytes of the hash of a public key, which is how references name it.</summary>
+        public string TokenOf(BlobHandle handle, bool isKey)
+        {
+            if (handle.IsNil)
+                return string.Empty;
+            var blob = Reader.GetBlobReader(handle);
+            if (blob.Length is 0 or > 16 * 1024)
+                return string.Empty;
+            var key = blob.ReadBytes(blob.Length);
+#pragma warning disable CA5350 // The format of assemblies prescribes SHA-1. Nothing is trusted because of it.
+            return Convert.ToHexStringLower(isKey ? [.. SHA1.HashData(key)[^8..].Reverse()] : key);
+#pragma warning restore CA5350
         }
 
         public string TypeName(TypeDefinitionHandle handle)

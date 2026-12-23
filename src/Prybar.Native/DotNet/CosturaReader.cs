@@ -19,11 +19,12 @@ internal static partial class CosturaReader
     public static IReadOnlyList<string> Names(byte[] image) => Read(image, null);
 
     /// <summary>Writes the packed libraries into a folder and returns the names of those that could not be read.</summary>
-    public static IReadOnlyList<string> Unpack(byte[] image, string folder)
+    public static IReadOnlyList<string> Unpack(byte[] image, string folder, CancellationToken ct)
     {
         long total = 0;
         return Read(image, (name, resource) =>
         {
+            ct.ThrowIfCancellationRequested();
             // The name becomes a file, so only the simplest ones are taken.
             if (!SimpleName().IsMatch(name) || AppInventoryScanner.IsDeviceName(name))
                 return false;
@@ -40,6 +41,7 @@ internal static partial class CosturaReader
                 int read;
                 while ((read = unpacked.Read(buffer)) > 0)
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (result.Length + read > most)
                         return false;
                     result.Write(buffer, 0, read);
@@ -89,7 +91,7 @@ internal static partial class CosturaReader
             }
         }
 #pragma warning disable CA1031 // As for the other tables: the reader throws many kinds of errors, and what was read still counts.
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
 #pragma warning restore CA1031
         {
             // The analysis of the metadata reports the damage.

@@ -133,7 +133,7 @@ public sealed class DotNetAnalyzerTests : IDisposable
             OnUnpack = output =>
             {
                 File.Copy(library, Path.Combine(output, "Shop.dll"));
-                File.Copy(library, Path.Combine(output, "System.Extra.dll"));
+                File.Copy(typeof(System.Text.Json.JsonDocument).Assembly.Location, Path.Combine(output, "System.Text.Json.dll"));
                 File.WriteAllText(Path.Combine(output, "native.dll"), "no code");
                 File.WriteAllText(Path.Combine(output, "Shop.runtimeconfig.json"), "{}");
             },
@@ -196,7 +196,7 @@ public sealed class DotNetAnalyzerTests : IDisposable
         var found = CSharpHttpExtractor.Extract(Code, "a.cs").ToList();
 
         found.Where(u => u.HttpMethod is not null).Select(u => $"{u.HttpMethod} {u.Url} {u.LineNumber}").Should().Equal(
-            "POST api/login 4", "DELETE https://a.vendor.com/x 5", "GET /users/{…} 6", "PUT /a/{id}/{…}/{…}?q={1} 7", "GET status 8");
+            "POST api/login 4", "DELETE https://a.vendor.com/x 5", "GET /users/{…}/orders 6", "PUT /a/{id}/{…}/{…}?q={1} 7", "GET status 8");
         found.Where(u => u.HttpMethod is null).Select(u => u.Url).Should().Equal("https://a.vendor.com/x", "https://b.vendor.com/y", "https://c.vendor.com/{…}/z");
     }
 
@@ -221,7 +221,7 @@ public sealed class DotNetAnalyzerTests : IDisposable
             """;
 
         CSharpHttpExtractor.Extract(Code, "a.cs").Select(u => (u.HttpMethod, u.Url, u.Confidence)).Should().Equal(
-            (null, "http://schemas.vendor.com/ns", ConfidenceLevel.High), (null, "/cache/key", ConfidenceLevel.Low));
+            (null, "http://schemas.vendor.com/ns", ConfidenceLevel.High));
         CSharpHttpExtractor.Extract("HttpClient c;\nc.GetAsync(\"a/b\");", "a.cs").Should().BeEmpty("this is another class with the name");
         CSharpHttpExtractor.Extract("using Refit;\n[Get(\"/items/{id}\")]", "a.cs").Should().ContainSingle().Which.HttpMethod.Should().Be("GET");
         CSharpHttpExtractor.Extract("using Microsoft.AspNetCore.Mvc;\n[HttpPost(\"items\")]", "a.cs").Should().ContainSingle().Which.HttpMethod.Should().Be("POST");
@@ -232,7 +232,7 @@ public sealed class DotNetAnalyzerTests : IDisposable
     {
         const string Key = "AKIAIOSFODNN7EXAMPLE";
         var call = CSharpHttpExtractor.Extract($"Log(\"https://a.vendor.com/{new string('a', 1960)}?key={Key}{Key}\");", "a.cs").Single();
-        call.Url.Should().EndWith("?{…}");
+        call.Url.Should().EndWith("?{…end-not-read}");
 
         for (var before = 100; before < 160; before++)
             CSharpHttpExtractor.Extract($"{new string('x', before)} Log(\"{Key}\", \"https://a.vendor.com/b\");", "a.cs").Single().Context.Should().Match(c => c.Contains(Key) || !c.Contains("AKIA"));
@@ -260,11 +260,14 @@ public sealed class DotNetAnalyzerTests : IDisposable
     /// <summary>An assembly that refers to others by these names.</summary>
     private static byte[] AssemblyWith(params string[] references) => AssemblyWith([], references);
 
-    private static byte[] AssemblyWith(Dictionary<string, byte[]> resources, params string[] references)
+    private static byte[] AssemblyWith(Dictionary<string, byte[]> resources, params string[] references) => AssemblyOf(resources, null, null, references);
+
+    private static byte[] AssemblyOf(Dictionary<string, byte[]> resources, byte[]? publicKey, string? culture, params string[] references)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString("m.dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
-        metadata.AddAssembly(metadata.GetOrAddString("m"), new Version(1, 0), default, default, 0, AssemblyHashAlgorithm.None);
+        metadata.AddAssembly(metadata.GetOrAddString("m"), new Version(1, 0), culture is null ? default : metadata.GetOrAddString(culture),
+            publicKey is null ? default : metadata.GetOrAddBlob(publicKey), publicKey is null ? 0 : AssemblyFlags.PublicKey, AssemblyHashAlgorithm.None);
         metadata.AddTypeDefinition(default, default, metadata.GetOrAddString("<Module>"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         foreach (var name in references)
             metadata.AddAssemblyReference(metadata.GetOrAddString(name), new Version(1, 0), default, default, 0, default);
@@ -411,6 +414,10 @@ public sealed class DotNetAnalyzerTests : IDisposable
     [InlineData("url_")]
     [InlineData("api(a, ")]
     [InlineData("new Uri(aaaa")]
+    [InlineData("api(\"/a\"+")]
+    [InlineData("\"http://abc\"+")]
+    [InlineData("\"http://abc\"+f(")]
+    [InlineData("api(\"/a\"+a[")]
     public void Time_grows_with_the_length_of_a_line(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
@@ -436,7 +443,10 @@ public sealed class DotNetAnalyzerTests : IDisposable
         Put("Aardvark");
         Put("Castle.Core");
         Put("Bee");
-        Put("Microsoft.Extensions.Hosting");
+        // Only the key shows that a library is a part of .NET. A name can be anyone's.
+        File.WriteAllBytes(Path.Combine(folder, "System.Runtime.dll"), AssemblyOf([], typeof(object).Assembly.GetName().GetPublicKey(), null));
+        File.WriteAllBytes(Path.Combine(folder, "Shop.resources.dll"), AssemblyOf([], null, "de"));
+        Put("System.Shop");
         File.WriteAllText(Path.Combine(folder, "Shop.runtimeconfig.json"), "{}");
         File.WriteAllText(Path.Combine(folder, "Shop.deps.json"), """{"targets":{"net":{"BeePackage/1.0":{"runtime":{"lib/net8.0/Bee.dll":{}}}}},"libraries":{"Shop/1.0":{"type":"project"},"vendor.net/1.0":{"type":"project"},"BeePackage/1.0":{"type":"package"}}}""");
     }
@@ -450,14 +460,14 @@ public sealed class DotNetAnalyzerTests : IDisposable
         var info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options);
 
         Directory.EnumerateDirectories(Path.Combine(_dir, info.SourceFolder!)).Select(Path.GetFileName).Should().BeEquivalentTo("Shop", "Shop.Views", "vendor.net", "Zeta");
-        info.UnreadLibraries.Should().Equal("Aardvark.dll", "Bee.dll", "Castle.Core.dll");
-        info.Unknowns.Should().ContainSingle().Which.Should().Match<ResidualUnknown>(u => u.Question.Contains("Aardvark.dll, Bee.dll, Castle.Core.dll") && u.SuggestedAction!.Contains("--max-packed 7"));
-        info.Limitations.Should().Contain(l => l.StartsWith("1 files packed inside were not read, because they are parts of .NET"));
+        info.UnreadLibraries.Should().Equal("Aardvark.dll", "Bee.dll", "Castle.Core.dll", "System.Shop.dll");
+        info.Unknowns.Should().ContainSingle().Which.Should().Match<ResidualUnknown>(u => u.Question.Contains("Aardvark.dll, Bee.dll, Castle.Core.dll, System.Shop.dll") && u.SuggestedAction!.Contains("--max-packed 8"));
+        info.Limitations.Should().Contain(l => l.StartsWith("2 files packed inside were not read, because they are parts of .NET"));
 
         var runs = ilspy.Runs.Count;
         (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options with { MaxPacked = 3 })).Should().BeEquivalentTo(info, o => o.Excluding(i => i.Unknowns), "more than that is stored");
         ilspy.Runs.Should().HaveCount(runs);
-        info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options with { MaxPacked = 7 });
+        info = await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options with { MaxPacked = 8 });
         info.UnreadLibraries.Should().BeEmpty();
         info.Unknowns.Should().BeEmpty();
     }
@@ -503,9 +513,9 @@ public sealed class DotNetAnalyzerTests : IDisposable
             ilspy.Runs.Clear();
 
             (await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, options)).SourceFileCount.Should().Be(1);
-            (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options)).SourceFileCount.Should().Be(7);
+            (await DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options)).SourceFileCount.Should().Be(8);
 
-            ilspy.Runs.Should().HaveCount(9).And.OnlyContain(r => r.Contains("--disable-updatecheck") == !isOld);
+            ilspy.Runs.Should().HaveCount(10).And.OnlyContain(r => r.Contains("--disable-updatecheck") == !isOld);
         }
     }
 
@@ -524,8 +534,86 @@ public sealed class DotNetAnalyzerTests : IDisposable
             """;
 
         CSharpHttpExtractor.Extract(Code, "a.cs").Select(u => (u.HttpMethod, u.Url, u.Confidence)).Should().Equal(
-            (null, "/1.0/content", ConfidenceLevel.Low), (null, "/1.0/library?after={…}", ConfidenceLevel.Low), (null, "/1.0/orders/{…}", ConfidenceLevel.Low), (null, "/1.0/info", ConfidenceLevel.Low));
+            (null, "/1.0/content", ConfidenceLevel.Low), (null, "/1.0/library?after={…}&page=1", ConfidenceLevel.Low), (null, "/1.0/orders/{…}", ConfidenceLevel.Low), (null, "/1.0/info", ConfidenceLevel.Low));
         CSharpHttpExtractor.Extract(Code.Replace("using System.Net.Http;", "using System.IO;", StringComparison.Ordinal), "a.cs").Should().BeEmpty();
+
+        var unused = new HashSet<string>();
+        CSharpHttpExtractor.Extract(Code, "a.cs", new HashSet<string> { "/1.0/library?after=" }, unused).Should().HaveCount(3).And.NotContain(u => u.Url == "/1.0/content");
+        unused.Should().Equal("/1.0/content");
+        CSharpHttpExtractor.Extract(Code, "a.cs", new HashSet<string> { "/1.0/content" }, unused).Should().HaveCount(4);
+    }
+
+    [Theory]
+    [InlineData("""relUrl = "/1.0/content/" + asin + "/licenserequest";""", "/1.0/content/{…}/licenserequest")]
+    [InlineData("""relUrl = "/a/" + ids[i + 1].Get("x", y ? 1 : 2) + b + '/' + $"c/{id}?q=" + (z + "/no") ;""", "/a/{…}/c/{id}?q={…}")]
+    [InlineData("""api("/a/" + x?.Y + "/b", "/c")""", "/a/{…}/b")]
+    [InlineData("""relUrl = "/a/" + '\'' + "/b";""", "/a/{…}/b")]
+    [InlineData("""relUrl = "/a/" + id + " was read" + x;""", "/a/{…}")]
+    [InlineData("""relUrl = "/a/" +""", "/a/{…end-not-read}")]
+    [InlineData("""relUrl = "/a/" + id + "/b""", "/a/{…}/b{…end-not-read}")]
+    [InlineData("""relUrl = "/a/" + Get(""", "/a/{…end-not-read}")]
+    public void What_the_program_adds_to_an_address_is_kept(string line, string expected) =>
+        CSharpHttpExtractor.Extract("using System.Net.Http;\n" + line, "a.cs").Select(u => u.Url).Should().Equal(expected);
+
+    [Fact]
+    public void Addresses_in_the_parts_of_another_are_found_once()
+    {
+        CSharpHttpExtractor.Extract("""x = "https://a.test/" + Get("https://b.test/c") + "/d";""", "a.cs").Select(u => u.Url).Should().Equal("https://a.test/{…}/d", "https://b.test/c");
+        CSharpHttpExtractor.Extract("""x = "https://a.test/?to=" + "https://b.test/c";""", "a.cs").Select(u => u.Url).Should().Equal("https://a.test/?to=https://b.test/c");
+        CSharpHttpExtractor.Extract($"relUrl = \"/a/\" + {new string('x', 1100)} + \"/b\"; //System.Net.Http", "a.cs").Single().Url.Should().Be("/a/{…end-not-read}");
+    }
+
+    [Theory]
+    [InlineData("""new Uri("/Shop;component/main.xaml", UriKind.Relative)""", null)]
+    [InlineData("""new Uri("pack://application:,,,/Shop;component/logo.png")""", null)]
+    [InlineData("""new Uri("/Views/Main.xaml", UriKind.Relative)""", null)]
+    [InlineData("""_cache.GetAsync("/user/key")""", null)]
+    [InlineData("""IDistributedCache _items; _items.GetAsync("/user/key")""", null)]
+    [InlineData("""_apiCache.GetAsync("/user/key")""", null)]
+    [InlineData("""_values.GetAsync("/user/key")""", null)]
+    [InlineData("""_api.GetAsync("/user/key")""", "/user/key")]
+    [InlineData("""ShopClient _shop; _shop.GetAsync("/user/key")""", "/user/key")]
+    public void Only_paths_that_can_go_to_a_server_count(string line, string? expected) =>
+        CSharpHttpExtractor.Extract("using System.Net.Http;\n" + line, "a.cs").Select(u => u.Url).Should().Equal(expected is null ? [] : [expected]);
+
+    [Fact]
+    public async Task References_and_target_framework_are_read_from_the_metadata()
+    {
+        var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, await OptionsAsync(null));
+
+        var assembly = info.Assemblies.Should().ContainSingle().Which;
+        assembly.Name.Should().Be("Prybar.Native.Tests");
+        assembly.TargetFramework.Should().StartWith(".NETCoreApp,Version=v");
+        assembly.RuntimeVersion.Should().Be("v4.0.30319");
+        assembly.ReferenceTotal.Should().Be(assembly.References.Count);
+        assembly.References.Should().Contain(r => r.Name == "FluentAssertions" && !r.IsDotNet && r.Version == typeof(FluentActions).Assembly.GetName().Version!.ToString());
+        assembly.References.Should().Contain(r => r.Name == "System.Runtime" && r.IsDotNet);
+        info.Evidence.Single(e => e.Kind == EvidenceKind.Observation).Limitations.Should().Contain(l => l.Contains("can come with others"));
+
+        var own = AssemblyFacts.Read(AssemblyWith([.. Enumerable.Range(0, 900).Select(i => "System.R" + i)])).Assembly!;
+        own.References.Should().HaveCount(200).And.OnlyContain(r => !r.IsDotNet, "only the name says so");
+        (own.ReferenceTotal, own.TargetFramework).Should().Be((900, null));
+    }
+
+    [Fact]
+    public void Unpacking_can_be_cancelled()
+    {
+        var image = AssemblyWith(new Dictionary<string, byte[]> { ["costura.big.dll.compressed"] = Compress(new byte[1024 * 1024]) });
+        using var cts = new CancellationTokenSource();
+        CosturaReader.Unpack(image, _dir, cts.Token).Should().BeEmpty();
+        cts.Cancel();
+
+        FluentActions.Invoking(() => CosturaReader.Unpack(image, _dir, cts.Token)).Should().Throw<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task Cancelling_while_a_program_is_unpacked_stops_the_analysis()
+    {
+        using var cts = new CancellationTokenSource();
+        var ilspy = new FakeIlspy { OnUnpack = output => { PutProgram(output); cts.Cancel(); }, OnDecompile = (_, _) => throw new InvalidOperationException("must not be reached") };
+        var options = await OptionsAsync(ilspy);
+
+        await FluentActions.Awaiting(() => DotNetAnalyzer.AddBundleAsync(Path.Combine(_dir, Program.Path), Program, options, cts.Token)).Should().ThrowAsync<OperationCanceledException>();
     }
 }
 

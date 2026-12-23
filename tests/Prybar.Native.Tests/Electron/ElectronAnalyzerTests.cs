@@ -31,6 +31,15 @@ public sealed class ElectronAnalyzerTests : IDisposable
 
     private static AsarContent Read(string table, string data = "0123456789") => AsarReader.Read(new MemoryStream(Archive(table, data)));
 
+    [Fact]
+    public async Task A_search_that_ended_early_is_a_gap()
+    {
+        var info = await AnalyzeAsync(Pack(("main.js", string.Concat(Enumerable.Repeat("fetch('/a');", Prybar.JsAnalysis.FetchCallExtractor.MaxCalls + 1)))));
+
+        info.Limitations.Should().Contain(l => l.StartsWith("main.js: the search for calls ended after"));
+        info.Unknowns.Should().ContainSingle();
+    }
+
     private static byte[] Pack(params (string Name, string Text)[] files)
     {
         using var stream = new MemoryStream();
