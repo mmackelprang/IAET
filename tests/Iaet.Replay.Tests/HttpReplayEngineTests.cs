@@ -4,6 +4,8 @@ using FluentAssertions;
 using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Replay;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using NSubstitute;
 
 namespace Iaet.Replay.Tests;
@@ -119,6 +121,99 @@ public class HttpReplayEngineTests
         await authProvider.Received(1)
             .ApplyAuthAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>());
     }
+
+    [Theory]
+    [InlineData("POST", "{}", "application/json")]
+    [InlineData("POST", "a=1", "application/x-www-form-urlencoded; charset=UTF-8")]
+    [InlineData("GET", null, "application/json")]
+    public async Task ReplayAsync_SendsTheCapturedContentTypeOnce(string method, string? body, string contentType)
+    {
+        var (engine, handler) = CreateEngine();
+
+        await engine.ReplayAsync(MakeCapturedRequest(method, requestBody: body, requestHeaders: new()
+        {
+            ["content-type"] = contentType,
+            ["content-length"] = "999",
+            ["X-Custom"] = "kept",
+        }));
+
+        handler.LastHeaders["Content-Type"].Should().Equal(contentType);
+        handler.LastHeaders["X-Custom"].Should().Equal("kept");
+        handler.LastHeaders.Should().NotContain(h => h.Value.Contains("999"));
+        handler.LastBody.Should().Be(body ?? string.Empty);
+    }
+
+    [Fact]
+    public async Task ReplayAsync_WithoutCapturedContentType_SendsJsonForABodyAndNoContentOtherwise()
+    {
+        var (engine, handler) = CreateEngine();
+
+        await engine.ReplayAsync(MakeCapturedRequest("POST", requestBody: "{}"));
+        handler.LastHeaders["Content-Type"].Should().Equal("application/json; charset=utf-8");
+
+        await engine.ReplayAsync(MakeCapturedRequest(requestHeaders: new() { [":authority"] = "example.com" }));
+        handler.LastBody.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("GET", 10, 4)]     // First attempt and three retries
+    [InlineData("GET", 2, 2)]      // Retries stop when the budget is used up
+    [InlineData("POST", 10, 1)]
+    [InlineData("PATCH", 10, 1)]
+    public async Task RegisteredEngine_RetriesOnlySafeMethods_WithinTheRateLimit(string method, int perMinute, int expectedCalls)
+    {
+        using var handler = new FakeHttpHandler(HttpStatusCode.InternalServerError);
+        using var services = BuildServices(handler, o => o.RequestsPerMinute = perMinute);
+
+        var result = await services.GetRequiredService<IReplayEngine>().ReplayAsync(MakeCapturedRequest(method));
+
+        result.ResponseStatus.Should().Be(500);
+        handler.CallCount.Should().Be(expectedCalls);
+    }
+
+    [Fact]
+    public async Task RegisteredEngine_CountsRetriesAndSharesTheBudgetBetweenEngines()
+    {
+        using var handler = new FakeHttpHandler(HttpStatusCode.InternalServerError);
+        using var services = BuildServices(handler, o => o.RequestsPerMinute = 4);
+        await services.GetRequiredService<IReplayEngine>().ReplayAsync(MakeCapturedRequest());
+
+        var next = () => services.GetRequiredService<IReplayEngine>().ReplayAsync(MakeCapturedRequest());
+
+        await next.Should().ThrowAsync<InvalidOperationException>().WithMessage("Per-minute*");
+        handler.CallCount.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task ReplayAsync_WaitForRateLimit_WaitsForTheMinuteButNotForTheDay()
+    {
+        var options = new ReplayOptions { RequestsPerMinute = 1, RequestsPerDay = 2, WaitForRateLimit = true };
+        using var limiter = new ReplayRateLimiter(options);
+        using var client = new HttpClient(new FakeHttpHandler());
+        using var engine = new HttpReplayEngine(client, options, rateLimiter: limiter);
+        await engine.ReplayAsync(MakeCapturedRequest());
+
+        using var cts = new CancellationTokenSource();
+        var waiting = engine.ReplayAsync(MakeCapturedRequest(), cts.Token);
+        waiting.IsCompleted.Should().BeFalse();
+        await cts.CancelAsync();
+        await waiting.Invoking(t => t).Should().ThrowAsync<OperationCanceledException>();
+
+        options.RequestsPerDay = 1;
+        using var dayLimited = new HttpReplayEngine(new HttpClient(new FakeHttpHandler()), options);
+        await dayLimited.ReplayAsync(MakeCapturedRequest());
+        await dayLimited.Invoking(e => e.ReplayAsync(MakeCapturedRequest()))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("Per-day*");
+    }
+
+    private static ServiceProvider BuildServices(FakeHttpHandler handler, Action<ReplayOptions> configure)
+    {
+        var services = new ServiceCollection();
+        services.AddIaetReplay(configure);
+        services.AddHttpClient(nameof(IReplayEngine)).ConfigurePrimaryHttpMessageHandler(() => handler);
+        services.ConfigureAll<HttpStandardResilienceOptions>(o => o.Retry.Delay = TimeSpan.Zero);
+        return services.BuildServiceProvider();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -131,23 +226,32 @@ internal sealed class FakeHttpHandler : HttpMessageHandler
 
     public int CallCount { get; private set; }
 
+    /// <summary>Request and content headers of the last request.</summary>
+    public Dictionary<string, string[]> LastHeaders { get; private set; } = [];
+
+    public string? LastBody { get; private set; }
+
     public FakeHttpHandler(HttpStatusCode statusCode = HttpStatusCode.OK, string? content = null)
     {
         _statusCode = statusCode;
         _content    = content;
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(
+    protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
         CallCount++;
+        LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        LastHeaders = request.Headers.NonValidated
+            .Concat(request.Content?.Headers.NonValidated ?? default)
+            .ToDictionary(h => h.Key, h => h.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
         var response = new HttpResponseMessage(_statusCode);
         if (_content is not null)
         {
             response.Content = new StringContent(_content, System.Text.Encoding.UTF8, "application/json");
         }
 
-        return Task.FromResult(response);
+        return response;
     }
 }

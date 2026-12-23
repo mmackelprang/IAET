@@ -86,6 +86,13 @@ public static class MarkdownReportGenerator
                 sb.AppendLine(schema.CSharpRecord);
                 sb.AppendLine("```");
                 sb.AppendLine();
+
+                if (schema.Warnings.Count > 0)
+                {
+                    foreach (var warning in schema.Warnings)
+                        sb.AppendLine(CultureInfo.InvariantCulture, $"> Warning: {CSharpNames.ToComment(warning)}");
+                    sb.AppendLine();
+                }
             }
         }
     }

@@ -14,13 +14,20 @@ public static class JsonSchemaGenerator
     {
         ArgumentNullException.ThrowIfNull(map);
 
+        return Generate(map.Root);
+    }
+
+    /// <summary>
+    /// Produces a JSON Schema draft-07 string for any root type, such as a list.
+    /// </summary>
+    internal static string Generate(FieldInfo root)
+    {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
             writer.WriteString("$schema", "http://json-schema.org/draft-07/schema#");
-            writer.WriteString("type", "object");
-            WriteProperties(writer, map.Fields);
+            WriteFieldSchema(writer, root);
             writer.WriteEndObject();
         }
 
@@ -43,6 +50,9 @@ public static class JsonSchemaGenerator
 
     private static void WriteFieldSchema(Utf8JsonWriter writer, FieldInfo field)
     {
+        if (field.HasMixedTypes)
+            return; // A schema without keywords allows any value
+
         var typeName = MapTypeName(field.JsonType);
 
         if (field.IsNullable && field.JsonType != JsonFieldType.Null)
@@ -60,6 +70,13 @@ public static class JsonSchemaGenerator
         if (field.JsonType == JsonFieldType.Object && field.NestedFields is not null)
         {
             WriteProperties(writer, field.NestedFields);
+        }
+
+        if (field.MapValueType is not null)
+        {
+            writer.WriteStartObject("additionalProperties");
+            WriteFieldSchema(writer, field.MapValueType);
+            writer.WriteEndObject();
         }
 
         if (field.JsonType == JsonFieldType.Array && field.ArrayItemType is not null)

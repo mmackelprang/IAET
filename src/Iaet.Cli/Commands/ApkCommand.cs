@@ -8,6 +8,7 @@ using Iaet.Android.Bluetooth;
 using Iaet.Android.Decompilation;
 using Iaet.Android.Extractors;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Models;
 using Iaet.Projects;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -26,11 +27,20 @@ internal static class ApkCommand
     private static readonly Dictionary<string, string[]> EntryIdentity = new(StringComparer.Ordinal)
     {
         ["endpoints"] = ["signature"],
+        ["entries"] = ["name", "type", "source"],
         ["pinnedDomains"] = ["domain"],
         ["services"] = ["uuid"],
         ["characteristics"] = ["uuid"],
         // Network flows and BLE flows; a field that a flow does not have counts as equal.
         ["flows"] = ["sourceType", "sourceFile", "responseHandler", "targetVariable", "characteristicUuid", "callbackLocation", "variable", "parsing", "uiBinding"],
+    };
+
+    /// <summary>The fields that follow the analysis until someone changes them, by the name of their list.</summary>
+    private static readonly Dictionary<string, string[]> FollowedFields = new(StringComparer.Ordinal)
+    {
+        ["entries"] = ["confidence", "line"],
+        ["services"] = ["confidence"],
+        ["characteristics"] = ["confidence"],
     };
 
     /// <summary>Adds results to a knowledge file without losing what people or agents wrote there.</summary>
@@ -40,7 +50,8 @@ internal static class ApkCommand
             Path.Combine(knowledgeDir, file),
             JsonSerializer.SerializeToNode(content, JsonOptions)!.AsObject(),
             EntryIdentity,
-            refreshFacts).ConfigureAwait(false);
+            refreshFacts,
+            FollowedFields).ConfigureAwait(false);
         foreach (var line in kept)
             Console.WriteLine($"  {line}");
     }
@@ -177,15 +188,20 @@ internal static class ApkCommand
             // Auth extraction
             Console.WriteLine("  Extracting auth patterns...");
             var authEntries = new List<AuthEntry>();
+            var lookupKeys = 0;
             foreach (var file in Directory.EnumerateFiles(decompiledDir, "*.java", SearchOption.AllDirectories))
             {
 #pragma warning disable CA1849 // File scanning loop — ReadAllTextAsync not practical here without extra complexity
                 var source = File.ReadAllText(file);
 #pragma warning restore CA1849
                 var relativePath = Path.GetRelativePath(decompiledDir, file);
-                authEntries.AddRange(ApkAuthExtractor.Extract(source, relativePath));
+                var auth = ApkAuthExtractor.Analyze(source, relativePath);
+                authEntries.AddRange(auth.Entries);
+                lookupKeys += auth.LookupKeys;
             }
-            Console.WriteLine($"  Found {authEntries.Count} auth entries");
+            Console.WriteLine($"  Found {authEntries.Count} auth entries{LowConfidenceNote(authEntries.Count(a => a.Confidence == ConfidenceLevel.Low))}");
+            if (lookupKeys > 0)
+                Console.WriteLine($"  Left out {lookupKeys} constants that only name something, such as KEY_USER = \"user\"");
 
             // Manifest analysis
             var manifestPath = Path.Combine(resourcesDir, "AndroidManifest.xml");
@@ -259,6 +275,23 @@ internal static class ApkCommand
                 pinnedDomains = netSecurity.PinnedDomains.Select(d => new { d.Domain, d.Pins }),
             };
             await SaveKnowledgeAsync(knowledgeDir, "network-security.json", nsObj, File.Exists(nscPath)).ConfigureAwait(false);
+
+            // auth.json: where credentials are, not what they are. Knowledge files are shared, secrets are not.
+#pragma warning disable CA1308 // Confidence displayed lowercase in JSON for readability
+            var authObj = new
+            {
+                note = "Values are left out. Open the source line to see them.",
+                entries = authEntries.Select(a => new
+                {
+                    name = a.Key,
+                    type = a.PatternType,
+                    confidence = a.Confidence.ToString().ToLowerInvariant(),
+                    source = a.SourceFile,
+                    line = a.LineNumber,
+                }).ToList(),
+            };
+#pragma warning restore CA1308
+            await SaveKnowledgeAsync(knowledgeDir, "auth.json", authObj).ConfigureAwait(false);
 
             // network-data-flows.json (when --trace-dataflow is enabled)
             if (traceDataflow && networkFlows.Count > 0)
@@ -365,8 +398,14 @@ internal static class ApkCommand
             Console.WriteLine("Scanning for BLE services...");
             var result = BleServiceExtractor.ExtractFromDirectory(decompiledDir);
 
-            Console.WriteLine($"  Services:        {result.Services.Count}");
-            Console.WriteLine($"  Characteristics: {result.Characteristics.Count}");
+            // Low confidence is recorded, but diagrams, correlation and prompts use only the rest
+            var likelyServices = result.Services
+                .Where(s => s.Confidence != ConfidenceLevel.Low)
+                .Select(s => s with { Characteristics = Likely(s.Characteristics) })
+                .ToList();
+            var likelyCharacteristics = Likely(result.Characteristics);
+            Console.WriteLine($"  Services:        {result.Services.Count}{LowConfidenceNote(result.Services.Count - likelyServices.Count)}");
+            Console.WriteLine($"  Characteristics: {result.Characteristics.Count}{LowConfidenceNote(result.Characteristics.Count - likelyCharacteristics.Count)}");
 
             IReadOnlyList<Iaet.Core.Models.BleDataFlow> bleFlows = [];
             if (traceDataflow)
@@ -410,7 +449,7 @@ internal static class ApkCommand
                             Console.WriteLine($"  Protocol frames (0xAB): {protocolFrames.Count}");
                     }
 
-                    correlation = BleCorrelator.Correlate(result.Services, hciResult);
+                    correlation = BleCorrelator.Correlate(likelyServices, hciResult);
                     Console.WriteLine($"  Correlation: {correlation.StaticOnlyCount} static, {correlation.RuntimeOnlyCount} runtime handles");
                 }
             }
@@ -434,6 +473,7 @@ internal static class ApkCommand
                         uuid = c.Uuid,
                         name = c.Name,
                         operations = c.Operations.Select(o => o.ToString().ToLowerInvariant()).ToList(),
+                        confidence = c.Confidence.ToString().ToLowerInvariant(),
                         source = c.SourceFile,
                     }).ToList(),
                 }).ToList(),
@@ -442,6 +482,7 @@ internal static class ApkCommand
                     uuid = c.Uuid,
                     name = c.Name,
                     operations = c.Operations.Select(o => o.ToString().ToLowerInvariant()).ToList(),
+                    confidence = c.Confidence.ToString().ToLowerInvariant(),
                     source = c.SourceFile,
                 }).ToList(),
                 hciLog = hciResult is not null && hciResult.Errors.Count == 0
@@ -512,10 +553,10 @@ internal static class ApkCommand
             var diagramsDir = Path.Combine(projectDir, "output", "diagrams");
             Directory.CreateDirectory(diagramsDir);
 
-            if (result.Services.Count > 0 || result.Characteristics.Count > 0)
+            if (likelyServices.Count > 0 || likelyCharacteristics.Count > 0)
             {
                 Console.WriteLine("  Generating BLE architecture diagram...");
-                var bleDiagram = GenerateBleArchitectureDiagram(result.Services, result.Characteristics);
+                var bleDiagram = GenerateBleArchitectureDiagram(likelyServices, likelyCharacteristics);
                 await File.WriteAllTextAsync(
                     Path.Combine(diagramsDir, "ble-architecture.mmd"),
                     bleDiagram).ConfigureAwait(false);
@@ -541,7 +582,7 @@ internal static class ApkCommand
                 if (protocolFrames.Count > 0)
                     Console.WriteLine($"  0xAB frames: {protocolFrames.Count}");
             }
-            if (result.Services.Count > 0 || result.Characteristics.Count > 0)
+            if (likelyServices.Count > 0 || likelyCharacteristics.Count > 0)
                 Console.WriteLine($"  Diagrams:    {diagramsDir}");
             Console.WriteLine($"BLE analysis written to: {outputPath}");
             if (hciResult is { Errors.Count: > 0 })
@@ -600,9 +641,14 @@ internal static class ApkCommand
     /// <summary>
     /// Generates a Mermaid flowchart showing BLE services, characteristics, and their operations.
     /// </summary>
+    private static List<BleCharacteristic> Likely(IEnumerable<BleCharacteristic> characteristics) =>
+        characteristics.Where(c => c.Confidence != ConfidenceLevel.Low).ToList();
+
+    private static string LowConfidenceNote(int count) => count > 0 ? $" ({count} with low confidence)" : string.Empty;
+
     private static string GenerateBleArchitectureDiagram(
-        IReadOnlyList<Iaet.Core.Models.BleService> services,
-        IReadOnlyList<Iaet.Core.Models.BleCharacteristic> characteristics)
+        List<BleService> services,
+        List<BleCharacteristic> characteristics)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("flowchart LR");

@@ -10,7 +10,7 @@ iaet export report --session-id <guid> --output report.md         # Markdown rep
 iaet export html --session-id <guid> --output report.html         # Self-contained HTML
 iaet export openapi --session-id <guid> --output api.yaml         # OpenAPI 3.1 YAML
 iaet export postman --session-id <guid> --output collection.json  # Postman Collection
-iaet export csharp --session-id <guid> --output ApiClient.cs      # Typed C# client
+iaet export csharp --session-id <guid> --output client.cs         # Typed C# client
 iaet export har --session-id <guid> --output session.har          # HAR 1.2 archive
 iaet export narrative --session-id <guid> --output narrative.md   # Investigation narrative
 

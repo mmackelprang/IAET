@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Globalization;
+using System.Text;
 using Iaet.Agents;
 using Iaet.Android;
 using Iaet.Capture;
@@ -20,7 +21,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Serilog;
 
+// The default on Windows is a legacy code page, which garbles names and box characters, most visibly when redirected
+Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
 Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Override("Microsoft.EntityFrameworkCore", Serilog.Events.LogEventLevel.Warning)
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}",
                      standardErrorFromLevel: Serilog.Events.LogEventLevel.Verbose,
                      formatProvider: CultureInfo.InvariantCulture)
@@ -38,7 +43,7 @@ var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false"
         services.AddIaetCapture();
         services.AddIaetCatalog($"DataSource={dbPath}");
         services.AddIaetSchema();
-        services.AddIaetReplay();
+        services.AddIaetReplay(options => options.WaitForRateLimit = true);
         services.AddIaetExport();
         services.AddIaetCrawler();
 

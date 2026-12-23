@@ -162,6 +162,40 @@ internal static class ExportCommand
     // protocol sections based on what data exists.
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// Whether bluetooth.json shows that the target uses BLE. An empty analysis does not, and neither do findings with
+    /// low confidence: the prompt must not ask for a BLE client because of a number that looks like a UUID.
+    /// </summary>
+    /// <returns>Whether it does, and the number of findings with low confidence.</returns>
+    internal static async Task<(bool HasEvidence, int LowConfidence)> FindBleEvidenceAsync(string path)
+    {
+        if (!File.Exists(path))
+            return (false, 0);
+
+        using var knowledge = await JsonFile.ReadAsync<JsonDocument>(path).ConfigureAwait(false);
+        if (knowledge is null || knowledge.RootElement.ValueKind != JsonValueKind.Object)
+            return (false, 0);
+
+        // The two values are counts and copies of what is in the others
+        var sections = knowledge.RootElement.EnumerateObject()
+            .Where(p => p.Name is not ("correlation" or "analyzedValues"))
+            .ToList();
+        var hasEvidence = sections.Exists(p => p.Value.ValueKind switch
+            {
+                JsonValueKind.Array => p.Value.EnumerateArray().Any(e => !IsLowConfidence(e)),
+                JsonValueKind.Object => p.Value.EnumerateObject().Any(),
+                _ => false,
+            });
+        return (hasEvidence, sections.Where(p => p.Value.ValueKind == JsonValueKind.Array)
+            .Sum(p => p.Value.EnumerateArray().Count(IsLowConfidence)));
+    }
+
+    private static bool IsLowConfidence(JsonElement entry) =>
+        entry.ValueKind == JsonValueKind.Object
+        && entry.TryGetProperty("confidence", out var confidence)
+        && confidence.ValueKind == JsonValueKind.String
+        && string.Equals(confidence.GetString(), "low", StringComparison.OrdinalIgnoreCase);
+
     private static Command CreateSmartClientPromptCmd(IServiceProvider services)
     {
         var cmd = new Command("smart-client-prompt", "Generate adaptive client prompt from project knowledge (web, BLE, or hybrid)");
@@ -198,7 +232,8 @@ internal static class ExportCommand
             }
 
             // Detect what knowledge is available
-            var hasBluetooth = File.Exists(Path.Combine(knowledgeDir, "bluetooth.json"));
+            var blePath = Path.Combine(knowledgeDir, "bluetooth.json");
+            var (hasBluetooth, unsureBle) = await FindBleEvidenceAsync(blePath).ConfigureAwait(false);
             var hasEndpoints = File.Exists(Path.Combine(knowledgeDir, "endpoints.json"));
             var hasProtocols = File.Exists(Path.Combine(knowledgeDir, "protocols.json"));
             var hasDependencies = File.Exists(Path.Combine(knowledgeDir, "dependencies.json"));
@@ -206,6 +241,14 @@ internal static class ExportCommand
             var hasProtoSummary = File.Exists(Path.Combine(knowledgeDir, "protocol-summary.md"));
             var hasNetworkAnalysis = File.Exists(Path.Combine(knowledgeDir, "network-analysis.json"));
             var hasOpenApi = File.Exists(Path.Combine(outputDir, "api.yaml"));
+
+            var leftOut = !hasBluetooth && unsureBle > 0
+                ? $"Left out {unsureBle} Bluetooth finding(s) with low confidence. Check them in {blePath} and correct \"confidence\" where they are right."
+                : null;
+            if (!hasBluetooth && !hasEndpoints && !hasOpenApi && leftOut is not null)
+                throw new CliException($"Nothing to write a prompt from. {leftOut}");
+            if (leftOut is not null)
+                Console.WriteLine(leftOut);
 
             if (!hasBluetooth && !hasEndpoints && !hasOpenApi)
                 throw new CliException("No knowledge found. Run analysis first (iaet apk analyze, iaet apk ble, or import captures).");
@@ -231,6 +274,8 @@ internal static class ExportCommand
             if (hasBluetooth)
             {
                 sb.AppendLine("## BLE Protocol");
+                sb.AppendLine();
+                sb.AppendLine("Entries with confidence `low` are unverified numbers from the code. Do not build on them.");
                 sb.AppendLine();
                 sb.AppendLine("```json");
                 sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "bluetooth.json")).ConfigureAwait(false));
@@ -343,7 +388,7 @@ internal static class ExportCommand
             sb.AppendLine();
             sb.AppendLine("Generate the complete client code now.");
 
-            var outputPath = Path.Combine(outputDir, "client-prompt.md");
+            var outputPath = Path.Combine(outputDir, "smart-client-prompt.md");
             await File.WriteAllTextAsync(outputPath, sb.ToString()).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
         });

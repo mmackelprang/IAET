@@ -262,7 +262,8 @@ async function loadTab(name) {
     } else if (name === 'openapi') {
       await loadOpenApi(p.name, files.output || [], panel);
     } else if (name === 'prompt') {
-      await loadMarkdownOutput(p.name, files.output, 'client-prompt', panel);
+      const smartPrompt = (files.output || []).includes('smart-client-prompt.md');
+      await loadMarkdownOutput(p.name, files.output, smartPrompt ? 'smart-client-prompt' : 'client-prompt', panel);
     } else if (name === 'nextsteps') {
       await loadNextSteps(p.name, files, panel);
     }

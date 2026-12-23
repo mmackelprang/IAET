@@ -1,5 +1,6 @@
 using Iaet.Core.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 
 namespace Iaet.Replay;
@@ -11,7 +12,7 @@ public static class ServiceCollectionExtensions
 {
     /// <summary>
     /// Registers <see cref="HttpReplayEngine"/> as the <see cref="IReplayEngine"/> implementation,
-    /// wired up with the standard resilience handler and the supplied <paramref name="configure"/> options.
+    /// wired up with the standard resilience handler (retries for safe methods only) and the supplied <paramref name="configure"/> options.
     /// </summary>
     /// <param name="services">The service collection to register into.</param>
     /// <param name="configure">Optional delegate to override <see cref="ReplayOptions"/> defaults.</param>
@@ -24,8 +25,23 @@ public static class ServiceCollectionExtensions
         configure?.Invoke(options);
         services.AddSingleton(options);
 
+        services.AddSingleton<ReplayRateLimiter>();
+
         services.AddHttpClient<IReplayEngine, HttpReplayEngine>(CreateEngine)
-                .AddStandardResilienceHandler();
+                .AddStandardResilienceHandler()
+                .Configure((resilience, sp) =>
+                {
+                    // Sending a POST twice can repeat its effect, so retry only safe methods
+                    resilience.Retry.DisableForUnsafeHttpMethods();
+
+                    // A retry is one more request to the target: it needs a permit like any other
+                    var limiter     = sp.GetRequiredService<ReplayRateLimiter>();
+                    var shouldRetry = resilience.Retry.ShouldHandle;
+                    resilience.Retry.ShouldHandle = async args =>
+                        await shouldRetry(args).ConfigureAwait(false)
+                        && args.AttemptNumber < resilience.Retry.MaxRetryAttempts
+                        && limiter.TryAcquire();
+                });
 
         return services;
     }
@@ -35,5 +51,6 @@ public static class ServiceCollectionExtensions
             httpClient,
             sp.GetRequiredService<ReplayOptions>(),
             sp.GetService<IReplayAuthProvider>(),
-            sp.GetService<ILogger<HttpReplayEngine>>());
+            sp.GetService<ILogger<HttpReplayEngine>>(),
+            sp.GetRequiredService<ReplayRateLimiter>());
 }
