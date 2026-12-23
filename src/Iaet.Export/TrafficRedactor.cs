@@ -38,9 +38,15 @@ public sealed partial class TrafficRedactor
 
     private const string HeaderMark = "<REDACTED>";
 
+    /// <summary>The names in a C# record are cut after so many characters.</summary>
+    private const int MaxMember = 120;
+
     private readonly IReadOnlyCollection<KeyValuePair<string, string>> _stored;
     private readonly HashSet<string> _learned;
     private readonly Lazy<KnownSecrets> _known;
+
+    /// <summary>The known secrets as they are in the names of a C# record.</summary>
+    private readonly Lazy<KnownSecrets> _members;
 
     /// <summary>Whether this instance collects secrets, and its results are thrown away.</summary>
     private readonly bool _isLearning;
@@ -57,6 +63,10 @@ public sealed partial class TrafficRedactor
         _learned = learned;
         _isLearning = isLearning;
         _known = new Lazy<KnownSecrets>(() => isLearning ? KnownSecrets.None : new KnownSecrets(stored, learned));
+        _members = new Lazy<KnownSecrets>(() => new KnownSecrets([], stored.Select(s => s.Value).Concat(learned)
+            .Where(v => !KnownSecrets.IsCommon(v))
+            .Select(v => CSharpNames.ToPascalCase(v[..Math.Min(v.Length, 4 * MaxMember)]))
+            .Select(v => v[..Math.Min(v.Length, MaxMember)]).Where(v => !KnownSecrets.IsCommon(v))));
     }
 
     /// <summary>
@@ -231,8 +241,11 @@ public sealed partial class TrafficRedactor
     private string RedactRecordLine(string line)
     {
         var comment = line.IndexOf(" // ", StringComparison.Ordinal);
-        return comment < 0 ? RedactName(line) : RedactName(line[..comment]) + RedactText(CutWord().Replace(line[comment..], Mark + "..."));
+        return comment < 0 ? RedactMember(line) : RedactMember(line[..comment]) + RedactText(CutWord().Replace(line[comment..], Mark + "..."));
     }
+
+    /// <summary>The names in a C# record are changed keys: <c>my-key1</c> becomes <c>MyKey1</c>, so secrets are changed alike.</summary>
+    private string RedactMember(string code) => RedactName(_members.Value.Replace(code, _ => UrlMark, inNames: true));
 
     public ProjectConfig Redact(ProjectConfig config)
     {
@@ -332,12 +345,12 @@ public sealed partial class TrafficRedactor
         var type = contentType ?? "";
         if (BinaryType().IsMatch(type) || IsBinary(text))
             return $"REDACTED: binary content, {text.Length} characters, not searched for credentials";
-        if (EventStream().IsMatch(text))
+        if (type.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) ? DataLine().IsMatch(text) : EventStream().IsMatch(text))
             return RedactEvents(text, depth);
         if (MessageStart().IsMatch(text))
             return RedactMessage(text, depth);
-        if (text.StartsWith("--", StringComparison.Ordinal) && PartStart().IsMatch(text))
-            return RedactParts(text, depth);
+        if (PartLineOf(text, type) is { } partLine)
+            return RedactParts(text, partLine, depth);
         if (FormType().IsMatch(type) || Form().IsMatch(text))
             return RedactParameters(ReplaceKnown(text, UrlMark), depth);
         if (WholeUrl().IsMatch(text))
@@ -463,13 +476,16 @@ public sealed partial class TrafficRedactor
     [GeneratedRegex(@"^\s*<[A-Za-z!?]|</[A-Za-z][A-Za-z0-9:_-]{0,60}>|<(?:input|meta)\s", Options | RegexOptions.IgnoreCase)]
     private static partial Regex LooksLikeMarkup();
 
-    [GeneratedRegex(@"^\s*(?:data|event):", Options)]
+    [GeneratedRegex(@"^\uFEFF?\s*(?:(?:id|retry)?:[^\r\n]{0,1000}[\r\n]+){0,50}(?:data|event):", Options)]
     private static partial Regex EventStream();
+
+    [GeneratedRegex(@"(?:^|[\r\n])\uFEFF?data:", Options)]
+    private static partial Regex DataLine();
 
     [GeneratedRegex(@"^(?:[A-Z]{3,20} [^\s]{1,8000} (?:HTTP|SIP)/[0-9]|(?:HTTP|SIP)/[0-9.]{1,5} [0-9]{3})", Options)]
     private static partial Regex MessageStart();
 
-    [GeneratedRegex(@"^--[^\r\n]{1,200}\r?\nContent-", Options | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\s*(?<line>--[^\r\n]{1,200})\r?\n(?:[A-Za-z0-9\-]{1,60}:[^\r\n]{0,1000}\r?\n){0,20}?Content-", Options | RegexOptions.IgnoreCase)]
     private static partial Regex PartStart();
 
     [GeneratedRegex(@"^(?:[A-Za-z][A-Za-z0-9+.\-]{0,20}://|/)[^\s""'<>]*$", Options)]

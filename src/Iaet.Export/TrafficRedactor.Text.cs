@@ -15,31 +15,51 @@ public sealed partial class TrafficRedactor
     /// <summary>The <c>data:</c> lines of one event are one document.</summary>
     private string RedactEvents(string text, int depth)
     {
-        var result = new List<string>();
+        var result = new StringBuilder(text.Length);
         var data = new List<string>();
-        var end = "";
+        var dataStart = 0;
+        var lineEnd = "";
 
-        void EndData()
+        void EndData(int position)
         {
-            if (data.Count > 0)
-                result.AddRange(RedactAny(string.Join('\n', data), null, depth + 1).Split('\n').Select(line => "data: " + line + end));
+            if (data.Count == 0)
+                return;
+            var content = string.Join('\n', data);
+            var redacted = RedactAny(content, null, depth + 1);
+            // The last line of the text can have no end.
+            var isOpen = text[position - 1] is not ('\r' or '\n');
+            if (redacted == content)
+                result.Append(text, dataStart, position - dataStart);
+            else
+                result.AppendJoin(lineEnd.Length == 0 ? "\n" : lineEnd, redacted.Split('\n').Select(line => "data: " + line)).Append(isOpen ? "" : lineEnd);
             data.Clear();
         }
 
-        foreach (var line in text.Split('\n'))
+        var start = text.StartsWith('\uFEFF') ? 1 : 0;
+        result.Append(text, 0, start);
+        while (start < text.Length)
         {
-            var content = line.TrimEnd('\r');
-            if (content.StartsWith("data:", StringComparison.Ordinal))
+            // Each of the three line ends is allowed.
+            var end = text.AsSpan(start).IndexOfAny('\r', '\n') is var at and >= 0 ? start + at : text.Length;
+            var next = end == text.Length ? end : end + (Starts(text, end, "\r\n") ? 2 : 1);
+            if (Starts(text, start, "data:"))
             {
-                end = line[content.Length..];
-                data.Add(content.AsSpan(5).StartsWith(" ") ? content[6..] : content[5..]);
-                continue;
+                if (data.Count == 0)
+                    dataStart = start;
+                if (next > end)
+                    lineEnd = text[end..next];
+                var valueAt = start + (Starts(text, start, "data: ") ? 6 : 5);
+                data.Add(text[valueAt..end]);
             }
-            EndData();
-            result.Add(content.Length == 0 ? line : RedactPlain(content, depth) + line[content.Length..]);
+            else
+            {
+                EndData(start);
+                result.Append(end == start ? "" : RedactPlain(text[start..end], depth)).Append(text, end, next - end);
+            }
+            start = next;
         }
-        EndData();
-        return string.Join('\n', result);
+        EndData(text.Length);
+        return result.ToString();
     }
 
     private string RedactMessage(string text, int depth)
@@ -99,17 +119,30 @@ public sealed partial class TrafficRedactor
             .Append(body, content.Length, body.Length - content.Length).ToString();
     }
 
-    private string RedactParts(string text, int depth)
+    /// <summary>The line between the parts of a body: by its content type, or else the first line when headers follow it.</summary>
+    private static string? PartLineOf(string text, string contentType)
     {
-        var boundary = text[..text.IndexOf('\n', StringComparison.Ordinal)].TrimEnd('\r');
-        var parts = text[boundary.Length..].Split("\n" + boundary);
-        return boundary + string.Join("\n" + boundary, parts.Select(part =>
+        if (contentType.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) && Boundary().Match(contentType) is { Success: true } boundary)
+        {
+            var line = "--" + boundary.Groups["value"].Value;
+            if (text.StartsWith(line, StringComparison.Ordinal) || text.Contains("\n" + line, StringComparison.Ordinal))
+                return line;
+        }
+        return PartStart().Match(text) is { Success: true } start ? start.Groups["line"].Value : null;
+    }
+
+    private string RedactParts(string text, string partLine, int depth)
+    {
+        // Before the first line, there can be a text for old mail programs.
+        var parts = ("\n" + text).Split("\n" + partLine);
+        var before = parts[0].Length == 0 ? "" : parts[0][0] + RedactPlain(parts[0][1..], depth);
+        return string.Join("\n" + partLine, parts.Skip(1).Select(part =>
         {
             var lineEnd = part.IndexOf('\n', StringComparison.Ordinal);
             return lineEnd < 0 || part.StartsWith("--", StringComparison.Ordinal)
                 ? RedactPlain(part, depth)
                 : part[..(lineEnd + 1)] + RedactHeadersAndBody(part[(lineEnd + 1)..], depth, out _);
-        }));
+        }).Prepend(before))[1..];
     }
 
     // ── Markup ───────────────────────────────────────────────────────────────
@@ -120,10 +153,15 @@ public sealed partial class TrafficRedactor
         "input", "meta", "a", "form", "select", "button", "iframe", "fieldset", "map", "slot", "object", "img", "param", "label",
     };
 
+    /// <summary>An element whose complete content belongs to a name: its own, that of an attribute, or that of the element before it.</summary>
+    private sealed record Region(string Name, NameKind Kind, string Element, int Level);
+
     private sealed record MarkupAttribute(string Name, int Start, int End, char Quote, string Value);
 
     /// <summary>
-    /// Reads HTML or XML tag by tag. An unfinished tag, comment or quote goes on until the end of the text, so every
+    /// Reads HTML or XML tag by tag. In XML, a name counts for the elements inside, because
+    /// <c>&lt;setting name="Password"&gt;&lt;value&gt;x</c> and <c>&lt;key&gt;password&lt;/key&gt;&lt;string&gt;x</c> are
+    /// usual there. In HTML, tags can stay open and names belong to fields. An unfinished tag, comment or quote goes on until the end of the text, so every
     /// character is read once.
     /// </summary>
     private string RedactMarkup(string text, bool isXml, int depth)
@@ -131,8 +169,32 @@ public sealed partial class TrafficRedactor
         var result = new StringBuilder(text.Length);
         var element = ""; // The element that the next text belongs to
         var elementName = ""; // Its name attribute
-        string? secretElement = null; // All text in it is hidden
+        isXml = isXml || !HtmlTag().IsMatch(text);
+        var open = new List<string>(); // The elements around the position, for XML
+        var regions = new Stack<Region>();
+        (string Name, string Element, int Level)? before = null; // The text of a name element, for the value after it
         var position = 0;
+
+        void Enter(string name, NameKind kind)
+        {
+            if (kind != NameKind.Ordinary && !(regions.TryPeek(out var outer) && outer.Kind == NameKind.Secret))
+                regions.Push(new Region(name, kind, element, open.Count));
+        }
+
+        bool IsHidden(string value)
+        {
+            if (IsSecretField(element, value) || IsSecretField(elementName, value))
+                return true;
+            if (isXml && open.Count > 1 && SecretNames.IsId(element) && SecretNames.IsSession(open[^2]) && SecretValues.IsSecret(NameKind.Unsure, value))
+                return true;
+            if (!regions.TryPeek(out var region) || SecretNames.IsDescription(element))
+                return false;
+            if (region.Element == element)
+                return IsSecretField(region.Name, value, isParameter: true);
+            if (region.Kind == NameKind.Cookie)
+                return !SecretNames.IsNameField(element) && !SecretValues.IsNoValue(value);
+            return SecretValues.IsSecret(SecretNames.IsPossibleDescription(element) ? NameKind.Described : region.Kind, value);
+        }
 
         void AppendText(string raw, bool isCharacterData)
         {
@@ -145,8 +207,14 @@ public sealed partial class TrafficRedactor
             var start = raw.IndexOf(content, StringComparison.Ordinal);
             var value = isCharacterData || !content.Contains('&', StringComparison.Ordinal) ? content : System.Net.WebUtility.HtmlDecode(content);
             string redacted;
-            if (IsSecretField(element, value) || IsSecretField(elementName, value)
-                || (secretElement is not null && !SecretNames.IsDescription(element) && !SecretValues.IsNoValue(value)))
+            if (isXml && SecretNames.IsNameField(element))
+            {
+                if (value.Length <= 100 && SecretNames.Of(value, isParameter: true) != NameKind.Ordinary)
+                    before = (value, element, open.Count);
+                else if (before?.Element == element)
+                    before = null;
+            }
+            if (IsHidden(value))
             {
                 redacted = Hide(value, Mark);
             }
@@ -189,14 +257,25 @@ public sealed partial class TrafficRedactor
             {
                 position = EndOf(text, tag + 2, ">", out var nameEnd);
                 result.Append(text, tag, position - tag);
-                if (secretElement is not null && LocalName(text[(tag + 2)..nameEnd].Trim()).Equals(secretElement, StringComparison.Ordinal))
-                    secretElement = null;
+                if (isXml)
+                {
+                    if (open.Count > 0)
+                        open.RemoveAt(open.Count - 1);
+                    while (regions.TryPeek(out var region) && region.Level > open.Count)
+                        regions.Pop();
+                    if (before?.Level > open.Count + 1)
+                        before = null;
+                }
+                else if (regions.TryPeek(out var region) && LocalName(text[(tag + 2)..nameEnd].Trim()).Equals(region.Element, StringComparison.Ordinal))
+                {
+                    regions.Pop();
+                }
                 element = elementName = "";
             }
             else
             {
                 var attributes = ReadTag(text, tag, out var name, out position);
-                RedactTag(text, tag, position, attributes, result, depth);
+                RedactTag(text, tag, position, LocalName(name), attributes, result, depth);
                 element = LocalName(name);
                 elementName = WithoutValue.Contains(element) ? "" : attributes.Find(a => a.Name.Equals("name", StringComparison.OrdinalIgnoreCase))?.Value ?? "";
                 if (position >= 2 && text[position - 2] == '/' && text[position - 1] == '>')
@@ -210,16 +289,34 @@ public sealed partial class TrafficRedactor
                         result.Append(element.Equals("style", StringComparison.OrdinalIgnoreCase) ? RedactPlain(text[position..close], depth, isScript: true) : RedactAny(text[position..close], "text/javascript", depth + 1));
                     position = close;
                 }
-                else if (secretElement is null && SecretNames.Of(element) == NameKind.Secret)
+                else if (isXml)
                 {
-                    secretElement = element;
+                    open.Add(element);
+                    if (SecretNames.Of(element) is NameKind.Secret or NameKind.Cookie)
+                    {
+                        Enter(element, SecretNames.Of(element));
+                    }
+                    else if (attributes.Find(a => a.Name.ToUpperInvariant() is "NAME" or "KEY" or "ID" or "PROPERTY" or "FIELD") is { } named && !IsSchema(name))
+                    {
+                        Enter(named.Value, SecretNames.Of(named.Value, isParameter: true));
+                    }
+                    else if (before is var (valueName, nameElement, level) && level == open.Count
+                        && (nameElement.Equals("key", StringComparison.OrdinalIgnoreCase) ? !SecretNames.IsNameField(element) : SecretNames.IsValueField(element)))
+                    {
+                        Enter(valueName, SecretNames.Of(valueName, isParameter: true));
+                        before = null;
+                    }
+                }
+                else if (SecretNames.Of(element) == NameKind.Secret)
+                {
+                    Enter(element, NameKind.Secret);
                 }
             }
         }
         return result.ToString();
     }
 
-    private void RedactTag(string text, int start, int end, List<MarkupAttribute> attributes, StringBuilder result, int depth)
+    private void RedactTag(string text, int start, int end, string element, List<MarkupAttribute> attributes, StringBuilder result, int depth)
     {
         string? Named(params string[] names) => attributes.Find(a => names.Contains(a.Name, StringComparer.OrdinalIgnoreCase) && SecretNames.Of(a.Value, isParameter: true) != NameKind.Ordinary)?.Value;
 
@@ -231,6 +328,7 @@ public sealed partial class TrafficRedactor
         {
             var isValue = attribute.Name.Equals("value", StringComparison.OrdinalIgnoreCase) || attribute.Name.Equals("content", StringComparison.OrdinalIgnoreCase);
             var redacted = (isValue && field is not null && IsSecretField(field, attribute.Value, isParameter: true)) || IsSecretField(LocalName(attribute.Name), attribute.Value)
+                || (SecretNames.IsSession(element) && SecretNames.IsId(attribute.Name) && SecretValues.IsSecret(NameKind.Unsure, attribute.Value))
                 ? Hide(attribute.Value, Mark)
                 : RedactAny(attribute.Value, attribute.Name.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "text/javascript" : null, depth + 1);
             if (redacted == attribute.Value)
@@ -310,6 +408,9 @@ public sealed partial class TrafficRedactor
         return at < 0 ? text.Length : at + mark.Length;
     }
 
+    /// <summary>In an XML schema, the elements inside describe the field.</summary>
+    private static bool IsSchema(string name) => name.StartsWith("xs:", StringComparison.Ordinal) || name.StartsWith("xsd:", StringComparison.Ordinal);
+
     private static string LocalName(string name) => name[(name.LastIndexOf(':') + 1)..];
 
     private static string Encode(string text) => new StringBuilder(text)
@@ -327,6 +428,7 @@ public sealed partial class TrafficRedactor
         var result = new StringBuilder(text.Length);
         var copied = 0;
         (string Name, int Until) pair = ("", 0);
+        var scan = new Scan();
 
         for (var match = Candidate().Match(text); match.Success;)
         {
@@ -345,20 +447,21 @@ public sealed partial class TrafficRedactor
             else
             {
                 var name = match.Groups["name"].Value;
-                var isPart = match.Groups["cell"].Success && IsTableHead(text, next);
-                if (!isPart && FindValue(text, match, name, isScript) is var (start, end))
+                var isPart = match.Groups["cell"].Success && IsTableHead(text, next, scan);
+                if (!isPart && FindValue(text, match, name, isScript, scan) is var (start, end))
                 {
-                    var value = text[start..end];
+                    // Names that follow each other without a space are all in the value of the first.
+                    var value = text[start..Math.Min(end, start + MaxJudged)];
                     var isQuoted = start > 0 && (text[start - 1] is '"' or '\'' or '`' || (start > 5 && text[start - 1] is '2' or '7' && Starts(text, start - 6, "\\u002")));
                     if (isQuoted && SecretNames.IsNameField(name) && SecretNames.Of(value, isParameter: true) != NameKind.Ordinary)
                         pair = (value, end + 200);
-                    var isHidden = IsHiddenInText(text, match, name, value, start, isQuoted, isScript)
+                    var isHidden = IsHiddenInText(text, match, name, value, end, isQuoted, isScript)
                         || (isQuoted && start < pair.Until && SecretNames.IsValueField(name) && IsSecretField(pair.Name, value, isParameter: true));
                     if (isHidden)
                     {
-                        Learn(value);
-                        // A number in a script stays a number.
-                        result.Append(text, copied, start - copied).Append(!isQuoted && (isScript || (match.Groups["close"].Success && value.All(char.IsAsciiDigit))) ? "0" : Mark);
+                        Learn(text[start..end]);
+                        // The number of a script stays a number, and "name": 1 in a text can be a part of JSON.
+                        result.Append(text, copied, start - copied).Append(isQuoted ? Mark : isScript ? $"0/*{Mark}*/" : match.Groups["close"].Success && value.All(char.IsAsciiDigit) ? $"\"{Mark}\"" : Mark);
                         copied = next = end;
                     }
                     else if (isQuoted && text[start - 2] != '\\')
@@ -401,7 +504,7 @@ public sealed partial class TrafficRedactor
         return end;
     }
 
-    private static bool IsHiddenInText(string text, Match match, string name, string value, int start, bool isQuoted, bool isScript)
+    private static bool IsHiddenInText(string text, Match match, string name, string value, int end, bool isQuoted, bool isScript)
     {
         var separator = match.Groups["separator"].Value.Trim();
         if (!IsSecretField(name, value, isParameter: separator == "=" || isQuoted))
@@ -418,11 +521,25 @@ public sealed partial class TrafficRedactor
             return !Call().IsMatch(value);
         // The rest is prose, where a word such as "wrong" can follow. A secret has a digit, or is alone on its line.
         return SecretValues.IsUnusualWord(value)
-            || (separator.StartsWith(':') && ((start + value.Length == text.Length || text[start + value.Length] is '\r' or '\n') && (SecretNames.IsPhrase(name) || SecretNames.Of(name) == NameKind.Cookie || !value.Contains(' ', StringComparison.Ordinal))));
+            || (separator.StartsWith(':') && ((end == text.Length || text[end] is '\r' or '\n') && (SecretNames.IsPhrase(name) || SecretNames.Of(name) == NameKind.Cookie || !value.Contains(' ', StringComparison.Ordinal))));
+    }
+
+    /// <summary>How much of a long value decides whether it is a secret.</summary>
+    private const int MaxJudged = 4096;
+
+    /// <summary>
+    /// What was already found by reading ahead. In <c>a=a=a=</c>, the value of each name ends at the same place, and
+    /// looking for it every time would take quadratic time.
+    /// </summary>
+    private sealed class Scan
+    {
+        public int ValueStart { get; set; }
+        public int ValueEnd { get; set; }
+        public int LineEnd { get; set; } = -1;
     }
 
     /// <summary>Where the value after a name begins and ends.</summary>
-    private static (int Start, int End)? FindValue(string text, Match match, string name, bool isScript)
+    private static (int Start, int End)? FindValue(string text, Match match, string name, bool isScript, Scan scan)
     {
         var start = match.Index + match.Length;
         if (match.Groups["cell"].Success)
@@ -474,11 +591,14 @@ public sealed partial class TrafficRedactor
         var end = start;
         if (HiddenInUrl().Match(text, start, Math.Min(200, text.Length - start)) is { Success: true } hidden && hidden.Index == start)
             return (start, start + hidden.Length);
+        if (start >= scan.ValueStart && start < scan.ValueEnd)
+            end = scan.ValueEnd;
         while (end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] is not ('"' or '\'' or '`' or '<' or '>')
             && !(text[end] is '&' or ',' or ';' or ')' or '}' or ']' && EndsValue(text, end)))
         {
             end++;
         }
+        (scan.ValueStart, scan.ValueEnd) = (start, end);
         while (end > start && text[end - 1] is '.' or '\\')
             end--;
         return end > start ? (start, end) : null;
@@ -509,10 +629,12 @@ public sealed partial class TrafficRedactor
     }
 
     /// <summary>Whether a row of a table is followed by the line that separates the head.</summary>
-    private static bool IsTableHead(string text, int position)
+    private static bool IsTableHead(string text, int position, Scan scan)
     {
-        var line = text.IndexOf('\n', position);
-        return line >= 0 && TableLine().IsMatch(text.AsSpan(line + 1, Math.Min(40, text.Length - line - 1)));
+        if (position > scan.LineEnd)
+            scan.LineEnd = text.IndexOf('\n', position) is var at and >= 0 ? at : text.Length;
+        var line = scan.LineEnd;
+        return line < text.Length && TableLine().IsMatch(text.AsSpan(line + 1, Math.Min(40, text.Length - line - 1)));
     }
 
     /// <summary>A URL, or a name and what separates it from its value.</summary>
@@ -526,6 +648,9 @@ public sealed partial class TrafficRedactor
         """, Options | RegexOptions.IgnorePatternWhitespace | RegexOptions.Multiline)]
     private static partial Regex Candidate();
 
+    [GeneratedRegex(@"<(?:!doctype\s+html|html|head|body|div|span|input|p|br|a|script|style|table|tr|td|form|meta|link|button|select|textarea|ul|li|img|h[1-6])\b", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlTag();
+
     [GeneratedRegex(@"\[REDACTED[^\]]*\]", Options)]
     private static partial Regex HiddenInUrl();
 
@@ -537,6 +662,9 @@ public sealed partial class TrafficRedactor
 
     [GeneratedRegex(@"^[&,;)}\]][""']?[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,40}[""']?[=:]", Options)]
     private static partial Regex NextName();
+
+    [GeneratedRegex(@";\s{0,20}boundary=""?(?<value>[^"";\s]{1,200})", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex Boundary();
 
     [GeneratedRegex(@"^[\w.$]+\(", Options)]
     private static partial Regex Call();
