@@ -455,7 +455,8 @@ public sealed partial class TrafficRedactor
 
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture;
 
-    [GeneratedRegex("REDACTED|" + ServerMark, Options)]
+    /// <summary>Reports about native code explain the mark in a sentence, which is not a hidden value.</summary>
+    [GeneratedRegex(@"(?<!replaced with `\[)REDACTED|" + ServerMark, Options)]
     private static partial Regex AnyMark();
 
     [GeneratedRegex(@"^\[REDACTED[^\]]*\]", Options)]

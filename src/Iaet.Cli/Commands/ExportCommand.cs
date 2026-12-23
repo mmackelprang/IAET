@@ -222,6 +222,7 @@ internal static class ExportCommand
             if (outputPath == "-")
             {
                 Console.Write(report);
+                await Console.Error.WriteLineAsync(DescribeRedaction(report, redactor)).ConfigureAwait(false);
                 await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
                 return 0;
             }
@@ -232,6 +233,7 @@ internal static class ExportCommand
             }
             await File.WriteAllTextAsync(outputPath, report, ct).ConfigureAwait(false);
             Console.WriteLine($"Native report written to {outputPath}");
+            Console.WriteLine(DescribeRedaction(report, redactor));
             await WarnAboutProblemsAsync(knowledge).ConfigureAwait(false);
             Console.WriteLine(NativeReportGenerator.RedactionNotice);
             return 0;
