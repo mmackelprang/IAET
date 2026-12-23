@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -222,12 +221,8 @@ public sealed class TrafficRedactorTests
     public void Hostile_text_takes_linear_time(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
-        var text = string.Concat(Enumerable.Repeat(part, 200_000 / part.Length));
-        var watch = Stopwatch.StartNew();
 
-        _redactor.RedactBody(text);
-
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
+        LinearTime.Check(part, text => _redactor.RedactBody(text));
     }
 
     [Fact]

@@ -289,16 +289,15 @@ public sealed class CredentialProbeTests
     public void Repeated_parts_take_linear_time(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
-        var text = string.Concat(Enumerable.Repeat(part, 200_000 / part.Length));
         var redactor = new TrafficRedactor([new("A", "aB1aB1aB1aB1aB1aB1x"), new("B", "password: x")]);
-        var watch = Stopwatch.StartNew();
 
-        redactor.RedactBody(text);
-        redactor.RedactBody("see " + text);
-        redactor.RedactBody("x://a:" + text);
-        redactor.RedactBody("<a b=\"" + text + "\">", "text/html");
-
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
+        LinearTime.Check(part, text =>
+        {
+            redactor.RedactBody(text);
+            redactor.RedactBody("see " + text);
+            redactor.RedactBody("x://a:" + text);
+            redactor.RedactBody("<a b=\"" + text + "\">", "text/html");
+        });
     }
 
     [Fact]
