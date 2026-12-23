@@ -3,12 +3,20 @@
 
 using System.CommandLine;
 using Iaet.Core.Abstractions;
+using Iaet.Core.Utilities;
+using Iaet.Secrets;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Iaet.Cli.Commands;
 
 internal static class SecretsCommand
 {
+    private static readonly string TooShort = $"Values with fewer than {KnownSecrets.MinLength} characters are not removed from exports, because they also occur in ordinary text.";
+
+    /// <summary>Says for each name whether exports remove its value, and nothing about the value itself.</summary>
+    internal static IEnumerable<string> AuditLines(IReadOnlyDictionary<string, string> secrets) =>
+        secrets.Select(s => $"{s.Key,-30} {(KnownSecrets.IsLongEnough(s.Value) ? "removed from exports" : "too short to be removed from exports")}");
+
     internal static Command Create(IServiceProvider services)
     {
         var cmd = new Command("secrets", "Manage project secrets");
@@ -35,10 +43,15 @@ internal static class SecretsCommand
             var key = parseResult.GetRequiredValue(keyOption);
             var value = parseResult.GetRequiredValue(valueOption);
 
+            if (!DotEnvSecretsStore.IsValidKey(key))
+                throw new CliException("Invalid --key. It cannot be empty, begin with '#', have spaces around it, or contain '=' or a line break.");
+
             using var scope = services.CreateScope();
             var store = scope.ServiceProvider.GetRequiredService<ISecretsStore>();
             await store.SetAsync(project, key, value).ConfigureAwait(false);
             Console.WriteLine($"Secret '{key}' set for project '{project}'.");
+            if (!KnownSecrets.IsLongEnough(value))
+                Console.WriteLine(TooShort);
         });
         return setCmd;
     }
@@ -85,13 +98,8 @@ internal static class SecretsCommand
                 return;
             }
 
-            Console.WriteLine($"{"Key",-30} {"Value (preview)"}");
-            Console.WriteLine(new string('-', 50));
-            foreach (var (key, value) in secrets)
-            {
-                var preview = value.Length <= 4 ? "****" : value[..4] + new string('*', Math.Min(value.Length - 4, 20));
-                Console.WriteLine($"{key,-30} {preview}");
-            }
+            foreach (var key in secrets.Keys)
+                Console.WriteLine(TerminalText.Escape(key));
         });
         return listCmd;
     }
@@ -119,14 +127,8 @@ internal static class SecretsCommand
             Console.WriteLine($"Secrets audit for project: {project}");
             Console.WriteLine($"  Total keys: {secrets.Count}");
             Console.WriteLine();
-            Console.WriteLine($"  {"Key",-30} {"Length",-8} {"Status"}");
-            Console.WriteLine($"  {new string('-', 55)}");
-            foreach (var (key, value) in secrets)
-            {
-                Console.WriteLine($"  {key,-30} {value.Length,-8} active");
-            }
-            Console.WriteLine();
-            Console.WriteLine("  Note: Full usage tracking will be available in a future version.");
+            foreach (var line in AuditLines(secrets))
+                Console.WriteLine($"  {TerminalText.Escape(line)}");
         });
 
         return auditCmd;

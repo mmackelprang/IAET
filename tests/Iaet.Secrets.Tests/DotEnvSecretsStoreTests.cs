@@ -81,4 +81,44 @@ public sealed class DotEnvSecretsStoreTests : IDisposable
         var result = await _store.GetAsync("proj", "KEY");
         result.Should().Be("value");
     }
+
+    [Theory]
+    [InlineData("line1\nOTHER=line2\r\nend")]
+    [InlineData(" spaces around ")]
+    [InlineData("json:\"x\"")]
+    [InlineData("\"quoted\" and = and # and \\n")]
+    [InlineData("")]
+    public async Task A_value_is_read_back_as_it_was_set(string value)
+    {
+        await _store.SetAsync("proj", "A", value);
+        await _store.SetAsync("proj", "B", "other"); // Writes the file again.
+
+        (await _store.ListAsync("proj")).Should().Equal(new Dictionary<string, string> { ["A"] = value, ["B"] = "other" });
+    }
+
+    [Theory]
+    [InlineData("A=B")]
+    [InlineData("A\nB")]
+    [InlineData("#A")]
+    [InlineData(" A")]
+    [InlineData("")]
+    public async Task A_name_that_a_line_cannot_hold_is_refused(string key)
+    {
+        var act = () => _store.SetAsync("proj", key, "value");
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        File.Exists(Path.Combine(_rootDir, "proj", ".env.iaet")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Files_of_earlier_versions_and_edited_ones_still_load()
+    {
+        var lines = "# IAET secrets\n\nQUOTED=\"abc\"\nBASE64=YWJj==\n  SPACED = x y \nESCAPES=a\\nb\nHAND=json:\"open\n";
+        await File.WriteAllTextAsync(Path.Combine(_rootDir, "proj", ".env.iaet"), lines);
+
+        (await _store.ListAsync("proj")).Should().Equal(new Dictionary<string, string>
+        {
+            ["QUOTED"] = "\"abc\"", ["BASE64"] = "YWJj==", ["SPACED"] = " x y", ["ESCAPES"] = "a\\nb", ["HAND"] = "json:\"open",
+        });
+    }
 }
