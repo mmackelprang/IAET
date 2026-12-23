@@ -19,13 +19,13 @@ public sealed record NativeKnowledge
     public IReadOnlyList<NativeBinaryInfo> Binaries { get; init; } = [];
     public AppInventory? Inventory { get; init; }
 
-    /// <summary>Open unknowns about native code; those of other analyzers are left out.</summary>
+    /// <summary>Open unknowns about the files of the application; those of other analyzers are left out.</summary>
     public IReadOnlyList<ResidualUnknown> OpenUnknowns { get; init; } = [];
 
     /// <inheritdoc cref="StoredBinaries"/>
     public IReadOnlyList<string> NotReached { get; init; } = [];
 
-    /// <summary>Says that an analysis was stopped and how many files are left; null when nothing is.</summary>
+    /// <summary>Says that an analysis is not finished and how many files are left; null when nothing is.</summary>
     public string? Unfinished
     {
         get
@@ -37,8 +37,8 @@ public sealed record NativeKnowledge
                 + NotReached.Count(path => !Binaries.Any(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase)));
             var total = Math.Max(withoutResults, (app?.NotReached ?? 0) + NotReached.Count);
             var earlier = total - withoutResults;
-            return "An analysis was stopped before it was finished."
-                + (total == 0 ? string.Empty : $" {total} {(total == 1 ? "file was" : "files were")} not reached")
+            return "An analysis is not finished: it was stopped, or is still going on."
+                + (total == 0 ? string.Empty : $" {total} {(total == 1 ? "file was" : "files were")} not reached yet")
                 + (earlier == 0 ? string.Empty : $"; {(total == 1 ? "it" : $"{earlier} of them")} {(earlier == 1 ? "has" : "have")} results of an earlier run")
                 + (total == 0 ? string.Empty : ".");
         }
@@ -47,7 +47,14 @@ public sealed record NativeKnowledge
     /// <summary>Knowledge files that exist but could not be read.</summary>
     public IReadOnlyList<string> Problems { get; init; } = [];
 
-    private static readonly string[] NativeSources = ["elf-reader", "format-detector", "strings", "decompiler", "zword", "ghidra"];
+    /// <summary>What raises questions about files that are not machine code.</summary>
+    public static IReadOnlyList<string> AppSources { get; } = [DotNet.DotNetAnalyzer.MetadataProvider, DotNet.DotNetAnalyzer.IlspyProvider, Electron.ElectronAnalyzer.ArchiveProvider, InventorySource];
+
+    private static readonly string[] NativeSources = ["elf-reader", "format-detector", "strings", "decompiler", "zword", "ghidra", .. AppSources];
+
+    /// <summary>Questions about files that no analyzer read. Their context starts with <see cref="InventoryContext"/>.</summary>
+    public const string InventorySource = "app-inventory";
+    public const string InventoryContext = "app-file:";
 
     public static bool Exists(string knowledgeDirectory) =>
         File.Exists(Path.Combine(knowledgeDirectory, BinariesFile)) || File.Exists(Path.Combine(knowledgeDirectory, InventoryFile));

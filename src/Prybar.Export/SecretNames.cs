@@ -97,6 +97,9 @@ internal static partial class SecretNames
     /// <summary>The part of a path after one of these is a secret when it is long and random.</summary>
     private static readonly HashSet<string> PossibleParents = Words("tokens key keys apikey apikeys secret secrets hook hooks webhook webhooks session sessions invites invitations");
 
+    /// <summary>What a constant adds to the name that it holds.</summary>
+    private static readonly string[] NameEndings = ["Key", "Name", "String", "ID"];
+
     private static readonly string[] Endings = ["token", "password", "passwd", "secret"];
 
     private sealed record Name(NameKind Kind, NameKind InParameter, List<string> Words);
@@ -148,6 +151,34 @@ internal static partial class SecretNames
 
     /// <summary>Whether the secret can have several words.</summary>
     public static bool IsPhrase(string name) => Read(name).Words.Exists(Phrases.Contains);
+
+    /// <summary>The words of a name in small letters. Never empty.</summary>
+    public static List<string> WordsOf(string name) => Read(name).Words is { Count: > 0 } words ? words : [""];
+
+    /// <summary>
+    /// Whether a text only repeats or varies the name that it is given to, as constants do: <c>ApiKey = "X-Api-Key"</c>,
+    /// <c>PasswordOption = "--password"</c>. A text such as "supersecret" or "adminpassword" can be the secret itself.
+    /// </summary>
+    public static bool IsNameFor(string name, string value)
+    {
+        if (value.Length > 100 || value.Any(c => !char.IsAsciiLetter(c) && c is not ('-' or '_' or '.' or ':' or '/' or ' ')))
+            return false;
+        var letters = string.Concat(value.Where(char.IsAsciiLetter));
+        var nameLetters = string.Concat(name.Where(char.IsAsciiLetter));
+        if (letters.Equals(nameLetters, StringComparison.OrdinalIgnoreCase))
+            return true;
+        // SessionStateKey = "ShopSessionState"
+        var ending = NameEndings.FirstOrDefault(e => nameLetters.EndsWith(e, StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+        if (WordsOf(name).Count > (ending.Length > 0 ? 2 : 1) && letters.Contains(nameLetters[..^ending.Length], StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (value.Contains(' ', StringComparison.Ordinal) && !char.IsUpper(value[0]))
+            return false;
+        var count = Word().Count(value);
+        var words = WordsOf(value);
+        return words.TrueForAll(IsKnown) && (count > 1 ? Of(value) != NameKind.Ordinary || Descriptions.Contains(words[^1]) : words.Count == 1 && (Secrets.Contains(words[0]) || words[0] is "token" or "tokens"));
+
+        static bool IsKnown(string word) => Parts.Contains(word) || Descriptions.Contains(word) || PossibleDescriptions.Contains(word) || Holders.Contains(word);
+    }
 
     public static bool IsSecretParent(string segment) => Read(segment).Words is { Count: <= 4 } words && words.Exists(SecretParents.Contains);
 

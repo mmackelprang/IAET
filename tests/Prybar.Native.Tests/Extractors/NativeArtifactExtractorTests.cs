@@ -61,4 +61,16 @@ public sealed class NativeArtifactExtractorTests
 
         bindings.Should().ContainSingle().Which.JavaMethod.Should().Be("setFrequency");
     }
+
+    [Theory]
+    [InlineData("http://www.microsoft.com0", "http://www.microsoft.com")]
+    [InlineData("http://ocsp.digicert.com0A", "http://ocsp.digicert.com")]
+    [InlineData("http://crl.vendor.com/a/b.crl0Z", "http://crl.vendor.com/a/b.crl")]
+    [InlineData("https://www.digicert.com/CPS0", "https://www.digicert.com/CPS")]
+    [InlineData("http://vendor.com/v10", "http://vendor.com/v10")]
+    [InlineData("http://vendor.com:8080/a", "http://vendor.com:8080/a")]
+    [InlineData("http://192.168.0.100", "http://192.168.0.100")]
+    [InlineData("http://web10.vendor.com/x0", "http://web10.vendor.com/x0")]
+    public void Bytes_of_a_certificate_are_no_part_of_an_address(string text, string expected) =>
+        NativeArtifactExtractor.ExtractUrls([new ExtractedString(text, 0, "x")], "a").Should().ContainSingle().Which.Url.Should().Be(expected);
 }

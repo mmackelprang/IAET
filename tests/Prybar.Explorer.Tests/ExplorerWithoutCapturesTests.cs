@@ -30,7 +30,10 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(Knowledge("app"), "native-binaries.json"), $$"""
             {"binaries":[{"path":"native/a.dll","sourcePath":"C:\\Users\\jane\\\"x\"\\real.dll","sha256":"x","format":"pe","neededLibraries":["WS2_32.dll"],
               "imports":[{"name":"send","library":"ws2_32.dll"},{"name":"loose"}],"exports":[{"name":"go"}],"providers":["zword"],
-              "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20"}]}]}
+              "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20"}]},
+             {"path":"native/b.dll","sha256":"y","kind":"dotNet","format":"pe","sourceFolder":"native/source/b.dll/x",
+              "assemblies":[{"name":"b","version":"1.0","targetFramework":".NETFramework,Version=v4.8","references":[{"name":"System","version":"4.0.0.0","isDotNet":true}],"referenceTotal":1}],
+              "urls":[{"url":"https://a.test/v1/x","confidence":"high"},{"url":"/api/list","confidence":"medium"},{"url":"/1.0/info","confidence":"low","sourceFile":"C.cs","lineNumber":3},{"url":"http://x","confidence":"low"}]}]}
             """);
 
         var builder = WebApplication.CreateBuilder();
@@ -120,9 +123,23 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Addresses_are_those_of_the_report_and_none_is_left_out_in_silence()
+    {
+        var binary = await JsonAsync("/api/projects/app/native/binary?path=native/b.dll");
+
+        binary.GetProperty("urls").EnumerateArray().Select(u => u.GetString()).Should().Equal("https://a.test/v1/x");
+        binary.GetProperty("serverPaths").EnumerateArray().Select(u => u.GetProperty("url").GetString()).Should().Equal("/api/list", "/1.0/info");
+        binary.GetProperty("serverPaths")[1].GetProperty("place").GetString().Should().Be("C.cs:3");
+        binary.GetProperty("urlsLeftOut").GetInt32().Should().Be(1);
+        binary.GetProperty("assemblies")[0].GetProperty("builtFor").GetString().Should().Be(".NET Framework 4.8");
+        var page = await (await GetAsync("/dashboard")).Content.ReadAsStringAsync();
+        page.Should().Contain("b.serverPaths").And.Contain("b.urlsLeftOut").And.Contain("b.assemblies");
+    }
+
+    [Fact]
     public async Task Native_findings_come_in_parts()
     {
-        (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(1);
+        (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(2);
 
         var binary = await JsonAsync("/api/projects/app/native/binary?path=native/a.dll");
         binary.GetRawText().Should().NotContain("secret_body", "the function list must stay small");

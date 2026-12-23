@@ -371,8 +371,14 @@ IF apk analyze reports native libraries AND native-binaries.json is missing:
 IF the target is a desktop application AND app-inventory.json is missing:
   → Run prybar native analyze --app <folder> --decompile, dispatch Native Analyzer, then prybar export native-report
 
-IF app-inventory.json lists dotNet or electronArchive files:
-  → Tell the human that this code was not read and needs a .NET decompiler or an unpacked archive
+IF unknowns.json has open questions from ilspycmd:
+  → Ask the human to install ilspycmd (prybar doctor shows how), then run native analyze --app again
+
+IF app-inventory.json lists android files without analyzedBy:
+  → Run prybar apk decompile and prybar apk analyze, each APK in a project of its own
+
+IF app-inventory.json lists other code without analyzedBy (java, script, over the limit):
+  → Tell the human that this code was not read, with the reason in notAnalyzedReason
 
 IF native-binaries.json has JNI bindings for protocol-relevant Java methods AND functions[] is empty:
   → No decompiler ran. Ask the human to install zword or Ghidra (prybar doctor), then re-run with --decompile

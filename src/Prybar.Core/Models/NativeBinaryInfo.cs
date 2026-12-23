@@ -27,7 +27,40 @@ public sealed record NativeSymbol
 
     /// <summary>Target of a PE export that forwards to another library (<c>NTDLL.RtlAllocateHeap</c>).</summary>
     public string? ForwardsTo { get; init; }
+
+    /// <summary>The .NET method that declares the import (<c>Vendor.Codec.Open</c>).</summary>
+    public string? DeclaredBy { get; init; }
 }
+
+/// <summary>A type that a .NET file defines.</summary>
+/// <param name="Name">Full name, nested types with their outer types.</param>
+/// <param name="Kind">"class", "interface", "struct", "enum" or "delegate".</param>
+public sealed record CodeType(string Name, string Kind);
+
+/// <summary>What the metadata of a .NET assembly states about it.</summary>
+public sealed record DotNetAssembly
+{
+    public required string Name { get; init; }
+    public string? Version { get; init; }
+
+    /// <summary>As the compiler wrote it: <c>.NETFramework,Version=v4.8</c>. Null when it does not say, as before .NET 4.</summary>
+    public string? TargetFramework { get; init; }
+
+    /// <summary>The runtime version in the head of the metadata: <c>v2.0.50727</c> or <c>v4.0.30319</c>.</summary>
+    public string? RuntimeVersion { get; init; }
+
+    /// <summary>The assemblies it was built against. The compiler leaves out those that the code does not use.</summary>
+    public IReadOnlyList<AssemblyReferenceInfo> References { get; init; } = [];
+
+    /// <summary>How many there are; more than <see cref="References"/> holds when that list was cut.</summary>
+    public int ReferenceTotal { get; init; }
+}
+
+/// <param name="Name">Name of the assembly.</param>
+/// <param name="Version">Version it was built against. The one that comes with the application can be another.</param>
+/// <param name="IsDotNet">Whether it is a part of .NET itself, judged by its name, version and public key token, and the target framework.</param>
+/// <param name="CanBePackage">Whether it is from Microsoft, but the metadata does not show whether it is a part of .NET or a package.</param>
+public sealed record AssemblyReferenceInfo(string Name, string Version, bool IsDotNet, bool CanBePackage = false);
 
 /// <summary>
 /// A JNI export decoded from its mangled symbol name: <c>Java_com_example_Foo_bar</c> →
@@ -75,12 +108,16 @@ public sealed record NativeFunction
 }
 
 /// <summary>
-/// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob).
+/// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob), and
+/// about the other application files that <see cref="Kind"/> names.
 /// </summary>
 public sealed record NativeBinaryInfo
 {
     public required string Path { get; init; }
     public required string Sha256 { get; init; }
+
+    /// <summary>What the file is. .NET files list P/Invoke declarations as <see cref="Imports"/>.</summary>
+    public AppFileKind Kind { get; init; } = AppFileKind.Native;
 
     /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
     public string? SourcePath { get; init; }
@@ -110,6 +147,27 @@ public sealed record NativeBinaryInfo
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
     public int? FunctionTotal { get; init; }
+
+    /// <summary>Types of a .NET file, compiler-generated ones left out.</summary>
+    public IReadOnlyList<CodeType> Types { get; init; } = [];
+
+    /// <summary>How many types there are; more than <see cref="Types"/> holds when that list was cut.</summary>
+    public int TypeTotal { get; init; }
+
+    /// <summary>The .NET assembly, or those that were read in a program that is packed into one file, the main one first.</summary>
+    public IReadOnlyList<DotNetAssembly> Assemblies { get; init; } = [];
+
+    /// <summary>Folder in the project with the decompiled C# source; null when there is none.</summary>
+    public string? SourceFolder { get; init; }
+    public int SourceFileCount { get; init; }
+
+    /// <summary>
+    /// Libraries packed inside the file that were not read. Parts of .NET itself are only counted, in a limitation.
+    /// </summary>
+    public IReadOnlyList<string> UnreadLibraries { get; init; } = [];
+
+    /// <summary>What an Electron application states about itself; null for other files.</summary>
+    public PackageManifest? Package { get; init; }
 
     /// <summary>Which providers contributed ("elf-reader", "strings", "zword", "ghidra").</summary>
     public IReadOnlyList<string> Providers { get; init; } = [];

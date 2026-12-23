@@ -82,7 +82,7 @@ internal static partial class SecretRedactor
     [GeneratedRegex(@"^(?:(?:0x)?%[-+ #0]*(?:[1-9][0-9]*|\*)?(?:\.(?:[0-9]+|\*)?)?(?:hh|h|ll|l|z|j|t|I64)?[diouxXeEfgGcspnS@]|\{[0-9]*(?::[^{}]*)?\}|[\[\]():/.,!?_-])+$", WholeValue)]
     private static partial Regex Format();
 
-    [GeneratedRegex(@"^(?:\$\{[^{}]*\}|\$\([^()]*\)|\$[A-Z_]+|#\{[^{}]*\}|%[A-Z_]+%|<[^<>]*>|[*.]+|x{3,}|(?:null|nil|none|undefined|true|false|yes|no|on|off|required|optional|incorrect|invalid|missing|empty|wrong|expired|failed|unknown|accepted|rejected|denied|string|str|text|bool|int|char|bytes|object)[.,!?)}\]]*)$", WholeValue | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:\$\{[^{}]*\}|\$\([^()]*\)|\$[A-Z_]+|#\{[^{}]*\}|%[A-Z_]+%|<[^<>]*>|[*.]+|x{3,}|(?:null|nil|none|undefined|true|false|yes|no|on|off|required|optional|redacted|\(redacted\)|incorrect|invalid|missing|empty|wrong|expired|failed|unknown|accepted|rejected|denied|string|str|text|bool|int|char|bytes|object)[.,!?)}\]]*)$", WholeValue | RegexOptions.IgnoreCase)]
     private static partial Regex Placeholder();
 
     private const string NameWord =
@@ -117,10 +117,25 @@ internal static partial class SecretRedactor
             var value = m.Groups["value"].Value;
             var body = Base64Run().Replace(value, run => run.Value.Any(char.IsDigit) && run.Value.Any(char.IsUpper) && run.Value.Any(char.IsLower) ? Mark : run.Value);
             return !body.Contains(Mark, StringComparison.Ordinal) ? m.Value
-                : m.Value[..(m.Groups["value"].Index - m.Index)] + (m.Groups["end"].Length > 0 ? Mark : body) + m.Groups["end"].Value;
+                : m.Value[..(m.Groups["value"].Index - m.Index)] + (m.Groups["end"].Length > 0 ? MarkLines(value) : body) + m.Groups["end"].Value;
         });
         return RedactLiterals(code);
     });
+
+    /// <summary>The mark, once for each line of the hidden text, so that the lines after it keep their numbers.</summary>
+    private static string MarkLines(ReadOnlySpan<char> hidden) =>
+        hidden.Count('\n') is > 0 and var lines ? string.Join('\n', Enumerable.Repeat(Mark, lines + 1)) : Mark;
+
+    /// <summary>
+    /// The texts in code that only the names around them show to be secrets. In a list of the texts of a function, nothing
+    /// else tells what they are.
+    /// </summary>
+    public static HashSet<string> NamedSecrets(string code)
+    {
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        OrHide(() => RedactLiterals(code, found));
+        return found;
+    }
 
     /// <summary>Hides everything when a pattern runs out of time: a gap in the output is better than a leak or a crash.</summary>
     internal static string OrHide(Func<string> redact)
@@ -139,25 +154,50 @@ internal static partial class SecretRedactor
     /// Reads each literal as the text it stands for. Literals with only spaces between them are one text: zword ends a
     /// literal after <c>\x2f</c> when the next letter could be read as a hexadecimal digit.
     /// </summary>
-    private static string RedactLiterals(string code)
+    private static string RedactLiterals(string code, ISet<string>? found = null)
     {
         var secrets = new List<(int Start, int End)>();
         var text = new StringBuilder();
         var positions = new List<int>();
+        var names = new CodeNames(secrets, found);
         for (var i = 0; i < code.Length;)
         {
-            // Not a literal, but a character: '"'.
-            if (code[i] == '\'' && (string.CompareOrdinal(code, i, "'\"'", 0, 3) == 0 || string.CompareOrdinal(code, i, "'\\\"'", 0, 4) == 0))
+            // Not a literal, but a character: '"' or '('.
+            if (code[i] == '\'' && CharacterEnd(code, i) is > 0 and var next)
             {
-                i += code[i + 1] == '\\' ? 4 : 3;
+                i = next;
+                continue;
+            }
+            if (code[i] == '/' && i + 1 < code.Length && code[i + 1] is '/' or '*')
+            {
+                var close = code[i + 1] == '/' ? code.IndexOf('\n', i) : code.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                var start = i;
+                i = close < 0 ? code.Length : close;
+                // In documentation, "The default is "Password:".</returns>" has no value.
+                foreach (var (from, to) in Find(code[start..i]).Where(s => code.AsSpan(start + s.Start, s.End - s.Start).IndexOf("</") < 0))
+                    secrets.Add((start + from, start + to));
+                i = Math.Min(code.Length, i + (code[start + 1] == '*' ? 2 : 0));
                 continue;
             }
             if (code[i] != '"')
             {
-                i++;
+                if (char.IsLetter(code[i]) || code[i] == '_')
+                {
+                    var start = i;
+                    while (i < code.Length && (char.IsLetterOrDigit(code[i]) || code[i] == '_'))
+                        i++;
+                    // The L of L"text" is no name.
+                    if (i == code.Length || code[i] != '"')
+                        names.Word(code[start..Math.Min(i, start + 200)]);
+                }
+                else
+                {
+                    i += char.IsWhiteSpace(code[i]) ? 1 : names.Symbol(code, i);
+                }
                 continue;
             }
 
+            var isFormat = (i > 0 && code[i - 1] == '$') || (i > 1 && code[i - 1] == '@' && code[i - 2] == '$');
             text.Clear();
             positions.Clear();
             int end;
@@ -170,10 +210,32 @@ internal static partial class SecretRedactor
                 if (open < 0 || end == code.Length || code[end] != '"')
                     break;
             }
-            foreach (var (from, to) in Find(text.ToString()))
+            var value = text.ToString();
+            // In $"userToken:{userToken}" the value is not in the code.
+            foreach (var (from, to) in Find(value).Where(s => !isFormat || s.End - s.Start > DecisionLength || !OnlyHole().IsMatch(value[s.Start..s.End])))
                 secrets.Add((positions[from], to < positions.Count ? positions[to] : end));
+            if (positions.Count > 0)
+                names.Text(new Literal(positions[0], end, value, isFormat));
+            else
+                names.Text(new Literal(end, end, string.Empty, isFormat));
         }
+        names.End();
         return Hide(code, secrets);
+    }
+
+    /// <summary>The position behind <c>'x'</c>, <c>'\n'</c> or <c>'\u0041'</c>, or -1 for another use of the quote.</summary>
+    private static int CharacterEnd(string code, int i)
+    {
+        if (i + 2 >= code.Length)
+            return -1;
+        if (code[i + 1] != '\\')
+            return code[i + 2] == '\'' && code[i + 1] != '\'' ? i + 3 : -1;
+        for (var end = i + 3; end < Math.Min(code.Length, i + 12) && code[end] != '\n'; end++)
+        {
+            if (code[end] == '\'')
+                return end + 1;
+        }
+        return -1;
     }
 
     /// <summary>The position of the closing quote, or of the line end when there is none.</summary>
@@ -285,7 +347,7 @@ internal static partial class SecretRedactor
         foreach (var (start, end) in secrets)
         {
             if (start > copied || copied == 0)
-                result.Append(text, copied, start - copied).Append(Mark);
+                result.Append(text, copied, start - copied).Append(MarkLines(text.AsSpan(start, end - start)));
             copied = Math.Max(copied, end);
         }
         return result.Append(text, copied, text.Length - copied).ToString();

@@ -18,20 +18,22 @@ public static class KnowledgeReader
 {
     /// <summary>Reads a list and fails on any damaged entry. For code that writes the list back.</summary>
     /// <exception cref="InvalidDataException">The file or an entry is damaged; the message names the file.</exception>
+    /// <exception cref="IOException">Another program has the file open.</exception>
     public static async Task<List<T>> ReadListAsync<T>(string path, string property, CancellationToken ct = default) where T : class
     {
         var problems = new List<string>();
         var items = await ReadListAsync<T>(path, property, problems, ct).ConfigureAwait(false);
-        return problems.Count == 0 ? items : throw new InvalidDataException(problems[0]);
+        return problems.Count == 0 ? items : throw Failure(path, problems[0]);
     }
 
     /// <summary>Reads the file with the analyzed binaries and fails on any damaged entry. For code that writes it back.</summary>
     /// <exception cref="InvalidDataException">The file or an entry is damaged; the message names the file.</exception>
+    /// <exception cref="IOException">Another program has the file open.</exception>
     public static async Task<StoredBinaries> ReadBinariesAsync(string path, CancellationToken ct = default)
     {
         var problems = new List<string>();
         var stored = await ReadBinariesAsync(path, problems, ct).ConfigureAwait(false);
-        return problems.Count == 0 ? stored : throw new InvalidDataException(problems[0]);
+        return problems.Count == 0 ? stored : throw Failure(path, problems[0]);
     }
 
     internal static async Task<StoredBinaries> ReadBinariesAsync(string path, List<string> problems, CancellationToken ct)
@@ -78,12 +80,18 @@ public static class KnowledgeReader
 
     /// <summary>Reads a file that holds one object; null when there is no file.</summary>
     /// <exception cref="InvalidDataException">The file is damaged; the message names it.</exception>
+    /// <exception cref="IOException">Another program has the file open.</exception>
     public static async Task<T?> ReadObjectAsync<T>(string path, CancellationToken ct = default) where T : class
     {
         var problems = new List<string>();
         var result = await ReadObjectAsync<T>(path, problems, ct).ConfigureAwait(false);
-        return problems.Count == 0 ? result : throw new InvalidDataException(problems[0]);
+        return problems.Count == 0 ? result : throw Failure(path, problems[0]);
     }
+
+    /// <summary>A file that is open elsewhere is not damaged, and must not be repaired.</summary>
+    private static Exception Failure(string path, string problem) => problem == InUse(path) ? FileInUse.Error(problem) : new InvalidDataException(problem);
+
+    private static string InUse(string path) => $"knowledge/{Path.GetFileName(path)} could not be read, because another program has it open. What it holds is missing here.";
 
     internal static async Task<T?> ReadObjectAsync<T>(string path, List<string> problems, CancellationToken ct) where T : class
     {
@@ -98,7 +106,7 @@ public static class KnowledgeReader
             return;
         try
         {
-            var stream = File.OpenRead(path);
+            var stream = await FileInUse.OpenReadAsync(path, ct).ConfigureAwait(false);
             await using (stream.ConfigureAwait(false))
             {
                 using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
@@ -106,6 +114,10 @@ public static class KnowledgeReader
                     throw new JsonException("The file does not hold a JSON object.");
                 read(doc.RootElement);
             }
+        }
+        catch (IOException ex) when (FileInUse.Is(ex))
+        {
+            problems.Add(InUse(path));
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {

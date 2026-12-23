@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 
 namespace Prybar.Android.Extractors;
 
@@ -66,7 +67,7 @@ public static partial class ApkUrlExtractor
                     SourceFile = sourceFile,
                     LineNumber = lineIdx + 1,
                     Confidence = ConfidenceLevel.High,
-                    Context = line.Trim().Length > 120 ? line.Trim()[..120] : line.Trim(),
+                    Context = ShortText.Of(line, 120),
                 });
             }
         }

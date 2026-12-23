@@ -560,26 +560,26 @@ async function loadNative(projectName, panel) {
   if (data.binaries.length) {
     parts.push(h('h2', {}, 'Analyzed files (' + data.binaries.length + ')'), select, detail);
   } else {
-    parts.push(h('p', {class: 'subtitle'}, 'No native file was analyzed, so there are no functions to show.' + (data.inventory ? ' The reasons are listed with the files.' : '')));
+    parts.push(h('p', {class: 'subtitle'}, 'No file was analyzed, so there is nothing more to show.' + (data.inventory ? ' The reasons are listed with the files.' : '')));
   }
   panel.replaceChildren(...parts);
   if (data.binaries.length) await show(data.binaries[0].path);
 }
 
 function nativeInventory(app, problems, open) {
-  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', java: null, script: null, other: 'other', unreadable: 'not opened'};
+  const kinds = {native: 'native code', dotNet: '.NET', electronArchive: 'Electron archive', electronFolder: null, android: null, java: null, script: null, other: 'other', unreadable: 'not opened'};
   const row = f => h('tr', {},
-    h('td', {}, f.analyzedAs ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
+    h('td', {}, f.analyzedAs && problems.has(f.analyzedAs.toLowerCase()) ? h('button', {class: 'native-link', type: 'button', onclick: () => open(f.analyzedAs)}, f.path) : f.path),
     h('td', {}, f.isMain ? h('span', {class: 'badge-tooling', style: 'margin:0 6px 0 0'}, 'main') : null,
-      [f.kind in kinds ? kinds[f.kind] : f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file, its .NET code is not analyzed' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
+      [f.kind in kinds ? kinds[f.kind] : f.kind, f.role, f.architecture, f.isDotNetBundle ? '.NET program in a single file' : null].filter(Boolean).join(', '), f.statedAs ? h('div', {class: 'native-note'}, 'Calls itself: ' + f.statedAs) : null),
     h('td', {}, f.kind === 'unreadable' ? '' : formatSize(f.sizeBytes)),
-    h('td', {}, f.analyzedAs ? (problems.get(f.analyzedAs.toLowerCase()) ? 'only in part: ' + problems.get(f.analyzedAs.toLowerCase()) : 'yes') + (f.fromEarlierRun ? ', in an earlier run' : '') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
+    h('td', {}, f.analyzedAs ? (problems.get(f.analyzedAs.toLowerCase()) ? 'only in part: ' + problems.get(f.analyzedAs.toLowerCase()) : 'yes') + (f.analyzedBy ? ', by ' + f.analyzedBy : '') + (f.fromEarlierRun ? ', in an earlier run' : '') : 'no: ' + (f.notAnalyzedReason || 'unknown')));
   const reasons = Object.entries(app.notAnalyzed);
   return h('div', {class: 'data-card'},
     h('h3', {}, 'Application files (' + app.totalFiles + ')'),
     h('p', {class: 'native-note'}, app.folder),
     h('p', {class: 'native-note'}, app.mainSelection),
-    app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + ' and is not analyzed.') : null,
+    app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + '.') : null,
     reasons.length ? h('details', {}, h('summary', {}, plural(reasons.reduce((n, r) => n + r[1], 0), 'file') + ' not analyzed, by reason'),
       h('ul', {class: 'native-list'}, reasons.map(([reason, count]) => h('li', {}, count + ': ' + reason)))) : null,
     pagedList(app.files, {tag: 'tbody', row, match: app.files.length > 10 ? f => f.path : null, placeholder: 'Find a file',
@@ -590,29 +590,52 @@ function nativeInventory(app, problems, open) {
 function nativeBinary(projectName, b) {
   const fact = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
   const functionCount = b.functionTotal > b.functions.length ? b.functions.length + ' of ' + b.functionTotal : b.functions.length;
+  const isNative = b.kind === 'native';
   const importCount = b.imports.reduce((n, g) => n + g.names.length, 0);
   return h('div', {},
     h('div', {class: 'data-card', style: 'margin-top:16px'}, h('h3', {}, b.name),
       h('dl', {class: 'native-facts'},
         fact('Format', b.format), fact('Architecture', b.architecture + (b.bitness ? ', ' + b.bitness + '-bit' : '')), fact('Size', formatSize(b.sizeBytes)),
-        fact('Decompiler', b.engine || 'none ran'), fact('Functions', functionCount), fact('Exports', b.exports.length), fact('Imports', importCount)),
+        isNative ? [fact('Decompiler', b.engine || 'none ran'), fact('Functions', functionCount), fact('Exports', b.exports.length)] : null,
+        b.typeTotal ? fact('.NET types', b.typeTotal) : null, fact('Imports', importCount)),
+      b.sourceFolder ? h('p', {class: 'native-note'}, plural(b.sourceFileCount, 'C# file') + ' decompiled by ILSpy in the project folder: ' + b.sourceFolder) : null,
+      b.unreadLibraries.length ? h('p', {class: 'native-note'}, 'Packed inside and not read: ' + b.unreadLibraries.join(', ')) : null,
       h('p', {class: 'native-note'}, 'SHA-256 ' + b.sha256),
       b.libraries.length ? h('p', {class: 'native-note'}, 'Seems to use or contain (inferred): ' + b.libraries.map(l => l.library + (l.version ? ' ' + l.version : '') + ' (' + l.confidence + ' confidence)').join(', ')) : null,
       b.limitations.length ? h('div', {}, h('h3', {}, 'Limitations'), h('ul', {class: 'native-list'}, b.limitations.map(l => h('li', {}, l)))) : null),
-    h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + functionCount + ')'),
+    b.package ? h('div', {class: 'data-card'}, h('h3', {}, 'What it is built from'),
+      h('p', {class: 'native-note'}, 'From package.json. The author wrote it, and nothing here checks it.'),
+      h('dl', {class: 'native-facts'}, [['Name', b.package.name], ['Version', b.package.version], ['First script', b.package.main], ['Description', b.package.description]].filter(x => x[1]).map(x => fact(x[0], x[1]))),
+      b.package.dependencies.length ? pagedList(b.package.dependencies, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: d => d.name, placeholder: 'Find a package',
+        row: d => h('li', {}, h('code', {}, d.name), ' ' + d.version)}) : null) : null,
+    b.assemblies.length ? h('div', {class: 'data-card'}, h('h3', {}, 'What it is built from'),
+      h('p', {class: 'native-note'}, 'Observed in the .NET metadata: the target framework, and the assemblies it was built against. The application can come with other versions.'),
+      b.assemblies.map((a, i) => h('details', i ? {} : {open: ''}, h('summary', {}, a.name + ' ' + (a.version || '') + ', built for ' + a.builtFor),
+        a.references.length ? pagedList([...a.references].sort((x, y) => x.isDotNet - y.isDotNet || x.canBePackage - y.canBePackage), {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: a.references.length > 10 ? r => r.name : null, placeholder: 'Find an assembly',
+          row: r => h('li', {}, h('code', {}, r.name), ' ' + r.version + (r.isDotNet ? ', a part of .NET' : r.canBePackage ? ', from Microsoft, can be a package' : ''))}) : h('p', {class: 'native-note'}, 'It refers to no other assembly.'),
+        a.referenceTotal > a.references.length ? h('p', {class: 'native-note'}, plural(a.referenceTotal - a.references.length, 'more reference') + ' not stored.') : null))) : null,
+    b.typeTotal ? h('div', {class: 'data-card'}, h('h3', {}, '.NET types (' + b.typeTotal + ')'),
+      b.typeTotal > b.types.length ? h('p', {class: 'native-note'}, 'Only ' + b.types.length + ' of them were stored.') : null,
+      pagedList(b.types, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: t => t.name, placeholder: 'Find a type',
+        row: t => h('li', {}, t.kind + ' ', h('code', {}, t.name))})) : null,
+    !isNative ? null : h('div', {class: 'data-card'}, h('h3', {}, 'Functions (' + functionCount + ')'),
       b.functionTotal > b.functions.length ? h('p', {class: 'native-note'}, 'The decompiler found ' + b.functionTotal + ' functions. Only a part of them was stored.') : null,
       h('p', {class: 'native-note'}, b.functions.length ? 'Recovered by ' + b.engine + '. Exported functions and those with readable texts come first. Select one to read its code.'
         : 'No functions were recovered. See the limitations and open questions.'),
       b.functions.length ? pagedList(b.functions, {row: f => nativeFunction(projectName, b.path, f), match: f => f.name + ' ' + f.address, placeholder: 'Find a function by name or address'}) : null),
-    h('div', {class: 'data-card'}, h('h3', {}, 'Exported functions (' + b.exports.length + ')'),
+    !isNative ? null : h('div', {class: 'data-card'}, h('h3', {}, 'Exported functions (' + b.exports.length + ')'),
       b.exports.length ? pagedList(b.exports, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, match: e => e.name, placeholder: 'Find an export',
         row: e => h('li', {}, h('code', {}, e.name), e.forwardsTo ? ' (passed on to ' + e.forwardsTo + ')' : null)}) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
-    h('div', {class: 'data-card'}, h('h3', {}, 'Imports by library (' + importCount + ')'),
+    !isNative && !importCount ? null : h('div', {class: 'data-card'}, h('h3', {}, (isNative ? 'Imports by library (' : 'Calls into native libraries (P/Invoke) (') + importCount + ')'),
       b.imports.length ? b.imports.map(g => h('details', {}, h('summary', {}, (g.library || 'library not recorded') + ' (' + g.names.length + ')' + (g.purpose ? ': usually for ' + g.purpose : '')),
         h('div', {class: 'native-names'}, h('code', {}, g.names.join(', ') || 'No names recorded for this library.')))) : h('p', {class: 'native-note'}, 'None found. If the tables could not be read, the limitations say so.')),
-    b.urls.length ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + b.urls.length + ')'),
-      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.'),
-      pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))})) : null);
+    b.urls.length || b.serverPaths.length || b.urlsLeftOut ? h('div', {class: 'data-card'}, h('h3', {}, 'Web addresses in the file (' + (b.urls.length + b.serverPaths.length + b.urlsLeftOut) + ')'),
+      h('p', {class: 'native-note'}, 'That an address is in the file does not show that the program contacts it.' + (b.urlMarks ? ' ' + b.urlMarks : '')),
+      b.urls.length ? pagedList(b.urls, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u))}) : null,
+      b.serverPaths.length ? h('div', {}, h('h3', {}, 'Paths that seem to be sent to a server (' + b.serverPaths.length + ')'),
+        h('p', {class: 'native-note'}, 'Inferred from the names around them in the C# source. The HTTP method is not known.'),
+        pagedList(b.serverPaths, {tag: 'ul', wrap: list => { list.className = 'native-list'; return list; }, row: u => h('li', {}, h('code', {}, u.url), u.place ? ' at ' + u.place : '')})) : null,
+      b.urlsLeftOut ? h('p', {class: 'native-note'}, b.urlsLeftOut + (b.urlsLeftOut === 1 ? ' doubtful address' : ' doubtful addresses') + ' (short or incomplete) not shown here, only in knowledge/native-binaries.json.') : null) : null);
 }
 
 function nativeFunction(projectName, path, f) {

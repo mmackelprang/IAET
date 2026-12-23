@@ -28,9 +28,13 @@ public static class AtomicFile
                 File.Move(temporary, path, overwrite: true);
                 return;
             }
-            catch (Exception ex) when (attempt < 40 && ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (attempt < FileInUse.Attempts && ex is IOException or UnauthorizedAccessException)
             {
-                await Task.Delay(50, ct).ConfigureAwait(false);
+                await Task.Delay(FileInUse.Pause, ct).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException ex) when (FileInUse.IsOpenElsewhere(path))
+            {
+                throw FileInUse.Error($"{path} could not be replaced, because another program has it open.", ex);
             }
         }
     }

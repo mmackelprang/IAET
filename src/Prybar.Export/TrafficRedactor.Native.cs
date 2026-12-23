@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Export.Generators;
@@ -35,6 +37,8 @@ public sealed partial class TrafficRedactor
         {
             Urls = [.. known.Urls.Select(u => u with { Url = SecretRedactor.Redact(RedactUrl(u.Url)) })],
             Limitations = [.. known.Limitations.Select(SecretRedactor.Redact)],
+            Package = known.Package is null ? null : Change(known.Package, SecretRedactor.Redact),
+            Assemblies = [.. known.Assemblies.Select(a => Change(a, SecretRedactor.Redact))],
         };
     }
 
@@ -46,6 +50,21 @@ public sealed partial class TrafficRedactor
         {
             Pseudocode = known.Pseudocode is null ? null : SecretRedactor.RedactCode(known.Pseudocode),
             ReferencedStrings = [.. known.ReferencedStrings.Select(SecretRedactor.Redact)],
+        };
+    }
+
+    /// <summary>What <c>prybar native search</c> prints, by the same rules as in the report.</summary>
+    /// <param name="kind">"url", "string", "source" for code, "note" for a sentence, or anything else for a name.</param>
+    /// <param name="text">The whole text: half a credential would not be recognized.</param>
+    public string RedactFound(string kind, string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return kind switch
+        {
+            "url" => SecretRedactor.Redact(RedactUrl(text)),
+            "string" or "note" => SecretRedactor.Redact(ReplaceKnown(text)),
+            "source" => RedactCode(text),
+            _ => RedactName(text),
         };
     }
 
@@ -73,6 +92,7 @@ public sealed partial class TrafficRedactor
                 StatedAs = Known(f.StatedAs),
                 AnalyzedAs = f.AnalyzedAs is null ? null : RedactName(f.AnalyzedAs),
                 NotAnalyzedReason = Known(f.NotAnalyzedReason),
+                AnalyzedBy = Known(f.AnalyzedBy),
             })],
         },
         OpenUnknowns = [.. knowledge.OpenUnknowns.Select(WithoutKnown)],
@@ -88,19 +108,83 @@ public sealed partial class TrafficRedactor
         Imports = [.. binary.Imports.Select(WithoutKnown)],
         Exports = [.. binary.Exports.Select(WithoutKnown)],
         JniBindings = [.. binary.JniBindings.Select(j => j with { Symbol = RedactName(j.Symbol), JavaClass = RedactName(j.JavaClass), JavaMethod = RedactName(j.JavaMethod) })],
-        Urls = [.. binary.Urls.Select(u => u with { Url = RemoveKnownFromUrl(u.Url), Context = Known(u.Context) })],
+        Types = [.. binary.Types.Select(t => t with { Name = RedactName(t.Name) })],
+        SourceFolder = binary.SourceFolder is null ? null : RedactName(binary.SourceFolder),
+        Urls = [.. binary.Urls.Select(u => u with { Url = RemoveKnownFromUrl(u.Url), Context = Known(u.Context), SourceFile = u.SourceFile is null ? null : RedactName(u.SourceFile) })],
         Libraries = [.. binary.Libraries.Select(l => l with { MatchedIndicators = Known(l.MatchedIndicators) })],
         Evidence = [.. binary.Evidence.Select(e => e with { Location = Known(e.Location), Limitations = Known(e.Limitations) })],
         Unknowns = [.. binary.Unknowns.Select(WithoutKnown)],
         Limitations = Known(binary.Limitations),
+        UnreadLibraries = [.. binary.UnreadLibraries.Select(RedactName)],
+        Package = binary.Package is null ? null : Change(binary.Package, t => ReplaceKnown(t)),
+        Assemblies = [.. binary.Assemblies.Select(a => Change(a, RedactName))],
     };
+
+    private static DotNetAssembly Change(DotNetAssembly assembly, Func<string, string> change) => assembly with
+    {
+        Name = change(assembly.Name),
+        TargetFramework = assembly.TargetFramework is null ? null : change(assembly.TargetFramework),
+        RuntimeVersion = assembly.RuntimeVersion is null ? null : change(assembly.RuntimeVersion),
+        References = [.. assembly.References.Select(r => r with { Name = change(r.Name) })],
+    };
+
+    private static PackageManifest Change(PackageManifest package, Func<string, string> change) => package with
+    {
+        Name = package.Name is null ? null : change(package.Name),
+        Version = package.Version is null ? null : change(package.Version),
+        Description = package.Description is null ? null : change(package.Description),
+        Main = package.Main is null ? null : change(package.Main),
+        Dependencies = [.. package.Dependencies.Select(d => new PackageDependency(change(d.Name), change(d.Version)))],
+    };
+
+    /// <summary>Hides the texts of a function that its pseudocode gives to the name of a secret.</summary>
+    /// <param name="strings">The texts.</param>
+    /// <param name="pseudocode">The pseudocode, if there is any.</param>
+    public static IReadOnlyList<string> RedactNamed(IReadOnlyList<string> strings, string? pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(strings);
+        if (strings.Count == 0 || pseudocode is null)
+            return strings;
+        var named = SecretRedactor.NamedSecrets(pseudocode);
+        return named.Count == 0 ? strings : [.. strings.Select(s => named.Contains(s) ? Mark : s)];
+    }
+
+    /// <summary>The same for the stored file, which pages show as it is.</summary>
+    private static string RedactNamed(string binariesFile)
+    {
+        try
+        {
+            var changed = false;
+            var root = JsonNode.Parse(binariesFile);
+            foreach (var function in Items(root, "binaries").SelectMany(b => Items(b, "functions")))
+            {
+                if (function?["pseudocode"] is not System.Text.Json.Nodes.JsonValue code || !code.TryGetValue<string>(out var text) || function["referencedStrings"] is not JsonArray strings)
+                    continue;
+                var named = SecretRedactor.NamedSecrets(text);
+                for (var i = 0; named.Count > 0 && i < strings.Count; i++)
+                {
+                    if (strings[i] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var s) && named.Contains(s))
+                        (strings[i], changed) = (Mark, true);
+                }
+            }
+            return changed ? root!.ToJsonString(Indented) : binariesFile;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return binariesFile; // Damaged. It is still searched as text.
+        }
+
+        static IEnumerable<JsonNode?> Items(JsonNode? node, string name) => (node as JsonObject)?[name] as JsonArray ?? [];
+    }
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     private NativeFunction WithoutKnown(NativeFunction function) => function with
     {
         Name = RedactName(function.Name),
         Callers = [.. function.Callers.Select(RedactName)],
         Callees = [.. function.Callees.Select(RedactName)],
-        ReferencedStrings = Known(function.ReferencedStrings),
+        ReferencedStrings = Known(RedactNamed(function.ReferencedStrings, function.Pseudocode)),
         Pseudocode = Known(function.Pseudocode),
     };
 
@@ -109,6 +193,7 @@ public sealed partial class TrafficRedactor
         Name = RedactName(symbol.Name),
         Library = symbol.Library is null ? null : RedactName(symbol.Library),
         ForwardsTo = symbol.ForwardsTo is null ? null : RedactName(symbol.ForwardsTo),
+        DeclaredBy = symbol.DeclaredBy is null ? null : RedactName(symbol.DeclaredBy),
     };
 
     private ResidualUnknown WithoutKnown(ResidualUnknown unknown) => unknown with

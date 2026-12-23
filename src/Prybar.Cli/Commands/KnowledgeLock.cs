@@ -1,3 +1,5 @@
+using Prybar.Core.Utilities;
+
 namespace Prybar.Cli.Commands;
 
 /// <summary>
@@ -20,16 +22,11 @@ internal static class KnowledgeLock
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (!IsHeldByAnother(ex))
+            if (!FileInUse.Is(ex))
                 throw new CliException($"The lock of this project cannot be set: {ex.Message} Nothing was analyzed.", ex);
             throw new CliException("Another --app run is working on this project, which holds one application. Run this again when it has finished. Nothing was analyzed.", ex);
         }
     }
-
-    /// <summary>Whether the file is open elsewhere, and not, for example, the disk full or the path too long.</summary>
-    internal static bool IsHeldByAnother(Exception ex) => ex is IOException && (OperatingSystem.IsWindows()
-        ? (ex.HResult & 0xFFFF) is 32 or 33 // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-        : ex.HResult is 11 or 35); // EWOULDBLOCK on Linux and on macOS
 
     /// <param name="knowledgePath">The file that is about to be merged, named in the error.</param>
     /// <param name="lockPath">The file to hold open; its folder must exist.</param>
@@ -46,7 +43,7 @@ internal static class KnowledgeLock
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                if (!IsHeldByAnother(ex))
+                if (!FileInUse.Is(ex))
                     throw new CliException($"{knowledgePath} was not updated, because its lock cannot be set: {ex.Message}", ex);
                 if (TimeProvider.System.GetElapsedTime(started) >= patience)
                     throw new CliException($"{knowledgePath} was not updated, because another run of prybar kept it locked for {patience.TotalSeconds:0} seconds ({lockPath}). Run this again when the other run has finished.", ex);

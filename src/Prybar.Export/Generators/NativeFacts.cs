@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 using Prybar.Native;
 using Prybar.Native.Extractors;
 
@@ -181,7 +182,72 @@ internal static partial class NativeFacts
         ? $"{binary.Functions.Count} of {binary.FunctionTotal} functions stored"
         : Count(binary.Functions.Count, "function");
 
-    public static string DescribeMachine(NativeBinaryInfo binary) =>
+    public static string DescribeMachine(NativeBinaryInfo binary) => binary.Kind switch
+    {
+        AppFileKind.DotNet => ".NET code",
+        AppFileKind.ElectronArchive => "Electron archive with JavaScript",
+        AppFileKind.ElectronFolder => "JavaScript of an unpacked Electron application",
+        _ => DescribeNative(binary),
+    };
+
+    /// <summary>
+    /// Paths that the source seems to send to a server. They are doubtful, because only names around them say so, but often
+    /// all that shows what a program asks a server for.
+    /// </summary>
+    public static IReadOnlyList<ExtractedUrl> ServerPaths(NativeBinaryInfo binary) =>
+        binary.SourceFolder is null ? [] : [.. binary.Urls.Where(u => u.HttpMethod is null && u.Url.StartsWith('/'))];
+
+    /// <summary>What the marks in addresses mean; null when none of these has one.</summary>
+    public static string? MarksIn(IEnumerable<ExtractedUrl> urls)
+    {
+        var texts = urls.Select(u => u.Url).ToList();
+        var hasEnd = texts.Any(t => t.EndsWith(AddressText.EndNotRead, StringComparison.Ordinal));
+        if (!hasEnd && !texts.Any(t => t.Contains('{', StringComparison.Ordinal)))
+            return null;
+        return $"A part in braces, such as {AddressText.Placeholder}, is filled in by the program.{(hasEnd ? $" {AddressText.EndNotRead} means that the address goes on, but its end could not be read." : string.Empty)}";
+    }
+
+    /// <summary><c>.NETFramework,Version=v4.8</c> as people write it: .NET Framework 4.8.</summary>
+    public static string TargetFramework(DotNetAssembly assembly)
+    {
+        if (assembly.TargetFramework is { } target)
+        {
+            var parts = target.Split(',', StringSplitOptions.TrimEntries);
+            var version = parts.FirstOrDefault(p => p.StartsWith("Version=v", StringComparison.OrdinalIgnoreCase))?["Version=v".Length..];
+            var profile = parts.Any(p => p.Equals("Profile=Client", StringComparison.OrdinalIgnoreCase)) ? " (Client Profile)" : string.Empty;
+            return (parts[0], version) switch
+            {
+                (_, null) => target,
+                (".NETFramework", _) => $".NET Framework {version}{profile}",
+                (".NETStandard", _) => $".NET Standard {version}",
+                (".NETCoreApp", _) => $"{(version.StartsWith('1') && version.Length < 4 || version.StartsWith("2.", StringComparison.Ordinal) || version.StartsWith("3.", StringComparison.Ordinal) ? ".NET Core" : ".NET")} {version}",
+                _ => target,
+            };
+        }
+        // Compilers state it since .NET Framework 4.
+        return assembly.RuntimeVersion switch
+        {
+            null => "not stated",
+            "v2.0.50727" => ".NET Framework 2.0, 3.0 or 3.5 (by the version of the metadata, v2.0.50727)",
+            "v1.1.4322" => ".NET Framework 1.1 (by the version of the metadata, v1.1.4322)",
+            var version => $"not stated (version of the metadata: {version})",
+        };
+    }
+
+    /// <summary>The address, with the HTTP method when it stands in a call.</summary>
+    public static string Address(ExtractedUrl url) => url.HttpMethod is null ? url.Url : $"{url.HttpMethod} {url.Url}";
+
+    /// <summary>File and line inside the analyzed file, or null when only the file as a whole is known.</summary>
+    public static string? Place(ExtractedUrl url) => url.LineNumber is null || url.SourceFile is null ? null : string.Create(CultureInfo.InvariantCulture, $"{url.SourceFile}:{url.LineNumber}");
+
+    /// <summary>The namespaces of a .NET file with their number of types, the largest first.</summary>
+    public static IReadOnlyList<(string Name, int Types)> Namespaces(NativeBinaryInfo binary) => binary.Types
+        .GroupBy(t => t.Name.LastIndexOf('.') is var dot and > 0 ? t.Name[..dot] : "(none)", StringComparer.Ordinal)
+        .Select(g => (g.Key, g.Count()))
+        .OrderByDescending(g => g.Item2).ThenBy(g => g.Key, StringComparer.Ordinal)
+        .ToList();
+
+    private static string DescribeNative(NativeBinaryInfo binary) =>
         $"{FormatName(binary.Format)}, {(binary.Bitness > 0 ? $"{binary.Bitness}-bit " : string.Empty)}{binary.Architecture}";
 
     public static string FormatName(BinaryFormat? format) => format switch

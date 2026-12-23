@@ -61,11 +61,11 @@ public class NativeAndDoctorCommandTests
             },
         };
 
-        var hits = NativeCommand.Search(binaries, "frequency").ToList();
+        var hits = NativeCommand.Search(binaries, "frequency", (_, text) => text).ToList();
 
         hits.Select(h => h.Kind).Should().BeEquivalentTo("export", "jni", "url", "function");
-        NativeCommand.Search(binaries, "FREQ=").Should().ContainSingle(h => h.Kind == "string");
-        NativeCommand.Search(binaries, "ssl").Should().ContainSingle(h => h.Kind == "import");
+        NativeCommand.Search(binaries, "FREQ=", (_, text) => text).Should().ContainSingle(h => h.Kind == "string");
+        NativeCommand.Search(binaries, "ssl", (_, text) => text).Should().ContainSingle(h => h.Kind == "import");
     }
 
     [Fact]
@@ -251,7 +251,7 @@ public class NativeAndDoctorCommandTests
         var noEngine = truncated with { Path = "b.dll", Functions = [], FunctionTotal = null, Limitations = ["Pe import and export tables were not read (this needs zword), so empty lists do not mean there are none."] };
         var full = truncated with { FunctionTotal = 1, Limitations = [] };
 
-        NativeCommand.Search([truncated], "LIBUSB").Should().Equal(("a.dll", "library", "libusb-1.0.dll"));
+        NativeCommand.Search([truncated], "LIBUSB", (_, text) => text).Should().Equal(("a.dll", "library", "libusb-1.0.dll"));
         NativeCommand.SearchGaps(truncated).Should().HaveCount(2).And.Contain(g => g.Contains("only 1 of 6352")).And.Contain(g => g.Contains("page 2"));
         NativeCommand.SearchGaps(noEngine).Should().HaveCount(2).And.Contain(g => g.Contains("no functions are stored")).And.Contain(g => g.Contains("not read"));
         NativeCommand.SearchGaps(full).Should().BeEmpty();

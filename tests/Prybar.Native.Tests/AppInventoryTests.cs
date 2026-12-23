@@ -82,7 +82,7 @@ public sealed class AppInventoryTests : IDisposable
     [InlineData(true)]
     public void Pe_with_a_cli_header_is_dotnet(bool pe32)
     {
-        Classify(Pe(cli: true, pe32: pe32)).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.DotNet && c.Reason == AppFileClassifier.DotNetReason);
+        Classify(Pe(cli: true, pe32: pe32)).Should().Match<AppFileClassification>(c => c.Kind == AppFileKind.DotNet && c.Reason == null);
         var damaged = Pe(cli: true, pe32: pe32);
         damaged[pe32 ? ^88 : ^72] = 0;
         Classify(damaged).Reason.Should().Be(AppFileClassifier.DamagedReason, "there is no CLI header at the address");
@@ -328,7 +328,7 @@ public sealed class AppInventoryTests : IDisposable
         files.Where(f => f.IsMain).Select(f => f.Path).Should().Equal(["App.exe", "small.dat"], "the content decides, not the extension");
         files.Where(f => f.Kind == AppFileKind.Native).Select(f => f.Path)
             .Should().Equal("App.exe", "small.dat", "unins000.exe", "bin/tool.exe", "core.dll", "vcruntime140.dll");
-        files.Where(f => f.Kind != AppFileKind.Native).Should().OnlyContain(f => f.NotAnalyzedReason != null);
+        files.Where(f => !AppInventoryScanner.CanBeAnalyzed(f.Kind)).Should().OnlyContain(f => f.NotAnalyzedReason != null);
         files.Single(f => f.Path == "empty.dll").NotAnalyzedReason.Should().Be(AppFileClassifier.EmptyReason);
         files.Should().HaveCount(10);
         files.Should().OnlyContain(f => f.StatedAs == null, "none of these files has version information");
@@ -360,6 +360,23 @@ public sealed class AppInventoryTests : IDisposable
         var (files, selected) = AppInventoryScanner.Select(AppInventoryScanner.Scan(Root, null), 2);
         selected.Select(s => s.File.Path).Should().Equal("main.exe", "a_codec.dll");
         files.Count(f => f.NotAnalyzedReason?.Contains("limit of 2", StringComparison.Ordinal) == true).Should().Be(3);
+    }
+
+    [Fact]
+    public void The_limit_counts_each_kind_and_takes_framework_files_last()
+    {
+        Put("main.exe", Pe());
+        Put("Microsoft.Data.dll", Pe(dll: true, cli: true));
+        Put("Shop.dll", Pe(dll: true, cli: true));
+        Put("de/Shop.resources.dll", Pe(dll: true, cli: true));
+        Put("resources/app.asar", Asar);
+        Put("demo.apk", Jar("x"));
+
+        var (files, selected) = AppInventoryScanner.Select(AppInventoryScanner.Scan(Root, null), 1);
+
+        selected.Select(s => s.File.Path).Should().BeEquivalentTo("main.exe", "Shop.dll", "resources/app.asar");
+        files.Count(f => f.NotAnalyzedReason?.StartsWith(AppInventoryScanner.OverLimit, StringComparison.Ordinal) == true).Should().Be(2);
+        files.Single(f => f.Path == "demo.apk").Should().Match<AppFile>(f => f.Kind == AppFileKind.Android && f.NotAnalyzedReason == AppFileClassifier.AndroidReason);
     }
 
     [Fact]
@@ -452,5 +469,27 @@ public sealed class AppInventoryTests : IDisposable
         using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { RedirectStandardOutput = true, CreateNoWindow = true })!;
         process.WaitForExit();
         process.ExitCode.Should().Be(0);
+    }
+
+    [Fact]
+    public void Tools_that_come_along_are_not_main_programs()
+    {
+        Put("AudioConverter.exe", Pe());
+        Put("ffmpeg64.exe", Pe(length: 90_000));
+        Put("ffmpeg.exe", Pe(length: 90_000));
+        Put("7zFM.exe", Pe());
+
+        AppInventoryScanner.Scan(Root, null).Where(f => f.IsMain).Select(f => f.Path).Should().BeEquivalentTo("AudioConverter.exe", "7zFM.exe");
+
+        File.Delete(Path.Combine(Root, "AudioConverter.exe"));
+        File.Delete(Path.Combine(Root, "7zFM.exe"));
+        AppInventoryScanner.Scan(Root, null).Count(f => f.IsMain).Should().Be(2, "here the tools are the application");
+    }
+
+    [Fact]
+    public void A_damaged_archive_is_told_from_other_files()
+    {
+        Classify([1, 2, 3, 4], "app.asar").Reason.Should().Be(AppFileClassifier.DamagedArchiveReason);
+        Classify([1, 2, 3, 4], "app.dat").Reason.Should().Be(AppFileClassifier.NotCodeReason);
     }
 }

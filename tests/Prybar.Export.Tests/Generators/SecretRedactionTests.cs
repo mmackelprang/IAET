@@ -196,6 +196,125 @@ public sealed class SecretRedactionTests
         NativeFacts.RedactCode(code).Should().Be(code);
     }
 
+    /// <summary>Code in which the name says that "hunter2x" is a secret.</summary>
+    [Theory]
+    [InlineData("""string password = "hunter2x";""")]
+    [InlineData("""private const string clientSecret = "hunter2x";""")]
+    [InlineData("""public static readonly string API_KEY = "hunter2x", Other = "b";""")]
+    [InlineData("""{ "password", "hunter2x" }""")]
+    [InlineData("""x = new Dictionary<string, string> { { "user", "bob" }, { "password", "hunter2x" } };""")]
+    [InlineData("""client.DefaultRequestHeaders.Add("X-Api-Key", "hunter2x");""")]
+    [InlineData("""c = new NetworkCredential("user", "hunter2x");""")]
+    [InlineData("""c = new NetworkCredential("user", "hunter2x", "domain");""")]
+    [InlineData("[DefaultSettingValue(\"hunter2x\")]\npublic string SmtpPassword\n{\n\tget")]
+    [InlineData("[UserScopedSetting]\n[DebuggerNonUserCode]\n[DefaultSettingValue(\"hunter2x\")]\npublic string ApiKey => (string)this[\"ApiKey\"];")]
+    [InlineData("x(); // Server=db;Password=hunter2x;")]
+    [InlineData("/* password: hunter2x */ x();")]
+    [InlineData("""if (password == "hunter2x")""")]
+    [InlineData("""if ("hunter2x" != user.Password && ok)""")]
+    [InlineData("""return password.Equals("hunter2x");""")]
+    [InlineData("""return "hunter2x".Equals(password);""")]
+    [InlineData("""return string.Equals(password, "hunter2x", StringComparison.Ordinal);""")]
+    [InlineData("""if (strcmp("hunter2x", password))""")]
+    [InlineData("""v1->password = L"hunter2x";""")]
+    [InlineData("""strcpy(g_password, "hunter2x");""")]
+    [InlineData("""config["Smtp:Password"] = "hunter2x";""")]
+    [InlineData("""txtPassword.Text = "hunter2x";""")]
+    [InlineData("""Login(user: "bob", password: "hunter2x");""")]
+    [InlineData("""x = { user: "bob", password: "hunter2x" }""")]
+    [InlineData("""password = isTest ? "hunter2x" : Read();""")]
+    [InlineData("""password = mode == "a" ? Read() : "hunter2x";""")]
+    [InlineData("""password = Read() ?? "hunter2x";""")]
+    [InlineData("""byte[] key = Read(), password = Encoding.UTF8.GetBytes("hunter2x");""")]
+    [InlineData("""string[] passwords = new string[2] { "hunter2x", "b" };""")]
+    [InlineData("""public string Password { get; set; } = "hunter2x";""")]
+    [InlineData("""public string Password => "hunter2x";""")]
+    [InlineData("""switch (password) { case "hunter2x": return 1; }""")]
+    [InlineData("""builder.WithPassword("hunter2x");""")]
+    [InlineData("""x = '('; y = '"'; password = "hunter2x";""")]
+    [InlineData("""password = $"hunter2x{number}";""")]
+    [InlineData("""accessToken = "hunter2x";""")]
+    [InlineData("""token = "hunter2x9k3";""")]
+    [InlineData("""password = "hunter2xPassword";""")]
+    [InlineData("""password = 5 + "hunter2x";""")]
+    [InlineData("""} } ) password = "hunter2x";""")]
+    public void Texts_with_the_name_of_a_secret_are_hidden_in_code(string code)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        var redacted = NativeFacts.RedactCode(code);
+
+        redacted.Should().Contain(Mark).And.NotContain("hunter2x");
+        redacted.Count(c => c == '\n').Should().Be(code.Count(c => c == '\n'));
+        // Everything but the values stays.
+        redacted.Replace("\"" + Mark + "\"", "\"hunter2x\"", StringComparison.Ordinal).Length.Should().BeInRange(code.Length - 12, code.Length + 12);
+    }
+
+    [Theory]
+    [InlineData("""token = Read();""")]
+    [InlineData("""password = "";""")]
+    [InlineData("""passwordLabel = "Password:";""")]
+    [InlineData("""password = Prompt("Enter your password");""")]
+    [InlineData("""password = "Enter your password";""")]
+    [InlineData("""errors.Add("password", "The password is too short.");""")]
+    [InlineData("""PasswordFormat = "Hashed";""")]
+    [InlineData("""authentication = "Windows";""")]
+    [InlineData("""credentialType = "Basic";""")]
+    [InlineData("""tokenKind = "Identifier";""")]
+    [InlineData("""if (token == "(" || token == "end" || token.Equals("begin"))""")]
+    [InlineData("""switch (token) { case "select": return Select(token, "from"); }""")]
+    [InlineData("""public const string ApiKey = "X-Api-Key";""")]
+    [InlineData("""private const string PasswordKey = "Password";""")]
+    [InlineData("""private const string PasswordOption = "--password";""")]
+    [InlineData("""grant["grant_type"] = "client_credentials";""")]
+    [InlineData("""{ "username", "bob" }""")]
+    [InlineData("""new string[2] { "password", "username" }""")]
+    [InlineData("""throw new ArgumentNullException("password");""")]
+    [InlineData("""throw new ArgumentException(SR.PasswordTooShort, "value");""")]
+    [InlineData("""password = password.Replace("a", "b");""")]
+    [InlineData("""text = Mask(password, "stars");""")]
+    [InlineData("""password = settings.Get("Smtp.Login");""")]
+    [InlineData("""authHeader = $"Bearer {token}";""")]
+    [InlineData("""connectionString = "Server=db.test;Database=shop;Integrated Security=True";""")]
+    [InlineData("""tokenEndpoint = "https://login.vendor.test/oauth/token";""")]
+    [InlineData("""PasswordClaim = "http://schemas.vendor.test/claims/password";""")]
+    [InlineData("""{ "TripleDESKeyWrap", "1.2.840.113549.1.9.16.3.6" }""")]
+    [InlineData("""UseAuthentication("Cookies");""")]
+    [InlineData("""private const string _passwordRecoveryLinkID = "PasswordRecoveryLink";""")]
+    [InlineData("""FindControl("Password", "Login_NoPasswordTextBox");""")]
+    [InlineData("""PwdInfo = "Vendor.PasswordInfo.LastPasswordSet";""")]
+    [InlineData("""x = kind switch { Kind.Password => "PasswordCredentials", _ => "b" };""")]
+    [InlineData("""key = Derive(section.EncryptionKey, 0, 256, "Broken");""")]
+    [InlineData("""new Cipher(encryptionKey, "AES_256_CBC");""")]
+    [InlineData("""Get(cannotChangePassword, "Reason");""")]
+    [InlineData("/// <returns>The default is \"Password:\".</returns>")]
+    [InlineData("""x = password; name = "bob";""")]
+    [InlineData("""Info($"userToken:{userToken} Id:{Id}", "Complete");""")]
+    [InlineData("""Login(password, name == "bob");""")]
+    [InlineData("""lblPassword.Text = "Kennwort";""")]
+    [InlineData("[DefaultSettingValue(\"Hashed\")]\npublic string PasswordFormat\n{\n\tget")]
+    [InlineData("[DefaultSettingValue(\"bob\")]\npublic string User { get; }\npublic string Password { get; }")]
+    public void Ordinary_code_survives(string code) => NativeFacts.RedactCode(code).Should().Be(code);
+
+    /// <summary>A name inside a text does not make the text harmless.</summary>
+    [Theory]
+    [InlineData("supersecret")]
+    [InlineData("adminpassword")]
+    [InlineData("admin")]
+    [InlineData("MySecretWord")]
+    [InlineData("correct horse battery staple")]
+    public void Weak_passwords_are_hidden_too(string value) => NativeFacts.RedactCode($"password = \"{value}\";").Should().Be($"password = \"{Mark}\";");
+
+    [Fact]
+    public void Lines_of_code_keep_their_numbers()
+    {
+        const string code = "a = \"-----BEGIN PRIVATE KEY-----\n\"\n  \"AbCdEf012345678901234567890123456789\n\"\n  \"-----END PRIVATE KEY-----\";\npassword = \"FAKE\"\n  \"split\";\nlast();";
+
+        var lines = NativeFacts.RedactCode(code).Split('\n');
+
+        lines.Should().HaveCount(code.Split('\n').Length);
+        lines[^1].Should().Be("last();");
+    }
+
     [Fact]
     public void A_key_split_over_several_literals_is_hidden_in_code()
     {
@@ -234,6 +353,13 @@ public sealed class SecretRedactionTests
     [InlineData("://a:b@")]
     [InlineData("a@://")]
     [InlineData("authorization: token ")]
+    [InlineData("password = (")]
+    [InlineData("[Default(\"a\")")]
+    [InlineData("password == \"a\")]}")]
+    [InlineData("{ \"password\", \"a\" }, ")]
+    [InlineData("password, \"a\", ")]
+    [InlineData("password = \"a b\" ? ")]
+    [InlineData("/* password=")]
     public void Time_grows_with_the_length_of_hostile_text(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
@@ -277,6 +403,7 @@ public sealed class SecretRedactionTests
             NativeFacts.Redact(text);
             NativeFacts.RedactCode(text);
             NativeFacts.RedactCode($"puts(\"{text}\");");
+            NativeFacts.RedactCode($"password = \"{text}\";");
             best = Math.Min(best, watch.Elapsed.Ticks);
         }
         return best;

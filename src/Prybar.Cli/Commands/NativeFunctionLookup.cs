@@ -1,6 +1,7 @@
 using System.Text;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
+using Prybar.Export;
 using Prybar.Native;
 using Prybar.Native.Zword;
 
@@ -10,7 +11,12 @@ namespace Prybar.Cli.Commands;
 /// Builds function dossiers for <c>prybar native function</c>: what knowledge stores, plus what zword answers on demand
 /// for the parts that are not stored. Every part names the engine it came from.
 /// </summary>
-internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner? zword, string? zwordMissing, TimeSpan timeout)
+/// <param name="projectDirectory">The project.</param>
+/// <param name="zword">Runs zword; null when it is not available.</param>
+/// <param name="zwordMissing">Why it is not.</param>
+/// <param name="timeout">For one zword command.</param>
+/// <param name="hide">Hides credentials, given what a text is and the text, as <see cref="Export.TrafficRedactor.RedactFound"/> does.</param>
+internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner? zword, string? zwordMissing, TimeSpan timeout, Func<string, string, string>? hide = null)
 {
     private readonly List<string> _notes = [];
     private readonly List<string> _misses = [];
@@ -21,6 +27,9 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
     /// <summary>One line per searched binary without a match, saying whether that settles the question.</summary>
     public IReadOnlyList<string> Misses => _misses;
+
+    /// <summary>Whether the name is one of a .NET type, whose source the misses name.</summary>
+    public bool IsType { get; private set; }
 
     public async Task<IReadOnlyList<string>> FindAsync(IReadOnlyList<NativeBinaryInfo> binaries, string nameOrAddress, string? binaryFilter, CancellationToken ct)
     {
@@ -36,17 +45,25 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
                 ZwordFunctionAnswer? answer = null;
                 if (fromZword || function.Pseudocode is null)
                     (answer, _) = await AskAsync(binary, fromZword ? function.EntryAddress : function.Name, reportUnknownFunction: true, ct).ConfigureAwait(false);
-                dossiers.Add(Render(binary, function, answer));
+                dossiers.Add(Render(binary, function, answer, hide));
             }
             if (stored.Count > 0)
                 continue;
+
+            var types = DotNetTypeSource.Find(projectDirectory, binary, nameOrAddress, ct);
+            if (types.Count > 0)
+            {
+                IsType = true;
+                _misses.AddRange(types);
+                continue;
+            }
 
             // The stored list can be truncated, and an address inside a function matches no stored start.
             var (found, zwordAnswered) = fromZword
                 ? await AskAsync(binary, ToAddress(nameOrAddress), reportUnknownFunction: false, ct).ConfigureAwait(false)
                 : (null, false);
             if (found is not null)
-                dossiers.Add(Render(binary, binary.Functions.FirstOrDefault(f => Matches(f, found.Address)), found));
+                dossiers.Add(Render(binary, binary.Functions.FirstOrDefault(f => Matches(f, found.Address)), found, hide));
             else
                 _misses.Add(DescribeMiss(binary, nameOrAddress, fromZword, zwordAnswered));
         }
@@ -154,22 +171,24 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         return (at > 0 ? name[..at] : name).TrimStart('_');
     }
 
-    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer)
+    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer, Func<string, string, string>? hide = null)
     {
+        var isHiding = hide is not null;
+        hide ??= (_, text) => text;
         var engine = NativeCommand.EngineLabel(NativeBinaryAnalyzer.FunctionEngine(binary));
         // Zword's stored entries never hold callers or callees, so an empty list there means "not asked".
         var callsStored = stored is not null && engine != "zword";
         var name = stored is not null && answer?.Name.Contains(" (part of ", StringComparison.Ordinal) != true ? stored.Name : answer?.Name ?? stored!.Name;
 
         var sb = new StringBuilder();
-        var details = new List<string> { Path.GetFileName(binary.Path) };
+        var details = new List<string> { hide("name", Path.GetFileName(binary.Path)) };
         if (stored?.Size > 0)
             details.Add($"{stored.Size} bytes");
         if (stored?.IsThunk == true)
             details.Add("thunk");
         if (stored?.IsExternal == true)
             details.Add("external");
-        Line($"## {name} @ {stored?.EntryAddress ?? answer!.Address}  ({string.Join(", ", details)})");
+        Line($"## {hide("name", name)} @ {stored?.EntryAddress ?? answer!.Address}  ({string.Join(", ", details)})");
         // Ghidra says nothing about calls it could not resolve; for zword the pseudocode shows whether there are any.
         var unresolved = callsStored || answer?.Pseudocode is null ? "; indirect calls are not followed"
             : ZwordSweepParser.HasIndirectCalls(answer.Pseudocode) ? "; the pseudocode has indirect calls, whose targets are not known" : string.Empty;
@@ -177,21 +196,23 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         AppendCalls("Callers", callsStored ? stored!.Callers : answer?.Callers, "; calls through pointers and tables are not covered");
         AppendCalls("Callees", callsStored ? stored!.Callees : answer?.Callees is null && unlisted.Count == 0 ? null : [.. answer?.Callees ?? [], .. unlisted.Select(c => c + " (from the pseudocode)")], unresolved);
 
+        var pseudocode = answer?.Pseudocode ?? stored?.Pseudocode;
         var strings = stored?.ReferencedStrings ?? ZwordSweepParser.ExtractStrings(answer?.Pseudocode ?? string.Empty);
+        if (isHiding)
+            strings = TrafficRedactor.RedactNamed(strings, pseudocode);
         if (strings.Count > 0)
         {
             Line("Strings:");
             foreach (var s in strings)
-                Line($"  \"{CStringEscapes.Encode(s)}\"");
+                Line($"  \"{CStringEscapes.Encode(hide("string", s))}\"");
         }
         var jni = binary.JniBindings.FirstOrDefault(j => j.Symbol.Equals(name, StringComparison.Ordinal));
         if (jni is not null)
-            Line($"JNI: {jni.JavaClass}.{jni.JavaMethod}{(jni.Signature is null ? string.Empty : $" ({jni.Signature})")}");
+            Line($"JNI: {hide("name", $"{jni.JavaClass}.{jni.JavaMethod}{(jni.Signature is null ? string.Empty : $" ({jni.Signature})")}")}");
         Line(string.Empty);
 
         // A stored copy is capped, so the text zword just returned is preferred when there is one.
-        var pseudocode = answer?.Pseudocode ?? stored?.Pseudocode;
-        sb.AppendLine(TerminalText.Escape(pseudocode, keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `prybar native analyze --decompile`)");
+        sb.AppendLine(TerminalText.Escape(pseudocode is null ? null : hide("source", pseudocode), keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `prybar native analyze --decompile`)");
         Line(string.Empty);
 
         var status = answer?.Pseudocode is not null ? answer.PseudocodeStatus : stored?.Status;
@@ -200,7 +221,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         if (unlisted.Count > 0)
             Line($"Limitation: zword's list of callees lacks {unlisted.Count} that its pseudocode shows; they are marked above.");
         foreach (var problem in answer?.Problems ?? [])
-            Line($"Limitation: {problem}");
+            Line($"Limitation: {hide("note", problem)}");
 
         var engines = new List<string>();
         if (stored is not null)
@@ -214,6 +235,6 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
         void AppendCalls(string label, IReadOnlyList<string>? calls, string whenNone) => Line(calls is null
             ? $"{label}: not known (zword was not able to answer)"
-            : $"{label} ({calls.Count}): {(calls.Count == 0 ? "none found" + whenNone : string.Join(", ", calls))}");
+            : $"{label} ({calls.Count}): {(calls.Count == 0 ? "none found" + whenNone : string.Join(", ", calls.Select(c => hide("name", c))))}");
     }
 }

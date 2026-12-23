@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 
 namespace Prybar.JsAnalysis;
 
@@ -23,6 +24,8 @@ public static partial class UrlExtractor
         for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
         {
             var line = lines[lineIdx];
+            // Made once per line: a minified file is one long line with many matches.
+            string? context = null;
             foreach (Match match in UrlPattern().Matches(line))
             {
                 var url = match.Groups[1].Value;
@@ -40,7 +43,7 @@ public static partial class UrlExtractor
                     Url = url,
                     SourceFile = sourceFile,
                     LineNumber = lineIdx + 1,
-                    Context = line.Trim().Length > 120 ? line.Trim()[..120] : line.Trim(),
+                    Context = context ??= ShortText.Of(line, 120),
                     Confidence = url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
                         ? ConfidenceLevel.High
                         : ConfidenceLevel.Medium,

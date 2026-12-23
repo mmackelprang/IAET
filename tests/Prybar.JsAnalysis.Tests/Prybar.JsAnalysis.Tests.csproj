@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Prybar.Export.Tests\LinearTime.cs" Link="Shared\LinearTime.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Prybar.JsAnalysis\Prybar.JsAnalysis.csproj" />
     <ProjectReference Include="..\..\src\Prybar.Core\Prybar.Core.csproj" />
   </ItemGroup>

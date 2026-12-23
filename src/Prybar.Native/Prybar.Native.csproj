@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.JsAnalysis\Prybar.JsAnalysis.csproj" />
   </ItemGroup>
 
   <ItemGroup>

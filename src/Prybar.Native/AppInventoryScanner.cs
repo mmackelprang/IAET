@@ -1,19 +1,26 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 
 namespace Prybar.Native;
 
 /// <summary>
-/// Lists the files of an application folder and picks the native ones to analyze. Links are never followed: a target
+/// Lists the files of an application folder and picks the ones to analyze. Links are never followed: a target
 /// inside the folder is met on its own path, and one outside does not belong to the application.
 /// </summary>
-public static class AppInventoryScanner
+public static partial class AppInventoryScanner
 {
     public const int DefaultMaxFiles = 25;
 
     /// <summary>Files are read into memory for the static analysis, so a larger one is only listed.</summary>
     public const long MaxFileBytes = 512L * 1024 * 1024;
+
+    /// <summary>An archive is read in parts, and only its scripts.</summary>
+    public const long MaxArchiveBytes = 2048L * 1024 * 1024;
+
+    /// <summary>Start of the reason of files that are over these limits.</summary>
+    public const string TooLarge = "larger than ";
 
     /// <summary>At most this many files are listed one by one; the counts always cover all of them.</summary>
     public const int MaxListedFiles = 2000;
@@ -22,7 +29,7 @@ public static class AppInventoryScanner
         "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
         "If there are none, start scripts count, and then Java archives that can be started. " +
         "The programs of a Java runtime that comes with the application do not count. " +
-        "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
+        "Names that look like an installer, updater, helper or crash reporter, and well-known tools such as ffmpeg, are left out when there are others. " +
         "This is a guess from the file layout, not something the application states.";
 
     private static readonly string[] SupportingNames = ["unins", "setup", "install", "updat", "crash", "helper"];
@@ -53,7 +60,7 @@ public static class AppInventoryScanner
             }
             catch (Exception ex) when (directory != root && ex is (IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException))
             {
-                files.Add(Unreadable(prefix.TrimEnd('/'), "folder could not be read"));
+                files.Add(Unreadable(prefix.TrimEnd('/'), FolderNotReadable));
                 continue;
             }
 
@@ -76,12 +83,24 @@ public static class AppInventoryScanner
                     pending.Push((entry.FullName, path + '/'));
             }
         }
+        if (FindUnpackedElectronApp(files) is { } app && files.FindIndex(f => f.Path == app + PackageFile && f.Kind != AppFileKind.Unreadable) is var at and >= 0)
+            files[at] = files[at] with { Kind = AppFileKind.ElectronFolder, Role = "unpacked Electron application", NotAnalyzedReason = null };
         return Order(files);
     }
 
+    /// <summary>Start of the reason of files that <c>--max-files</c> left out.</summary>
+    public const string OverLimit = "over the limit of ";
+
+    private const string PackageFile = "/package.json";
+
+    /// <summary>True for the kinds that <c>prybar native analyze --app</c> reads itself.</summary>
+    public static bool CanBeAnalyzed(AppFileKind kind) =>
+        kind is AppFileKind.Native or AppFileKind.DotNet or AppFileKind.ElectronArchive or AppFileKind.ElectronFolder;
+
     /// <summary>
-    /// Picks the first <paramref name="maxFiles"/> native files and gives each a file name of its own, because two
-    /// folders can hold files with the same name. All other native files get the reason they are left out.
+    /// Picks the first <paramref name="maxFiles"/> files of each kind and gives each a file name of its own, because two
+    /// folders can hold files with the same name. Assemblies of .NET itself come last. All others that could be analyzed
+    /// get the reason they are left out.
     /// </summary>
     public static (IReadOnlyList<AppFile> Files, IReadOnlyList<(AppFile File, string CopyName)> Selected) Select(IReadOnlyList<AppFile> files, int maxFiles, IReadOnlyDictionary<string, string>? earlierNames = null)
     {
@@ -90,16 +109,23 @@ public static class AppInventoryScanner
         // A file keeps the name of its copy, so its earlier results are found and no other file takes the name.
         var names = earlierNames ?? new Dictionary<string, string>();
         var taken = files.Select(f => names.GetValueOrDefault(f.Path)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var chosen = files.Where(IsOpen).GroupBy(f => f.Kind)
+            .SelectMany(g => g.OrderBy(f => f.Kind == AppFileKind.DotNet && DotNet.DotNetAnalyzer.IsFrameworkName(f.Path) ? 1 : 0).Take(maxFiles))
+            .Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         var result = files.Select(file =>
         {
-            if (file.Kind != AppFileKind.Native || file.NotAnalyzedReason is not null)
+            if (!IsOpen(file))
                 return file;
-            if (selected.Count >= maxFiles)
-                return file with { NotAnalyzedReason = $"over the limit of {maxFiles} files (raise --max-files)" };
-            selected.Add((file, names.TryGetValue(file.Path, out var name) ? name : UniqueName(file.Path, taken)));
+            if (!chosen.Contains(file.Path))
+                return file with { NotAnalyzedReason = $"{OverLimit}{maxFiles} files (raise --max-files)" };
+            // The folder is packed into one file; its package.json is only one part of it.
+            var source = file.Kind == AppFileKind.ElectronFolder ? file.Path[..^PackageFile.Length] + ".packed.asar" : file.Path;
+            selected.Add((file, names.TryGetValue(file.Path, out var name) ? name : UniqueName(source, taken)));
             return file;
         }).ToList();
         return (result, selected);
+
+        static bool IsOpen(AppFile file) => CanBeAnalyzed(file.Kind) && file.NotAnalyzedReason is null;
     }
 
     public static AppInventory Build(string folder, int maxFiles, IReadOnlyList<AppFile> files)
@@ -129,6 +155,9 @@ public static class AppInventoryScanner
         return file.Kind == AppFileKind.Unreadable && (file.NotAnalyzedReason == AccessDenied || file.NotAnalyzedReason?.StartsWith(NotReadable, StringComparison.Ordinal) == true);
     }
 
+    /// <summary>Reason of a folder that could not be listed. Nothing is known about the files in it.</summary>
+    public const string FolderNotReadable = "folder could not be read";
+
     private const string AccessDenied = "access denied";
     private const string NotReadable = "could not be read";
 
@@ -144,7 +173,7 @@ public static class AppInventoryScanner
     /// </summary>
     private static string? FindUnpackedElectronApp(IReadOnlyList<AppFile> files)
     {
-        const string Package = "resources/app/package.json";
+        const string Package = "resources/app" + PackageFile;
         var paths = files.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return paths.Where(p => p.EndsWith(Package, StringComparison.OrdinalIgnoreCase))
             .Where(p => paths.Contains(p[..^Package.Length] + "chrome_100_percent.pak"))
@@ -153,7 +182,7 @@ public static class AppInventoryScanner
     }
 
     /// <summary>Opening such a name can reach a device instead of the file, and wait for it forever.</summary>
-    private static bool IsDeviceName(string name)
+    internal static bool IsDeviceName(string name)
     {
         if (!OperatingSystem.IsWindows())
             return false;
@@ -212,6 +241,7 @@ public static class AppInventoryScanner
                 && AppFileClassifier.IsDotNetBundle(stream);
             // The machine type of a .NET file does not say where it runs, so it is not shown.
             var machine = found.Kind == AppFileKind.Native ? found.Detection : null;
+            var maxBytes = found.Kind == AppFileKind.ElectronArchive ? MaxArchiveBytes : MaxFileBytes;
             return new AppFile
             {
                 Path = path,
@@ -223,7 +253,7 @@ public static class AppInventoryScanner
                 Role = found.Role,
                 IsDotNetBundle = isBundle,
                 StatedAs = found.Detection?.Format == BinaryFormat.Pe ? ReadVersionInformation(info.FullName) : null,
-                NotAnalyzedReason = found.Reason ?? (size > MaxFileBytes ? $"larger than {MaxFileBytes / (1024 * 1024)} MB" : null),
+                NotAnalyzedReason = found.Reason ?? (size > maxBytes ? $"{TooLarge}{maxBytes / (1024 * 1024)} MB" : null),
             };
         }
         catch (UnauthorizedAccessException)
@@ -309,8 +339,15 @@ public static class AppInventoryScanner
 
     private static int Depth(AppFile file) => file.Path.Count(c => c == '/');
 
-    private static bool IsSupporting(AppFile file) =>
-        SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase));
+    /// <summary>True for an installer, updater, helper or crash reporter, and for a well-known tool that applications bring along.</summary>
+    public static bool IsSupporting(AppFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return SupportingNames.Any(n => Path.GetFileName(file.Path).Contains(n, StringComparison.OrdinalIgnoreCase)) || BundledTool().IsMatch(Path.GetFileName(file.Path));
+    }
+
+    [GeneratedRegex(@"^(?:ffmpeg|ffprobe|ffplay|7z|7za|7zr|7zg|unrar|curl|wget|aria2c|adb|fastboot|openssl|sqlite3|yt-dlp|youtube-dl|mkvmerge|mkvextract|mp4box|magick|gswin(?:32|64)c?|wkhtmltopdf|pdftotext|cwebp|createdump|elevate|notification_helper|chrome-sandbox)(?:[-_.]?(?:x?64|x86|x86_64|win32|win64|32|arm64))?(?:\.exe)?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex BundledTool();
 
     private static bool StartsWithAny(AppFile file, string[] prefixes) =>
         prefixes.Any(p => Path.GetFileName(file.Path).StartsWith(p, StringComparison.OrdinalIgnoreCase));

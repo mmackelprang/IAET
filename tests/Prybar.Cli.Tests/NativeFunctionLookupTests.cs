@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using FluentAssertions;
 using Prybar.Cli.Commands;
 using Prybar.Core.Models;
+using Prybar.Export;
 using Prybar.Native.Zword;
 
 namespace Prybar.Cli.Tests;
@@ -163,6 +164,22 @@ public sealed class NativeFunctionLookupTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Credentials_are_hidden_as_in_an_export(bool hasZword)
+    {
+        const string code = "password = 'hunter2x'; open('https://ann:hunter3x@a.test/b'); key = 'plain-words-only'; ok('hello');";
+        var redactor = new TrafficRedactor([new("SHOP_KEY", "plain-words-only")]);
+        var function = Stored with { Pseudocode = code.Replace('\'', '"'), ReferencedStrings = ["hunter2x", "https://ann:hunter3x@a.test/b", "plain-words-only", "hello"], Callers = ["plain-words-only"] };
+        var lookup = new NativeFunctionLookup(_dir, hasZword ? new StubZword { Pseudocode = code.Replace("'", "\\\"", StringComparison.Ordinal) } : null, null, TimeSpan.FromSeconds(5), redactor.RedactFound);
+
+        var text = (await lookup.FindAsync([Binary(hasZword ? "zword" : "ghidra", function)], "tune", null, default)).Should().ContainSingle().Subject;
+
+        text.Should().NotContain("hunter2x").And.NotContain("hunter3x").And.NotContain("plain-words-only").And.Contain("a.test/b").And.Contain("hello").And.Contain("password = ");
+        TrafficRedactor.CountHidden(text).Should().BeGreaterThan(3);
+    }
 
     private sealed class StubZword : IZwordRunner
     {

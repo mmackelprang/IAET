@@ -12,6 +12,12 @@ public enum AppFileKind
     /// <summary>An Electron <c>.asar</c> archive.</summary>
     ElectronArchive,
 
+    /// <summary>The <c>package.json</c> of an Electron application that is not packed. It stands for the folder it is in.</summary>
+    ElectronFolder,
+
+    /// <summary>An Android package (<c>.apk</c>).</summary>
+    Android,
+
     /// <summary>A Java archive (<c>.jar</c>).</summary>
     Java,
 
@@ -49,6 +55,9 @@ public sealed record AppFile
     /// <summary><see cref="NativeBinaryInfo.Path"/> of the analysis of this file; null when it was not analyzed.</summary>
     public string? AnalyzedAs { get; init; }
 
+    /// <summary>The tools that read the file, such as "zword" or "dotnet-metadata, ilspycmd".</summary>
+    public string? AnalyzedBy { get; init; }
+
     /// <summary>The last run did not analyze this file again; the results are from a run before, on the same bytes.</summary>
     public bool FromEarlierRun { get; init; }
 
@@ -61,7 +70,7 @@ public sealed record AppInventory
     public required string Folder { get; init; }
     public DateTimeOffset ScannedAt { get; init; } = DateTimeOffset.UtcNow;
 
-    /// <summary>At most this many native files were analyzed.</summary>
+    /// <summary>At most this many files of each kind (native, .NET, Electron) were analyzed.</summary>
     public int MaxFiles { get; init; }
 
     public string MainSelection { get; init; } = string.Empty;
@@ -77,7 +86,7 @@ public sealed record AppInventory
     /// <summary>How many files the unfinished run left, those with results of an earlier run included.</summary>
     public int NotReached { get; init; }
 
-    public const string NotReachedReason = "not reached, because the run was stopped";
+    public const string NotReachedReason = "not reached: the run was stopped, or is still going on";
 
     /// <summary>Number of files not analyzed, by reason. Covers every file, also those not in <see cref="Files"/>.</summary>
     public IReadOnlyDictionary<string, int> NotAnalyzed { get; init; } = new Dictionary<string, int>();

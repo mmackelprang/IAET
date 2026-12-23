@@ -80,7 +80,9 @@ Static providers (ELF symbol tables, strings, URL/BLE-UUID extraction, JNI name 
 - **[zword](https://github.com/sai2fast/zword)** (used first when found on `PATH`, in `PRYBAR_ZWORD_PATH` or by `--zword-path`): one executable, no Java. It also reads the import and export tables of PE and Mach-O files. Zword is a young third-party project; Prybar is tested with version 0.2.4 and warns about any other.
 - **Ghidra** (`GHIDRA_INSTALL_DIR` or `--ghidra-path`): used when zword is not found or fails, or when you pass `--engine ghidra`.
 
-Prybar installs neither, and the target binary is never run or changed.
+With `--app`, other kinds of files go to their own analyzers: .NET files to **[ilspycmd](https://github.com/icsharpcode/ILSpy)** (optional: `dotnet tool install --global ilspycmd`, `PRYBAR_ILSPY_PATH` or `--ilspy-path`; types and P/Invoke calls are read without it), and Electron applications to Prybar's own reader. APKs are listed with the `prybar apk` commands to run.
+
+Prybar installs none of these tools, and the target binary is never run or changed.
 
 `prybar explore --projects .prybar-projects` shows the results in the Native tab. It needs no capture database. The [desktop walkthrough](docs/user-guide.md#use-case-5-documenting-a-windows-application) goes through all steps.
 
@@ -103,9 +105,9 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Playwright-based capture** — CDP session recording with stream monitoring (WebSocket, SSE, WebRTC, HLS, DASH, gRPC-Web)
 - **Android APK analysis** — jadx decompilation, endpoint extraction, auth pattern detection, manifest permissions, network security config (cert pinning), network data flow tracing (Cronet support)
 - **Native binary analysis** — ELF/PE/Mach-O identification, ELF import/export tables, JNI bridge decoding (`Java_*` → `class.method`), URL and BLE UUID literals, library fingerprints (OpenSSL, protobuf, Flutter, ...), PE/Mach-O import and export tables through zword, functions and pseudocode through an optional zword or Ghidra engine, with a content-addressed cache
-- **Application inventory**: `prybar native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron archive or other, analyzes the native ones, and gives the reason for each file it did not analyze
+- **Application inventory**: `prybar native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron, Android or other and gives each to the right analyzer: types, P/Invoke calls, HTTP calls and C# source of .NET files, and addresses and HTTP calls in the JavaScript of Electron applications. It names the analyzer of each file, or the reason why none read it
 - **Evidence contract** — findings carry `observation | derivation | inference | unknown`, provider, artifact SHA-256, location, confidence and limitations; open questions are tracked in `knowledge/unknowns.json`
-- **Environment check** — `prybar doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword and Ghidra and lists which capabilities each unlocks
+- **Environment check** — `prybar doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword, ilspycmd and Ghidra and lists which capabilities each unlocks
 - **BLE device analysis** — service/characteristic UUID discovery from decompiled source, L2CAP dynamic channel parsing for non-GATT devices, BLE data flow tracing (characteristic to UI mapping), HCI snoop log import for runtime correlation
 - **Protocol analysis** — SipAnalyzer for SIP-over-WebSocket signaling, WebRTC session reconstruction from SDP/ICE, protojson field name inference (Deep Field Resolver with endpoint context and APK source)
 - **Cross-endpoint correlation** — value tracing across endpoints and streams to resolve protojson field names and discover data dependencies
@@ -194,9 +196,10 @@ prybar
 │   └── ble        --project <name>  [--trace-dataflow]  [--hci-log <path>]
 │
 ├── native
-│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]
+│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]  [--accept-missing]
 │   │             [--engine auto|zword|ghidra|none]
 │   │             [--zword-path <path>]  [--zword-timeout <minutes>]  [--ghidra-path <dir>]
+│   │             [--ilspy-path <path>]  [--ilspy-timeout <minutes>]  [--max-packed <n>]
 │   │             [--decompile]  [--max-functions <n>]  [--no-ghidra]  [--no-cache]
 │   │             [--language <ghidra-lang-id>]  [--ghidra-timeout <minutes>]
 │   ├── search    --project <name>  --query <text>  [--limit <n>]

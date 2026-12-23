@@ -20,7 +20,7 @@ internal static class DoctorCommand
 
     internal static Command Create(IServiceProvider services)
     {
-        var cmd = new Command("doctor", "Check external tools (jadx, apktool, zword, Ghidra, Java, Node, Playwright) and report which Prybar capabilities are available");
+        var cmd = new Command("doctor", "Check external tools (jadx, apktool, zword, ilspycmd, Ghidra, Java, Node, Playwright) and report which Prybar capabilities are available");
         var jsonOption = new Option<bool>("--json") { Description = "Emit machine-readable JSON instead of a table" };
         cmd.Add(jsonOption);
 
