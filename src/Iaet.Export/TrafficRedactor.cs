@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
+using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Iaet.Core.Utilities;
 using Iaet.Export.Generators;
@@ -43,6 +44,25 @@ public sealed partial class TrafficRedactor
         _known = known;
         _found = found;
     }
+
+    /// <summary>
+    /// A redactor that removes the stored secrets of all projects. A session does not say which project it belongs to,
+    /// and a secret of another project must not be exported either.
+    /// </summary>
+    public static async Task<TrafficRedactor> CreateAsync(ISecretsStore? secrets, IProjectStore? projects, CancellationToken ct = default)
+    {
+        var stored = new List<KeyValuePair<string, string>>();
+        var root = Path.GetDirectoryName(projects?.GetProjectDirectory("_"));
+        if (secrets is not null && Directory.Exists(root))
+        {
+            foreach (var project in Directory.EnumerateDirectories(root).Order(StringComparer.Ordinal))
+                stored.AddRange(await secrets.ListAsync(Path.GetFileName(project), ct).ConfigureAwait(false));
+        }
+        return new TrafficRedactor(stored);
+    }
+
+    /// <summary>Stored secrets that are too short to be looked for.</summary>
+    public int IgnoredSecrets => _stored.Count(s => !KnownSecrets.IsLongEnough(s.Value));
 
     /// <summary>How many places of a finished document show that a value was hidden.</summary>
     public static int CountHidden(string document) => AnyMark().Count(document);
@@ -168,6 +188,9 @@ public sealed partial class TrafficRedactor
             _ => RedactText(content),
         };
     }
+
+    /// <summary>Removes only stored secrets, from a document whose other content is already redacted.</summary>
+    public string RemoveStored(string document) => ReplaceKnown(document, NamedMark);
 
     // ── Headers ──────────────────────────────────────────────────────────────
 

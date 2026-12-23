@@ -292,6 +292,40 @@ public class ApiArtifactTests
 
     // ------------------------------------------------------------------ helpers
 
+    [Fact]
+    public async Task Hiding_secrets_does_not_change_the_schemas()
+    {
+        const string login = """{"user":"ann","password":"fake1","pin":1234,"device":{"secret":"fake2"}}""";
+        const string session = """{"access_token":"fake3","expires_in":3600,"token":{"value":7}}""";
+        const string positional = """[["fakeFake0123456789",7],null,"https://x.test/?token=fake4"]""";
+
+        var context = await LoadAsync(
+            Request("POST", "/login", login, session),
+            Request("GET", "/list", response: positional));
+
+        var inferrer = new JsonSchemaInferrer();
+        context.RequestSchemasByEndpoint["POST /login"].Should().BeEquivalentTo(await inferrer.InferAsync([login]));
+        context.SchemasByEndpoint["POST /login"].Should().BeEquivalentTo(await inferrer.InferAsync([session]));
+        var expected = await inferrer.InferAsync([positional]);
+        context.SchemasByEndpoint["GET /list"].JsonSchema.Should().Be(expected.JsonSchema);
+        context.SchemasByEndpoint["GET /list"].OpenApiFragment.Should().Be(expected.OpenApiFragment);
+    }
+
+    [Fact]
+    public async Task A_secret_in_a_path_becomes_a_parameter()
+    {
+        var context = await LoadAsync(
+            Request("GET", "/reset/fakefake0123456789a/form", response: """{"a":1}"""),
+            Request("GET", "/reset/fakefake0123456789b/form", response: """{"b":"x"}"""));
+
+        var openApi = OpenApiGenerator.Generate(context);
+
+        context.EndpointGroups.Should().ContainSingle().Which.ObservationCount.Should().Be(2);
+        openApi.Should().Contain("/reset/{id}/form").And.NotContain("fake").And.NotContain("REDACTED");
+        openApi.Should().Contain("a:").And.Contain("b:", "the schema covers both responses");
+        CSharpClientGenerator.Generate(context).Should().Contain("GetResetIdForm").And.NotContain("fake");
+    }
+
     private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static CapturedRequest Request(

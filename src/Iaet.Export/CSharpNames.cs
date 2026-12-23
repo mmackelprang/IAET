@@ -26,7 +26,8 @@ internal static partial class CSharpNames
     {
         var sb = new StringBuilder();
         var capitalizeNext = true;
-        foreach (var ch in value)
+        // A hidden secret in a path is a parameter like any other id
+        foreach (var ch in value.Replace(TrafficRedactor.UrlMark, "id", StringComparison.Ordinal))
         {
             if (!char.IsLetterOrDigit(ch))
             {

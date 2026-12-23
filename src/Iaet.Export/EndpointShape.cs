@@ -186,7 +186,8 @@ internal sealed partial record EndpointShape
     [GeneratedRegex(@"^[^\s""'<>{}=]*=")]
     private static partial Regex EncodedPairPattern();
 
-    [GeneratedRegex(@"\{[^{}/]*\}")]
+    /// <summary>A secret in a path is a parameter too.</summary>
+    [GeneratedRegex(@"\{[^{}/]*\}|(?<=/)" + TrafficRedactor.UrlMark + "(?=/|$)")]
     private static partial Regex PathParameterPattern();
 }
 

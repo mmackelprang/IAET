@@ -83,9 +83,9 @@ public class ExportContextTests
             sessionId, catalog, streamCatalog, schemaInferrer);
 
         context.Session.Should().Be(session);
-        context.Requests.Should().ContainSingle().Which.Should().Be(request);
+        context.Requests.Should().ContainSingle().Which.Should().BeEquivalentTo(request);
         context.EndpointGroups.Should().ContainSingle().Which.Should().Be(group);
-        context.Streams.Should().ContainSingle().Which.Should().Be(stream);
+        context.Streams.Should().ContainSingle().Which.Should().BeEquivalentTo(stream);
     }
 
     [Fact]
@@ -122,18 +122,17 @@ public class ExportContextTests
             Warnings: []);
 
         var schemaInferrer = Substitute.For<ISchemaInferrer>();
-        schemaInferrer.InferAsync(bodies1, Arg.Any<CancellationToken>())
+        schemaInferrer.InferAsync(Arg.Is<IReadOnlyList<string>>(b => b.SequenceEqual(bodies1)), Arg.Any<CancellationToken>())
                       .Returns(expectedSchema);
 
         var context = await ExportContext.LoadAsync(
             sessionId, catalog, streamCatalog, schemaInferrer);
 
         context.SchemasByEndpoint.Should().ContainKey(group1.Signature.Normalized);
-        context.SchemasByEndpoint[group1.Signature.Normalized].Should().Be(expectedSchema);
+        context.SchemasByEndpoint[group1.Signature.Normalized].Should().BeEquivalentTo(expectedSchema);
         context.SchemasByEndpoint.Should().NotContainKey(group2.Signature.Normalized);
 
-        await schemaInferrer.Received(1).InferAsync(bodies1, Arg.Any<CancellationToken>());
-        await schemaInferrer.DidNotReceive().InferAsync(bodies2, Arg.Any<CancellationToken>());
+        await schemaInferrer.Received(1).InferAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
