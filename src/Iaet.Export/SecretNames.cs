@@ -18,6 +18,9 @@ internal enum NameKind
     /// <summary>The value is a secret when it looks random. It can also be a word, as in <c>"auth": "cookie"</c>.</summary>
     Unsure,
 
+    /// <summary>The value describes a secret, but can also be one: <c>passwordReset</c>. It is a secret only when it looks random.</summary>
+    Described,
+
     /// <summary>The value is seldom a secret, as with <c>"code": "NOT_FOUND"</c>.</summary>
     Unlikely,
 }
@@ -34,46 +37,58 @@ internal static partial class SecretNames
     /// <summary>These name a secret wherever they are in the name, unless its last word describes the secret.</summary>
     private static readonly HashSet<string> Secrets = Words(
         "password passwd pwd pw passphrase passcode secret credential credentials jwt csrf xsrf bearer otp totp pin cvv cvc psk ltk "
-        + "authorization authentication assertion mnemonic jsessionid phpsessid sessid pass passwords secrets pincode");
+        + "authorization authentication assertion mnemonic jsessionid phpsessid sessid pass passwords secrets pincode "
+        + "pswd psw passwrd paswd pword privkey");
 
     /// <summary>Secrets that people choose, so they can have several words.</summary>
     private static readonly HashSet<string> Phrases = Words(
-        "password passwords passwd pwd pw passphrase passcode secret secrets phrase mnemonic answer authorization pin");
+        "password passwords passwd pwd pw passphrase passcode secret secrets phrase mnemonic answer authorization pin pswd psw passwrd paswd pword");
 
     /// <summary>With one of these at the end, a number counts something: <c>"tokens": 512</c>.</summary>
     private static readonly HashSet<string> Counts = Words("tokens pass passes passed keys codes secrets credentials");
 
-    /// <summary>A name that ends with one of these describes the secret: <c>token_type</c>, <c>passwordLength</c>.</summary>
+    /// <summary>
+    /// A name that ends with one of these describes the secret: <c>token_type</c>, <c>passwordLength</c>. Only words that
+    /// cannot stand for the value itself belong here.
+    /// </summary>
     private static readonly HashSet<string> Descriptions = Words(
         "type kind name names count length size limit min max in at exp expiry expires expiration ttl lifetime duration age date time "
         + "timestamp version status enabled required supported policy strength format valid method methods mode scheme schemes algorithm "
-        + "alg label title description location source scope scopes provider issuer audience url uri urls endpoint endpoints header "
-        + "headers field fields param parameter domain path site purpose role category note notes comment message reason evidence "
-        + "confidence summary ref used present seen flow flows remaining usage budget quota symbol decimals address supply price "
-        + "balance contract standard index class consent banner notice preferences settings form input error help toggle reset "
-        + "changed updated created visible placeholder autocomplete allowed attempts");
+        + "alg label title description location scope scopes provider issuer audience url uri urls endpoint endpoints domain path "
+        + "purpose role category reason evidence confidence summary flow flows remaining usage budget quota symbol decimals address "
+        + "supply price balance contract standard consent banner notice preferences placeholder autocomplete allowed attempts");
+
+    /// <summary>A name that ends with one of these mostly describes the secret, but a page can also call its value like this.</summary>
+    private static readonly HashSet<string> PossibleDescriptions = Words(
+        "source site note notes comment message ref used present seen index class settings error help toggle reset changed updated created");
+
+    /// <summary>What a page adds to the name of the value that it holds: <c>passwordInput</c>, <c>txtPasswordField</c>.</summary>
+    private static readonly HashSet<string> Holders = Words("input inputs field fields form box textbox param parameter header headers visible");
+
+    /// <summary>Before "token", these mostly count something. A value that is not a number is a secret when it looks random.</summary>
+    private static readonly HashSet<string> CountedTokens = Words(
+        "max min total prompt completion output design reasoning cached remaining special stop pad eos bos unexpected public resume");
 
     /// <summary>What a token is when it is no credential: the word before it.</summary>
     private static readonly HashSet<string> HarmlessTokens = Words(
-        "page paging pagination next prev previous sync continuation continue cursor start end resume public max min total prompt "
-        + "completion input output design reasoning cached remaining special stop pad eos bos unexpected ratelimit");
+        "page paging pagination next prev previous sync continuation continue cursor start end ratelimit");
 
     private static readonly HashSet<string> SecretKeys = Words(
         "api access private secret shared account auth client encryption signing license master session hmac aes des rsa subscription "
         + "function functions wifi wep wpa service webhook stream storage consumer admin host pairing security decryption root");
 
-    private static readonly HashSet<string> HarmlessKeys = Words("public primary foreign sort partition cache object row issue project socket i18n translation message");
+    private static readonly HashSet<string> HarmlessKeys = Words("public primary foreign sort partition cache object row issue socket i18n translation message");
 
     private static readonly HashSet<string> SecretCodes = Words(
         "mfa sms login access security pairing auth authorization authentication device verification verify confirmation confirm "
-        + "activation reset recovery backup invite invitation oob pin otp unlock email tfa fa signin user");
+        + "activation reset recovery backup invite invitation oob pin otp unlock email tfa fa factor authenticator signin user");
 
     private static readonly HashSet<string> SecretPhrases = Words("seed recovery secret backup pass security");
 
     private static readonly HashSet<string> UnsureWords = Words("auth session sess sid sig signature hmac ticket verifier");
 
     /// <summary>The words that a name without capitals or separators can be made of, such as <c>clientsecret</c>.</summary>
-    private static readonly HashSet<string> Parts = [.. Secrets, .. SecretKeys, .. SecretCodes, .. HarmlessTokens, .. UnsureWords,
+    private static readonly HashSet<string> Parts = [.. Secrets, .. SecretKeys, .. SecretCodes, .. HarmlessTokens, .. CountedTokens, .. UnsureWords,
         .. Words("token tokens key keys code id db database my new old current confirm user app web oauth refresh bot cookie cookies response saml x type")];
 
     /// <summary>The part of a path after one of these is a secret even when it is short.</summary>
@@ -95,6 +110,9 @@ internal static partial class SecretNames
     /// <summary>Whether a field describes the object that it is in, so its value is no secret even inside <c>credentials</c>.</summary>
     public static bool IsDescription(string name) => Read(name).Words is [.., var last] && Descriptions.Contains(last);
 
+    /// <summary>Whether a field mostly describes the object that it is in, but can also hold its secret.</summary>
+    public static bool IsPossibleDescription(string name) => Read(name).Words is [.., var last] && PossibleDescriptions.Contains(last);
+
     /// <summary>Whether a field holds the name of something that another field gives the value of.</summary>
     public static bool IsNameField(string name) =>
         Read(name).Words is [.., "name" or "key" or "field" or "header" or "param" or "parameter" or "id" or "type" or "kind" or "label" or "property" or "attribute"];
@@ -103,10 +121,27 @@ internal static partial class SecretNames
         Read(name).Words is [.., "value" or "values" or "val" or "example" or "sample" or "default" or "content" or "text" or "data"];
 
     /// <summary>Whether a number with this name is a count, and no secret.</summary>
-    public static bool IsCount(string name) => Read(name).Words is [.., var last] && Counts.Contains(last);
+    private static bool IsCount(string name) =>
+        WithoutHolder(Read(name).Words) is [.. var before, var last] && (Counts.Contains(last) || (last == "token" && before is [.., var kind] && (kind == "input" || CountedTokens.Contains(kind))));
 
-    /// <summary>Whether a number with this name is a secret, such as a PIN.</summary>
-    public static bool CanBeNumber(string name) => Of(name) == NameKind.Secret && !IsCount(name);
+    /// <summary>Whether a value is a number that is no secret under this name: a count, or the number of a pin on a board.</summary>
+    public static bool IsHarmlessNumber(string name, string value) =>
+        value.All(char.IsAsciiDigit) && (IsCount(name) || (value.Length < 4 && Read(name).Words is [.., "pin"]));
+
+    /// <summary>Whether a JSON number with this name is a secret, such as a PIN of 4 digits or more, or a card code of 3.</summary>
+    public static bool IsSecretNumber(string name, string value) =>
+        Of(name) == NameKind.Secret && !IsCount(name) && !Holders.Contains(Read(name).Words[^1])
+        && value.All(char.IsAsciiDigit) && value.Length >= (Read(name).Words.Exists(w => w is "cvv" or "cvc") ? 3 : 4);
+
+    /// <summary>Whether a value is only the name of a header or parameter that holds a secret: <c>"csrfHeader": "X-CSRF-Token"</c>.</summary>
+    public static bool IsNameOfHolder(string name, string value) =>
+        Read(name).Words is [.., "header" or "param" or "parameter"] && value.Length <= 60 && value.All(c => char.IsAsciiLetter(c) || c is '-' or '_') && Of(value) != NameKind.Ordinary;
+
+    /// <summary>Whether a field identifies the object that it is in.</summary>
+    public static bool IsId(string name) => Read(name).Words is ["id" or "uuid" or "guid" or "key"];
+
+    /// <summary>Whether an object with this name is a session, so its id is a secret: <c>"userSession": {"id": "x"}</c>.</summary>
+    public static bool IsSession(string name) => Read(name).Words is [.., "session" or "sessions" or "sess"];
 
     /// <summary>Whether the value is a scheme and a credential, as in <c>Authorization: Bearer x</c>.</summary>
     public static bool HasScheme(string name) => Read(name).Words is [.., "authorization"];
@@ -136,13 +171,17 @@ internal static partial class SecretNames
     {
         if (words.Count == 0 || Descriptions.Contains(words[^1]))
             return NameKind.Ordinary;
+        if (PossibleDescriptions.Contains(words[^1]))
+            return Classify(words[..^1], isParameter: false) == NameKind.Secret ? NameKind.Described : NameKind.Ordinary;
+        if (WithoutHolder(words) is var held && held.Count < words.Count)
+            return words is ["auth", "header" or "headers"] ? NameKind.Secret : Classify(held, isParameter: false);
         var last = words[^1];
         var before = words.Count > 1 ? words[^2] : "";
 
         if (words.Contains("cookie") || words.Contains("cookies"))
             return NameKind.Cookie;
         if (words.Exists(Secrets.Contains))
-            return words.Contains("boarding") ? NameKind.Ordinary : NameKind.Secret;
+            return words is [.., "boarding", "pass" or "passes"] ? NameKind.Ordinary : NameKind.Secret;
         // As in privateKeyPem. An accessKeyId is not secret.
         for (var i = 1; i < words.Count - 1 && last != "id"; i++)
         {
@@ -151,6 +190,8 @@ internal static partial class SecretNames
         }
         switch (last)
         {
+            case "token" or "tokens" when CountedTokens.Contains(before):
+                return NameKind.Unsure;
             case "token" or "tokens":
                 return HarmlessTokens.Contains(before) || words is [.., "public", "key", _] || words.Contains("ratelimit") ? NameKind.Ordinary : NameKind.Secret;
             case "key" or "keys" when words.Count > 1:
@@ -159,18 +200,31 @@ internal static partial class SecretNames
                 return SecretCodes.Contains(before) ? NameKind.Secret : NameKind.Ordinary;
             case "phrase" or "answer" when SecretPhrases.Contains(before):
                 return NameKind.Secret;
-            case "id" when before is "session" or "sess":
+            case "id" or "uuid" or "guid" when before is "session" or "sess":
                 return NameKind.Secret;
             case "id" when before is "token" or "key":
                 return NameKind.Ordinary;
+            case "string" when before == "connection":
             case "response" when before == "saml":
                 return NameKind.Secret;
+            case "code" when words is [.., "one", "time", _]:
+                return NameKind.Secret;
+            case "access" or "refresh" when words.Count == 1:
+                return NameKind.Described;
             case "code" or "key" or "state" when words.Count == 1:
                 return isParameter ? NameKind.Unsure : NameKind.Unlikely;
         }
         if (words is ["code", "verifier"])
             return NameKind.Secret;
         return words.Contains("token") || UnsureWords.Contains(last) ? NameKind.Unsure : NameKind.Ordinary;
+    }
+
+    private static List<string> WithoutHolder(List<string> words)
+    {
+        var count = words.Count;
+        while (count > 0 && Holders.Contains(words[count - 1]))
+            count--;
+        return count == words.Count ? words : words[..count];
     }
 
     private static List<string> Split(string name)
@@ -181,7 +235,7 @@ internal static partial class SecretNames
 #pragma warning disable CA1308 // Compared with lower-case words, not used to normalize for security.
             var word = name.Substring(match.Index, match.Length).ToLowerInvariant();
 #pragma warning restore CA1308
-            if (Parts.Contains(word) || Descriptions.Contains(word) || Take(word, words) is not { } parts)
+            if (Parts.Contains(word) || Descriptions.Contains(word) || PossibleDescriptions.Contains(word) || Holders.Contains(word) || Take(word, words) is not { } parts)
                 words.Add(word);
             else
                 words.AddRange(parts);

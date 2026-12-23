@@ -14,6 +14,7 @@ internal static partial class SecretValues
         NameKind.Secret => !IsNoValue(value),
         NameKind.Cookie => !IsNoValue(value) && (value.Contains('=', StringComparison.Ordinal) || LooksRandom(value)),
         NameKind.Unsure => LooksRandom(value) || Guid().IsMatch(value) || IsOneTimeCode(value),
+        NameKind.Described => LooksRandom(value),
         NameKind.Unlikely => value.Length >= 16 && LooksRandom(value) && value.Any(char.IsUpper) && value.Any(char.IsLower),
         _ => false,
     };
@@ -72,7 +73,11 @@ internal static partial class SecretValues
     }
 
     /// <summary>A part of a path after a word such as "reset" or "verify".</summary>
-    public static bool IsPathCode(string value) => Code().IsMatch(value) || Guid().IsMatch(value) || LooksRandom(value);
+    public static bool IsPathCode(string value) =>
+        Code().IsMatch(value) || Guid().IsMatch(value) || LooksRandom(value) || Groups().IsMatch(value)
+        // XyzAbcQwErTyUi changes case more often than words do, as in emailAddress.
+        || (value.Length >= 8 && value.All(char.IsAsciiLetter) && value.Count(char.IsAsciiLetterUpper) >= 3 && value.Any(char.IsAsciiLetterLower)
+            && value.Zip(value.Skip(1)).Count(p => char.IsAsciiLetterUpper(p.First) != char.IsAsciiLetterUpper(p.Second)) * 3 >= value.Length);
 
     /// <summary>In text, a word that is not an ordinary one: it has a digit, or a capital after a small letter.</summary>
     public static bool IsUnusualWord(string word)
@@ -96,8 +101,12 @@ internal static partial class SecretValues
     [GeneratedRegex(@"^[A-Za-z0-9_\-.~+=:]+$", Options)]
     private static partial Regex TokenCharacters();
 
-    [GeneratedRegex("^(?:[0-9]{4,8}|(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9]{6,})$", Options)]
+    [GeneratedRegex("^(?:[0-9]{4,8}|[A-Z0-9]{6,}|(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9]{6,})$", Options)]
     private static partial Regex Code();
+
+    /// <summary>Codes that people type, such as <c>WDJB-MJHT</c>. In small letters, one group needs both letters and digits.</summary>
+    [GeneratedRegex("^(?:[A-Z0-9]{2,8}(?:-[A-Z0-9]{2,8})+|(?=(?:[a-z0-9]*-)*(?:[a-z]+[0-9]|[0-9]+[a-z]))[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})+)$", Options)]
+    private static partial Regex Groups();
 
     [GeneratedRegex(@"\.(?:js|mjs|css|map|json|xml|html?|php|aspx?|jpe?g|png|gif|svg|webp|avif|ico|pdf|txt|md|csv|zip|gz|mp[34]|m4[as]|ts|m3u8|mpd|webm|woff2?|ttf|exe|dll|so|apk)$", Options | RegexOptions.IgnoreCase)]
     private static partial Regex FileName();

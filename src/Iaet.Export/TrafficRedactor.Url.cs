@@ -86,6 +86,10 @@ public sealed partial class TrafficRedactor
                 // An id stays an id, because it does not make another endpoint.
                 raw = IdSegment().IsMatch(segment) ? HexDigit().Replace(segment, "0") : UrlMark;
             }
+            else if (raw.Contains('=', StringComparison.Ordinal)) // /files/token=x/list
+            {
+                raw = RedactParameter(raw, depth);
+            }
             segments[i] = raw + rest;
         }
         // Afterwards for the whole path, because a stored secret can have a "/".

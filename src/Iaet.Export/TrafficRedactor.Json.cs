@@ -178,7 +178,7 @@ public sealed partial class TrafficRedactor
 
     private void RedactValue(JsonValue value, Container? container, Edits edits, int depth)
     {
-        if (container is null ? false : value.IsNumber ? IsSecretNumber(container) : IsSecretString(container, value.Text))
+        if (container is null ? false : value.IsNumber ? IsSecretNumber(container, value.Text) : IsSecretString(container, value.Text))
         {
             HideValue(value, edits);
             return;
@@ -241,21 +241,32 @@ public sealed partial class TrafficRedactor
         // {"cookies": {"SID": "x"}} holds values, and {"cookies": ["SID"]} holds names.
         if (container is { IsArray: false, Kind: NameKind.Cookie } && kind == NameKind.Cookie)
             return !SecretNames.IsNameField(container.Property) && !SecretValues.IsNoValue(value);
-        return kind == NameKind.Secret && SecretNames.IsCount(container.Name) ? !value.All(char.IsAsciiDigit) && !SecretValues.IsNoValue(value) : SecretValues.IsSecret(kind, value);
+        return SecretValues.IsSecret(kind, value) && !SecretNames.IsHarmlessNumber(container.Name, value) && !SecretNames.IsNameOfHolder(container.Name, value);
     }
 
     /// <summary>A number needs a name of its own that says that it is a secret: a "pin" on a map has numbers in it.</summary>
-    private static bool IsSecretNumber(Container container) =>
-        SecretNames.CanBeNumber(container.Name)
-        || (container.Kind == NameKind.Secret && SecretNames.Of(container.Name) != NameKind.Ordinary && !SecretNames.IsCount(container.Name))
-        || (container.IsValue && SecretNames.CanBeNumber(container.PairName));
+    private static bool IsSecretNumber(Container container, string value) =>
+        SecretNames.IsSecretNumber(container.Name, value)
+        || (value.Length >= 4 && container.Kind == NameKind.Secret && SecretNames.Of(container.Name) != NameKind.Ordinary && !SecretNames.IsHarmlessNumber(container.Name, value))
+        || (container.IsValue && SecretNames.IsSecretNumber(container.PairName, value))
+        || (IsSessionId(container) && SecretNames.IsSecretNumber("sessionId", value));
+
+    private static bool IsSessionId(Container container) =>
+        !container.IsArray && SecretNames.IsId(container.Property) && SecretNames.IsSession(container.FieldName);
 
     /// <summary>What is known about the next value of a container: by its own name, or else by the names around it.</summary>
     private static NameKind KindOf(Container container)
     {
         if (container.IsArray)
             return container.Kind;
+        // In a list of sessions, the id can also be that of a talk or a workout.
+        if (IsSessionId(container))
+            return container.FieldName.EndsWith('s') && !container.FieldName.EndsWith("sess", StringComparison.OrdinalIgnoreCase) ? NameKind.Unsure : NameKind.Secret;
         var own = SecretNames.Of(container.Property);
+        if (container.Kind == NameKind.Secret && own == NameKind.Ordinary && SecretNames.IsPossibleDescription(container.Property))
+            return NameKind.Described;
+        if (container.Kind == NameKind.Unsure && own == NameKind.Unlikely) // {"auth": {"key": "x"}}
+            return NameKind.Unsure;
         return container.Kind is NameKind.Secret or NameKind.Cookie && own != NameKind.Secret && !SecretNames.IsDescription(container.Property)
             ? container.Kind
             : own;

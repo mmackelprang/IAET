@@ -27,7 +27,7 @@ public static partial class HeaderRedactor
         var kind = SecretNames.Of(key);
         return kind == NameKind.Cookie
             ? !SecretValues.IsNoValue(value)
-            : SecretValues.IsSecret(kind, value) && !(SecretNames.IsCount(key) && value.All(char.IsAsciiDigit));
+            : SecretValues.IsSecret(kind, value) && !SecretNames.IsHarmlessNumber(key, value) && !SecretNames.IsNameOfHolder(key, value);
     }
 
     /// <summary>A token after the scheme. <c>Bearer realm="shop"</c> only asks for one.</summary>

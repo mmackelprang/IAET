@@ -8,7 +8,7 @@ public sealed partial class TrafficRedactor
 {
     /// <summary>Whether a field holds a secret, by its name and its value.</summary>
     private static bool IsSecretField(string name, string value, bool isParameter = false) =>
-        SecretValues.IsSecret(SecretNames.Of(name, isParameter), value) && !(SecretNames.IsCount(name) && value.All(char.IsAsciiDigit));
+        SecretValues.IsSecret(SecretNames.Of(name, isParameter), value) && !SecretNames.IsHarmlessNumber(name, value) && !SecretNames.IsNameOfHolder(name, value);
 
     // ── Server-sent events, HTTP and SIP messages, multipart ─────────────────
 
@@ -413,7 +413,7 @@ public sealed partial class TrafficRedactor
         var isNumber = value.All(char.IsAsciiDigit);
         // In a script, a word without quotes is a variable.
         if (isScript)
-            return isNumber && SecretNames.CanBeNumber(name);
+            return isNumber && SecretNames.IsSecretNumber(name, value);
         if (separator == "=")
             return !Call().IsMatch(value);
         // The rest is prose, where a word such as "wrong" can follow. A secret has a digit, or is alone on its line.
