@@ -355,7 +355,10 @@ public sealed partial class TrafficRedactor
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static bool IsBinary(string text) =>
-        text.Any(c => c < ' ' && c is not ('\t' or '\r' or '\n' or '\f' or '\u001b')) || text.Count(c => c == '\uFFFD') * 50 > text.Length;
+        text.AsSpan().IndexOfAny(ControlCharacters) >= 0 || text.AsSpan().Count('\uFFFD') * 50 > text.Length;
+
+    private static readonly SearchValues<char> ControlCharacters =
+        SearchValues.Create([.. Enumerable.Range(0, ' ').Select(c => (char)c).Except(['\t', '\r', '\n', '\f', '\u001b'])]);
 
     // ── Headers and names ────────────────────────────────────────────────────
 

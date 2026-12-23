@@ -86,8 +86,12 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         Directory.Delete(_root, recursive: true);
     }
 
-    [Fact]
-    public async Task No_page_and_no_api_route_shows_a_secret()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task No_page_and_no_api_route_shows_a_secret(int? thirdOfEndpoints)
     {
         var signatures = JsonDocument.Parse(await TextAsync(HttpMethod.Get, $"/api/sessions/{SessionId}/endpoints")).RootElement.EnumerateArray()
             .Select(g => Uri.EscapeDataString(g.GetProperty("signature").GetProperty("normalized").GetString()!)).ToList();
@@ -95,7 +99,7 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         var values = new Dictionary<string, IReadOnlyList<string>>
         {
             ["id"] = [SessionId.ToString()],
-            ["sig"] = signatures,
+            ["sig"] = [.. signatures.Where((_, i) => i % 3 == thirdOfEndpoints)],
             ["requestId"] = [.. _catalog.Requests.Take(3).Select(r => r.Id.ToString())],
             ["format"] = ["report", "html", "openapi", "postman", "csharp", "har"],
             ["name"] = ["shop"],
@@ -106,6 +110,8 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
         foreach (var route in _app!.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
         {
             var pattern = "/" + route.RoutePattern.RawText!.TrimStart('/');
+            if (route.RoutePattern.Parameters.Any(p => p.Name == "sig") == thirdOfEndpoints is null)
+                continue;
             var method = new HttpMethod(route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods[0] ?? "GET");
             var addresses = new List<string> { pattern + Queries.GetValueOrDefault(pattern) };
             foreach (var parameter in route.RoutePattern.Parameters)
@@ -133,7 +139,7 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
             called.Add(pattern);
         }
 
-        called.Should().HaveCountGreaterThan(15);
+        called.Should().HaveCountGreaterThan(thirdOfEndpoints is null ? 15 : 2);
     }
 
     [Fact]
