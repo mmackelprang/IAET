@@ -11,11 +11,13 @@ namespace Iaet.Cli.Commands;
 
 internal static class SecretsCommand
 {
-    private static readonly string TooShort = $"Values with fewer than {KnownSecrets.MinLength} characters are not removed from exports, because they also occur in ordinary text.";
+    private static readonly string TooShort = $"Values with fewer than {KnownSecrets.MinLength} characters, and the address of a server alone, are not removed from exports, because they also occur in ordinary text.";
+
+    private const string Common = "This value is short or a plain word. Exports remove it only where it is a whole word, not from names or types, and not in Base64. A longer value is safer.";
 
     /// <summary>Says for each name whether exports remove its value, and nothing about the value itself.</summary>
     internal static IEnumerable<string> AuditLines(IReadOnlyDictionary<string, string> secrets) =>
-        secrets.Select(s => $"{s.Key,-30} {(KnownSecrets.IsLongEnough(s.Value) ? "removed from exports" : "too short to be removed from exports")}");
+        secrets.Select(s => $"{s.Key,-30} {(!KnownSecrets.IsLongEnough(s.Value) ? "too short to be removed from exports" : KnownSecrets.IsCommon(s.Value) ? "removed from exports as a whole word" : "removed from exports")}");
 
     internal static Command Create(IServiceProvider services)
     {
@@ -52,6 +54,8 @@ internal static class SecretsCommand
             Console.WriteLine($"Secret '{key}' set for project '{project}'.");
             if (!KnownSecrets.IsLongEnough(value))
                 Console.WriteLine(TooShort);
+            else if (KnownSecrets.IsCommon(value))
+                Console.WriteLine(Common);
         });
         return setCmd;
     }

@@ -1,8 +1,7 @@
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 
 namespace Iaet.Core.Utilities;
 
@@ -17,70 +16,143 @@ public sealed class KnownSecrets
 
     private const int MinBase64Length = 8;
 
+    /// <summary>
+    /// How much of a value the search looks for before the rest is compared. The search needs memory for every character
+    /// of every value, and a session can have thousands of long ones.
+    /// </summary>
+    private const int PrefixLength = 8;
+
     public static readonly KnownSecrets None = new([]);
 
-    private readonly Dictionary<string, string> _names = new(StringComparer.Ordinal);
-    private readonly int[] _lengths;
+    private readonly string[] _values;
+    private readonly string[] _names;
     private readonly SearchValues<string> _search;
 
     /// <param name="secrets">Names and values. When two have the same value, the first name is used.</param>
-    public KnownSecrets(IEnumerable<KeyValuePair<string, string>> secrets)
+    /// <param name="found">Values without a name, found in traffic. These are only looked for as they are.</param>
+    public KnownSecrets(IEnumerable<KeyValuePair<string, string>> secrets, IEnumerable<string>? found = null)
     {
         ArgumentNullException.ThrowIfNull(secrets);
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, value) in secrets)
         {
             if (!IsLongEnough(value))
                 continue;
             foreach (var form in FormsOf(value))
-                _names.TryAdd(form, name);
+                names.TryAdd(form, name);
         }
-        _lengths = [.. _names.Keys.Select(k => k.Length).Distinct().OrderDescending()];
-        _search = SearchValues.Create([.. _names.Keys], StringComparison.Ordinal);
+        foreach (var value in found ?? [])
+            names.TryAdd(value, "");
+
+        _values = [.. names.Keys];
+        _names = [.. names.Values];
+        Array.Sort(_values, _names, StringComparer.Ordinal);
+        _search = SearchValues.Create([.. _values.Select(v => v[..Math.Min(PrefixLength, v.Length)]).Distinct(StringComparer.Ordinal)], StringComparison.Ordinal);
     }
 
-    public static bool IsLongEnough(string? value) => value?.Trim().Length >= MinLength;
+    /// <summary>Whether a value is looked for. The address of a server is not: hiding it would only damage a document.</summary>
+    public static bool IsLongEnough(string? value) => value is not null && Core(value).Trim().Length >= MinLength;
+
+    /// <summary>
+    /// Whether a value also occurs in ordinary text: it is short, a plain word or a short number. Such a value is only
+    /// hidden where it is a whole word, and never in names.
+    /// </summary>
+    public static bool IsCommon(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return value.Length < 8
+            || (value.Length < 16 && value.All(char.IsLetter) && (value.All(char.IsUpper) || value.Skip(1).All(char.IsLower)))
+            || (value.Length < 12 && value.All(char.IsDigit));
+    }
 
     /// <summary>Replaces every known value, the longest first, with what <paramref name="mark"/> returns for its name.</summary>
-    public string Replace(string text, Func<string, string> mark)
+    /// <param name="text">The text.</param>
+    /// <param name="mark">Gives the marker for the name of a secret.</param>
+    /// <param name="inNames">Whether the text is a name or a type, where <see cref="IsCommon"/> values stay.</param>
+    public string Replace(string text, Func<string, string> mark, bool inNames = false)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(mark);
-        if (_names.Count == 0)
+        if (_values.Length == 0)
             return text;
 
+        text = Replace(text, null, text, mark, inNames);
+        // An encoder chooses which characters it escapes, so the decoded text is searched instead of all possible forms.
+        return Decoded.From(text) is { } decoded ? Replace(decoded.Text, decoded, text, mark, inNames) : text;
+    }
+
+    private string Replace(string searched, Decoded? decoded, string text, Func<string, string> mark, bool inNames)
+    {
         StringBuilder? result = null;
-        var names = _names.GetAlternateLookup<ReadOnlySpan<char>>();
+        var position = 0;
         var copied = 0;
-        while (text.AsSpan(copied).IndexOfAny(_search) is var offset and >= 0)
+        while (searched.AsSpan(position).IndexOfAny(_search) is var offset and >= 0)
         {
-            var start = copied + offset;
-            foreach (var length in _lengths)
+            var start = position + offset;
+            var found = FindLongest(searched, start, inNames);
+            if (found < 0)
             {
-                if (start + length > text.Length || !names.TryGetValue(text.AsSpan(start, length), out var name))
-                    continue;
-                (result ??= new StringBuilder()).Append(text, copied, offset).Append(mark(name));
-                copied = start + length;
-                break;
+                position = start + 1;
+                continue;
             }
+            position = start + _values[found].Length;
+            var (from, to) = decoded is null ? (start, position) : (decoded.Starts[start], decoded.Starts[position]);
+            (result ??= new StringBuilder()).Append(text, copied, from - copied).Append(mark(_names[found]));
+            copied = to;
         }
         return result is null ? text : result.Append(text, copied, text.Length - copied).ToString();
     }
 
+    /// <summary>
+    /// The longest value that the text has at a position. In sorted order, it is the entry before the text, or shorter
+    /// than what that entry has in common with the text.
+    /// </summary>
+    private int FindLongest(string text, int start, bool inNames)
+    {
+        var limit = text.AsSpan(start);
+        while (limit.Length >= MinLength)
+        {
+            int low = 0, high = _values.Length;
+            while (low < high)
+            {
+                var middle = (low + high) / 2;
+                if (_values[middle].AsSpan().CompareTo(limit, StringComparison.Ordinal) <= 0)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            if (low == 0)
+                return -1;
+            var value = _values[low - 1];
+            var common = limit.CommonPrefixLength(value);
+            if (common == value.Length && (!IsCommon(value) || (!inNames && IsWholeWord(text, start, value.Length))))
+                return low - 1;
+            limit = limit[..Math.Min(common, value.Length - 1)];
+        }
+        return -1;
+    }
+
+    private static bool IsWholeWord(string text, int start, int length) =>
+        (start == 0 || !char.IsLetterOrDigit(text[start - 1])) && (start + length == text.Length || !char.IsLetterOrDigit(text[start + length]));
+
+    /// <summary>The part of a value that is secret. For a URL, that is what comes after the server.</summary>
+    private static string Core(string value)
+    {
+        var scheme = value.IndexOf("://", StringComparison.Ordinal);
+        if (scheme is < 1 or > 20 || value.Any(char.IsWhiteSpace) || value[..scheme].Any(c => !char.IsAsciiLetterOrDigit(c)))
+            return value;
+        var path = value.IndexOfAny(['/', '?', '#'], scheme + 3);
+        return path < 0 ? "" : value[(path + 1)..];
+    }
+
     private static IEnumerable<string> FormsOf(string value)
     {
+        value = Core(value);
         yield return value;
-
-        var escaped = Uri.EscapeDataString(value);
-        foreach (var url in (string[])[escaped, WebUtility.UrlEncode(value)])
-        {
-            yield return url;
-            yield return LowerCaseEscapes(url);
-        }
-
-        yield return JsonEncodedText.Encode(value).ToString();
-        yield return JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString();
-        yield return value.Replace("/", "\\/", StringComparison.Ordinal);
-        yield return WebUtility.HtmlEncode(value);
+        if (IsCommon(value))
+            yield break;
+        if (value.Contains(' ', StringComparison.Ordinal))
+            yield return value.Replace(' ', '+');
 
         // The text before the value shifts its bits, so there are three forms. Characters that also hold bits of the
         // neighbours are left out.
@@ -98,17 +170,70 @@ public sealed class KnownSecrets
         }
     }
 
-    private static string LowerCaseEscapes(string url)
+    /// <summary>A text without its URL, JSON and HTML escapes, and where each character was before.</summary>
+    private sealed record Decoded(string Text, int[] Starts)
     {
-        var characters = url.ToCharArray();
-        for (var i = 0; i + 2 < characters.Length; i++)
+        public static Decoded? From(string text)
         {
-            if (characters[i] != '%')
-                continue;
-            characters[i + 1] = char.ToLowerInvariant(characters[i + 1]);
-            characters[i + 2] = char.ToLowerInvariant(characters[i + 2]);
-            i += 2;
+            if (text.AsSpan().IndexOfAny('%', '&', '\\') < 0)
+                return null;
+            var result = new StringBuilder(text.Length);
+            var starts = new List<int>(text.Length + 1);
+            Span<char> characters = stackalloc char[2];
+            for (var i = 0; i < text.Length;)
+            {
+                var length = Read(text, i, characters, out var written);
+                for (var c = 0; c < written; c++)
+                {
+                    result.Append(characters[c]);
+                    starts.Add(i);
+                }
+                i += length;
+            }
+            starts.Add(text.Length);
+            return result.Length == text.Length ? null : new Decoded(result.ToString(), [.. starts]);
         }
-        return new string(characters);
+
+        private static int Read(string text, int i, Span<char> characters, out int written)
+        {
+            written = 1;
+            characters[0] = text[i];
+            switch (text[i])
+            {
+                case '%':
+                    Span<byte> bytes = stackalloc byte[4];
+                    var count = 0;
+                    while (count < 4 && i + count * 3 + 2 < text.Length && text[i + count * 3] == '%'
+                        && byte.TryParse(text.AsSpan(i + count * 3 + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value))
+                    {
+                        bytes[count++] = value;
+                    }
+                    if (Rune.DecodeFromUtf8(bytes[..count], out var rune, out var used) != OperationStatus.Done)
+                        return 1;
+                    written = rune.EncodeToUtf16(characters);
+                    return used * 3;
+
+                case '\\' when i + 1 < text.Length:
+                    if (text[i + 1] is 'u' && i + 5 < text.Length
+                        && ushort.TryParse(text.AsSpan(i + 2, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var unit))
+                    {
+                        characters[0] = (char)unit;
+                        return 6;
+                    }
+                    characters[0] = text[i + 1] switch { 'n' => '\n', 'r' => '\r', 't' => '\t', var c and ('"' or '\\' or '/' or '\'') => c, _ => '\\' };
+                    return characters[0] == '\\' && text[i + 1] != '\\' ? 1 : 2;
+
+                case '&' when text.IndexOf(';', i, Math.Min(12, text.Length - i)) is var end and > 0:
+                    var decoded = WebUtility.HtmlDecode(text[i..(end + 1)]);
+                    if (decoded.Length > 2 || decoded[0] == '&' && decoded.Length > 1)
+                        return 1;
+                    written = decoded.Length;
+                    decoded.CopyTo(characters);
+                    return end + 1 - i;
+
+                default:
+                    return 1;
+            }
+        }
     }
 }
