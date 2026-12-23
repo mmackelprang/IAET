@@ -1,0 +1,158 @@
+using System.CommandLine;
+using FluentAssertions;
+using Iaet.Catalog;
+using Iaet.Cli.Commands;
+using Iaet.Core.Abstractions;
+using Iaet.Core.Models;
+using Iaet.Export;
+using Iaet.Projects;
+using Iaet.Schema;
+using Iaet.Secrets;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Iaet.Cli.Tests;
+
+/// <summary>
+/// Imports a capture with a made-up secret in every place that a capture has, and looks for them in every file that a
+/// command writes. Each one contains "Fake" and its place.
+/// </summary>
+public sealed class ExportRedactionTests : IDisposable
+{
+    private const string Session = "11111111-1111-4111-8111-111111111111";
+
+    private const string Capture = """
+        {"session":{"id":"11111111-1111-4111-8111-111111111111","name":"stored s3cr/t+FakeStored","targetApplication":"Shop"},
+         "requests":[
+          {"httpMethod":"POST","url":"https://ann:FakeUserInfo1@shop.test/login?api_key=FakeQuery1#access_token=FakeFragment1",
+           "requestHeaders":{"Content-Type":"application/json","Authorization":"Bearer FakeBearer1","X-Custom-Token":"FakeHeader1","Cookie":"SID=FakeCookie1","Referer":"https://shop.test/?token=FakeReferer1"},
+           "requestBody":"{\"user\":\"ann\",\"password\":\"FakePassword1\"}",
+           "responseStatus":200,
+           "responseHeaders":{"Content-Type":"application/json","Set-Cookie":"SID=FakeSetCookie1; Path=/","Location":"https://shop.test/cb?code=FakeCode12345"},
+           "responseBody":"{\"access_token\":\"FakeLearned123456\",\"token_type\":\"Bearer\",\"id\":42,\"nested\":\"{\\\"csrf\\\":\\\"FakeNested1\\\"}\"}"},
+          {"httpMethod":"GET","url":"https://shop.test/u/FakeLearned123456/orders?page_token=CAUQAA","responseStatus":200,
+           "responseHeaders":{"Content-Type":"application/json"},"responseBody":"[[\"FakeLearned123456\",7],\"s3cr/t+FakeStored\"]"},
+          {"httpMethod":"GET","url":"https://shop.test/reset/FakePath0123456789","responseStatus":200,
+           "responseHeaders":{"Content-Type":"text/html"},"responseBody":"<input name=\"csrf_token\" value=\"FakeHtml1\"> c3Rhcnc6czNjci90K0Zha2VTdG9yZWQ="},
+          {"httpMethod":"POST","url":"https://shop.test/token","requestHeaders":{"Content-Type":"application/x-www-form-urlencoded"},
+           "requestBody":"grant_type=password&client_secret=FakeForm1&pw=s3cr%2Ft%2BFakeStored","responseStatus":200,
+           "responseHeaders":{"Content-Type":"application/json"},"responseBody":"{\"refresh_token\":\"FakeCutOff1"}],
+         "streams":[{"protocol":"WebSocket","url":"wss://shop.test/ws?token=FakeStream1","metadata":{"authToken":"FakeMeta1","subprotocol":"chat"},
+           "frames":[{"timestamp":"2025-01-01T00:00:00Z","direction":"received","textPayload":"{\"auth_token\":\"FakeFrame1\"}","sizeBytes":9}]}]}
+        """;
+
+    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("iaet-hide-");
+    private readonly ServiceProvider _services;
+
+    public ExportRedactionTests()
+    {
+        var projects = Path.Combine(_dir.FullName, "projects");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddIaetCatalog($"DataSource={Path.Combine(_dir.FullName, "catalog.db")};Pooling=False");
+        services.AddIaetSchema();
+        services.AddIaetProjects(projects);
+        services.AddIaetSecrets(projects);
+        _services = services.BuildServiceProvider();
+    }
+
+    public void Dispose()
+    {
+        _services.Dispose();
+        _dir.Delete(recursive: true);
+    }
+
+    private IProjectStore Projects => _services.GetRequiredService<IProjectStore>();
+
+    private async Task RunAsync(params string[] args)
+    {
+        var root = new RootCommand { ImportCommand.Create(_services), ExportCommand.Create(_services), SecretsCommand.Create(_services) };
+        using var error = new StringWriter();
+        var exit = await CliRunner.RunAsync(root, args, Projects, error).ConfigureAwait(false);
+        exit.Should().Be(0, error.ToString());
+    }
+
+    private async Task PrepareAsync()
+    {
+        await Projects.CreateAsync(new ProjectConfig
+        {
+            Name = "shop", DisplayName = "Shop", TargetType = TargetType.Web,
+            EntryPoints = [new EntryPoint { Url = "https://shop.test/?token=FakeEntry1", Label = "Main" }],
+        }).ConfigureAwait(false);
+        await RunAsync("secrets", "set", "--project", "shop", "--key", "PW", "--value", "s3cr/t+FakeStored").ConfigureAwait(false);
+        var capture = Path.Combine(_dir.FullName, "c.iaet.json");
+        await File.WriteAllTextAsync(capture, Capture).ConfigureAwait(false);
+        await RunAsync("import", "--file", capture).ConfigureAwait(false);
+    }
+
+    [Fact]
+    public async Task No_export_holds_a_secret_and_the_catalog_keeps_them_all()
+    {
+        await PrepareAsync();
+        var output = Path.Combine(Projects.GetProjectDirectory("shop"), "output");
+        string[] formats = ["report", "html", "openapi", "postman", "csharp", "har", "narrative", "client-prompt"];
+
+        foreach (var format in formats)
+            await RunAsync("export", format, "--session-id", Session, "--project", "shop");
+
+        var files = Directory.GetFiles(output);
+        files.Should().HaveCount(formats.Length);
+        foreach (var file in files)
+        {
+            var text = await File.ReadAllTextAsync(file);
+            text.Should().NotContain("Fake", because: Path.GetFileName(file)).And.NotContain("czNjci90K0Zha2VTdG9yZW", because: Path.GetFileName(file));
+            text.Should().Contain("orders", because: "the harmless parts stay");
+        }
+        (await File.ReadAllTextAsync(Path.Combine(output, "session.har"))).Should().Contain("page_token=CAUQAA").And.Contain("token_type");
+
+        using var scope = _services.CreateScope();
+        var requests = await scope.ServiceProvider.GetRequiredService<IEndpointCatalog>().GetRequestsBySessionAsync(Guid.Parse(Session));
+        requests.Should().Contain(r => r.RequestBody != null && r.RequestBody.Contains("FakePassword1", StringComparison.Ordinal), "replay needs the real values");
+    }
+
+    [Fact]
+    public async Task The_smart_prompt_and_the_files_for_the_dashboard_hold_no_secret()
+    {
+        await PrepareAsync();
+        var project = Projects.GetProjectDirectory("shop");
+        var padding = new string(' ', 9_990);
+        foreach (var (file, content) in new Dictionary<string, string>
+        {
+            ["knowledge/endpoints.json"] = """{"endpoints":[{"path":"/login","example":{"password":"FakeKnown1"},"url":"https://x.test/?key=AIzaFakeFakeFakeFakeFakeFakeFake1"}]}""",
+            ["knowledge/bluetooth.json"] = """{"services":[{"uuid":"180d","confidence":"high","pin":123456}]}""",
+            ["knowledge/response-protocol.json"] = "{" + padding + "\"token\":\"FakeCutByLimit1\"}",
+            ["knowledge/protocol-summary.md"] = "Send `password=FakeSummary1` first.",
+            ["knowledge/protocols.json"] = """{"streams":[{"url":"wss://x.test/?token=FakeProtocol1"}]}""",
+            ["knowledge/dependencies.json"] = """{"authChains":[{"steps":[{"provides":"access_token","sample_token":"FakeChain1"}]}]}""",
+            ["knowledge/network-analysis.json"] = """{"headers":{"Authorization":"Bearer FakeNetwork1"}}""",
+            ["knowledge/cookies.json"] = """{"cookies":[{"name":"SID","value":"FakeCookie1"}]}""",
+            ["cookies/1.json"] = """{"capturedAt":"2025","cookies":[{"name":"SID","value":"FakeCookie2"}]}""",
+            ["output/api.yaml"] = "openapi: 3.1.0\n# s3cr/t+FakeStored\nexample: https://x.test/?token=FakeYaml1\n",
+            ["output/narrative.md"] = "- `Authorization: Bearer FakeStory1`\n",
+            ["output/diagrams/a.mmd"] = "A->>B: GET /?access_token=FakeDiagram1\n",
+        })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(project, file))!);
+            await File.WriteAllTextAsync(Path.Combine(project, file), content);
+        }
+
+        await RunAsync("export", "smart-client-prompt", "--project", "shop");
+        var copy = Path.Combine(_dir.FullName, "copy");
+        await DashboardCommand.CopyRedactedAsync(project, copy, await ExportCommand.CreateRedactorAsync(_services));
+
+        var prompt = await File.ReadAllTextAsync(Path.Combine(project, "output", "smart-client-prompt.md"));
+        prompt.Should().NotContain("Fake").And.NotContain("123456").And.Contain("\"provides\":\"access_token\"").And.Contain("[REDACTED:PW]");
+        var copies = Directory.GetFiles(copy, "*", SearchOption.AllDirectories);
+        copies.Should().HaveCount(13, "everything the generator reads is copied, with the project file and the prompt, except the summary");
+        foreach (var file in copies)
+            (await File.ReadAllTextAsync(file)).Should().NotContain("Fake", because: file).And.NotContain("123456");
+    }
+
+    [Fact]
+    public void The_message_counts_what_the_document_shows_as_hidden()
+    {
+        var redactor = new TrafficRedactor([new("A", "abc"), new("B", "long enough")]);
+
+        ExportCommand.DescribeRedaction("a=[REDACTED] <REDACTED> ?x=REDACTED_SECRET [REDACTED:B]", redactor)
+            .Should().StartWith("4 places show that a credential was hidden. 1 stored secret(s) are too short");
+    }
+}

@@ -4,6 +4,9 @@
 Usage:
   python3 scripts/generate-dashboard.py                       # all projects
   python3 scripts/generate-dashboard.py .iaet-projects/myproj  # single project
+
+The files of the project are embedded as they are. `iaet dashboard` gives this script copies without
+credentials, so use that command for a dashboard that leaves this computer.
 """
 
 import json
@@ -93,7 +96,11 @@ def load_project(project_dir):
     """Load all data for a single project."""
     output_dir = os.path.join(project_dir, 'output')
     knowledge_dir = os.path.join(project_dir, 'knowledge')
-    captures_dir = os.path.join(project_dir, 'captures')
+    # Given by `iaet dashboard`, which does not copy the captures
+    captures_root = os.environ.get('IAET_CAPTURES_ROOT')
+    captures_dir = os.path.join(
+        os.path.join(captures_root, os.path.basename(os.path.normpath(project_dir))) if captures_root else project_dir,
+        'captures')
 
     config_text = read_optional(os.path.join(project_dir, 'project.json'))
     config = json.loads(config_text) if config_text else {}
@@ -621,6 +628,8 @@ def main():
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(page)
 
+    if 'IAET_CAPTURES_ROOT' not in os.environ:
+        print('Credentials were not hidden. Use `iaet dashboard` for a file that you want to share.', file=sys.stderr)
     print(f"Dashboard: {out_path} ({len(page) // 1024}KB, {len(projects)} project(s))")
 
 

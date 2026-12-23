@@ -144,18 +144,32 @@ internal static class ExportCommand
             outputPath = Path.Combine(projectOutputDir, canonicalName);
         }
 
-        var ctx    = await ExportContext.LoadAsync(sessionId, catalog, streamCatalog, schemaInferrer).ConfigureAwait(false);
+        var redactor = await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false);
+        var ctx    = await ExportContext.LoadAsync(sessionId, catalog, streamCatalog, schemaInferrer, redactor).ConfigureAwait(false);
         var output = generator(ctx);
 
         if (!string.IsNullOrEmpty(outputPath) && outputPath != "-")
         {
             await File.WriteAllTextAsync(outputPath, output).ConfigureAwait(false);
             Console.WriteLine($"{formatName} written to {outputPath}");
+            Console.WriteLine(DescribeRedaction(output, redactor));
         }
         else
         {
             Console.Write(output);
+            await Console.Error.WriteLineAsync(DescribeRedaction(output, redactor)).ConfigureAwait(false);
         }
+    }
+
+    internal static Task<TrafficRedactor> CreateRedactorAsync(IServiceProvider services) =>
+        TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>(), services.GetService<IProjectStore>());
+
+    /// <summary>Says how much was hidden, and what a reader still has to check.</summary>
+    internal static string DescribeRedaction(string output, TrafficRedactor redactor)
+    {
+        var count = TrafficRedactor.CountHidden(output);
+        var ignored = redactor.IgnoredSecrets == 0 ? "" : $" {redactor.IgnoredSecrets} stored secret(s) are too short to be looked for.";
+        return $"{count} {(count == 1 ? "place shows" : "places show")} that a credential was hidden.{ignored} Read the result before you share it: secrets without a known name or form, and personal data, are not hidden.";
     }
 
     private static Command CreateNativeReportCmd(IServiceProvider services)
@@ -185,7 +199,8 @@ internal static class ExportCommand
             if (knowledge is null)
                 throw new CliException($"No native knowledge found. Run `iaet native analyze --project {project} --app <folder>` or `--binary <file>` first.");
 
-            var report = NativeReportGenerator.Generate(config.DisplayName, knowledge);
+            var report = (await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false))
+                .RemoveStored(NativeReportGenerator.Generate(config.DisplayName, knowledge));
             if (outputPath == "-")
             {
                 Console.Write(report);
@@ -272,7 +287,12 @@ internal static class ExportCommand
             var outputDir = Path.Combine(projectDir, "output");
             Directory.CreateDirectory(outputDir);
 
-            // The files are pasted into the prompt as they are, so a damaged one has to stop here.
+            // Redacted as a whole before anything is cut off, because half a secret is not recognized.
+            var redactor = await CreateRedactorAsync(scope.ServiceProvider).ConfigureAwait(false);
+            async Task<string> ReadAsync(string directory, string file) =>
+                redactor.RedactFile(file, await File.ReadAllTextAsync(Path.Combine(directory, file)).ConfigureAwait(false));
+
+            // The files are pasted into the prompt, so a damaged one has to stop here.
             foreach (var file in (string[])["bluetooth.json", "endpoints.json", "protocols.json", "dependencies.json", "response-protocol.json", "network-analysis.json"])
             {
                 var path = Path.Combine(knowledgeDir, file);
@@ -316,7 +336,7 @@ internal static class ExportCommand
             };
 
             var sb = new StringBuilder();
-            sb.AppendLine(CultureInfo.InvariantCulture, $"# Client Generation Request — {config.DisplayName}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"# Client Generation Request — {redactor.RedactText(config.DisplayName)}");
             sb.AppendLine();
             sb.AppendLine(CultureInfo.InvariantCulture, $"Generate a complete, production-ready **{language}** client for this {projectType}.");
             sb.AppendLine();
@@ -329,7 +349,7 @@ internal static class ExportCommand
                 sb.AppendLine("Entries with confidence `low` are unverified numbers from the code. Do not build on them.");
                 sb.AppendLine();
                 sb.AppendLine("```json");
-                sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "bluetooth.json")).ConfigureAwait(false));
+                sb.AppendLine(await ReadAsync(knowledgeDir, "bluetooth.json").ConfigureAwait(false));
                 sb.AppendLine("```");
                 sb.AppendLine();
 
@@ -338,7 +358,7 @@ internal static class ExportCommand
                     sb.AppendLine("## BLE Response Protocol");
                     sb.AppendLine();
                     sb.AppendLine("```json");
-                    var protoContent = await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "response-protocol.json")).ConfigureAwait(false);
+                    var protoContent = await ReadAsync(knowledgeDir, "response-protocol.json").ConfigureAwait(false);
                     const int maxLen = 10_000;
                     sb.AppendLine(protoContent.Length > maxLen
                         ? string.Concat(protoContent.AsSpan(0, maxLen), "\n... (truncated)")
@@ -351,7 +371,7 @@ internal static class ExportCommand
                 {
                     sb.AppendLine("## BLE Protocol Summary");
                     sb.AppendLine();
-                    sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "protocol-summary.md")).ConfigureAwait(false));
+                    sb.AppendLine(await ReadAsync(knowledgeDir, "protocol-summary.md").ConfigureAwait(false));
                     sb.AppendLine();
                 }
             }
@@ -362,7 +382,7 @@ internal static class ExportCommand
                 sb.AppendLine("## API Endpoints");
                 sb.AppendLine();
                 sb.AppendLine("```json");
-                sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "endpoints.json")).ConfigureAwait(false));
+                sb.AppendLine(await ReadAsync(knowledgeDir, "endpoints.json").ConfigureAwait(false));
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
@@ -372,7 +392,7 @@ internal static class ExportCommand
                 sb.AppendLine("## OpenAPI Specification");
                 sb.AppendLine();
                 sb.AppendLine("```yaml");
-                var yamlContent = await File.ReadAllTextAsync(Path.Combine(outputDir, "api.yaml")).ConfigureAwait(false);
+                var yamlContent = await ReadAsync(outputDir, "api.yaml").ConfigureAwait(false);
                 const int maxYaml = 8_000;
                 sb.AppendLine(yamlContent.Length > maxYaml
                     ? string.Concat(yamlContent.AsSpan(0, maxYaml), "\n... (truncated)")
@@ -386,7 +406,7 @@ internal static class ExportCommand
                 sb.AppendLine("## Auth Chains & Dependencies");
                 sb.AppendLine();
                 sb.AppendLine("```json");
-                sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "dependencies.json")).ConfigureAwait(false));
+                sb.AppendLine(await ReadAsync(knowledgeDir, "dependencies.json").ConfigureAwait(false));
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
@@ -396,7 +416,7 @@ internal static class ExportCommand
                 sb.AppendLine("## Streaming Protocols");
                 sb.AppendLine();
                 sb.AppendLine("```json");
-                sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "protocols.json")).ConfigureAwait(false));
+                sb.AppendLine(await ReadAsync(knowledgeDir, "protocols.json").ConfigureAwait(false));
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
@@ -406,7 +426,7 @@ internal static class ExportCommand
                 sb.AppendLine("## Network Architecture");
                 sb.AppendLine();
                 sb.AppendLine("```json");
-                sb.AppendLine(await File.ReadAllTextAsync(Path.Combine(knowledgeDir, "network-analysis.json")).ConfigureAwait(false));
+                sb.AppendLine(await ReadAsync(knowledgeDir, "network-analysis.json").ConfigureAwait(false));
                 sb.AppendLine("```");
                 sb.AppendLine();
             }
@@ -450,8 +470,10 @@ internal static class ExportCommand
             sb.AppendLine("Generate the complete client code now.");
 
             var outputPath = Path.Combine(outputDir, "smart-client-prompt.md");
-            await File.WriteAllTextAsync(outputPath, sb.ToString()).ConfigureAwait(false);
+            var prompt = redactor.RemoveStored(sb.ToString());
+            await File.WriteAllTextAsync(outputPath, prompt).ConfigureAwait(false);
             Console.WriteLine($"Client prompt written to {outputPath} ({projectType})");
+            Console.WriteLine(DescribeRedaction(prompt, redactor));
             if (native is not null)
                 Console.WriteLine(NativeReportGenerator.RedactionNotice);
         });
