@@ -625,7 +625,7 @@ iaet project create --name sdr --url file://sdr --target-type desktop
 iaet native analyze --project sdr --app D:/tools/sdr --decompile
 ```
 
-IAET reads the first bytes of every file to see what it is; the file name does not matter. Then it analyzes the native files, main programs first:
+IAET reads the start of every file to see what it is. The file name matters only for scripts such as `.bat` and for Java archives (`.jar`), which look like other text and zip files. Then it analyzes the native files, main programs first:
 
 ```
 Found 4 files in D:\tools\sdr: 4 native.
@@ -638,17 +638,20 @@ Analyzing 4 native files (limit 25, set with --max-files).
 | Native program or library | Analyzed, up to `--max-files` (default 25) |
 | .NET program or library | Listed only. It needs a .NET decompiler, such as ILSpy |
 | Electron archive (`app.asar`) | Listed only. Unpack it to read the JavaScript |
+| Java archive (`.jar`) or start script (`.bat`, `.sh` and others) | Listed only. If there is no other program, the scripts, or else the Java archives that can be started, are named as the main programs. Read a Java archive with a Java decompiler such as jadx |
 | .NET program published as a single file | Analyzed as a native program and marked. Its own .NET code is inside and is not analyzed |
 | Unpacked Electron application (`resources/app`) | Recognized on Windows and Linux. The JavaScript is not analyzed |
 | Old 16-bit, damaged or unreadable file | Listed with the reason |
 
-Other ways to pack a program into one file, such as PyInstaller, Java or an installer, are not detected. The report then describes the outer program only.
+Other ways to pack a program into one file, such as PyInstaller or an installer, are not detected. The report then describes the outer program only.
 
 Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
 
-To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. Files that are over `--max-files` but have the same path and content as before keep their results, marked as from an earlier run. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. A file that this run did not analyze (over `--max-files`, in use, or not reached) keeps its earlier results if its path and content are the same as before. They are marked as from an earlier run, with the reason. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
 
 `--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
+
+Results are saved while the run goes on. If you stop it, the finished files stay, and the report, the prompt and the dashboard say that the analysis is incomplete. Run the same command again for the rest. Files of 32 MB and more are analyzed last, because they take long.
 
 ### Step 3: Write the Report
 
@@ -781,7 +784,12 @@ Opens a local web server at `http://localhost:9200` (default) with:
 - **Swagger UI** — embedded OpenAPI spec browser for generated `api.yaml`
 - **Next Steps** — prioritized recommendations for improving coverage
 - **BLE profile** — service/characteristic inventory (for android projects)
+- **Report**: the document from `iaet export native-report`
 - **Native**: application files, and for each analyzed file its limitations, exports, imports by library, and searchable functions with pseudocode (shown when the project has native findings)
+
+The address of the page holds the project and the tab, so reload, Back and bookmarks work. With the keyboard, Tab reaches the row of tabs, the arrow keys, Home and End move in it, and Enter opens one.
+
+The page loads the parts that draw diagrams, format Markdown and show Swagger UI from the internet. Without a connection, diagrams and documents are shown as plain text, and everything else works as usual.
 
 Without a capture database the capture views are empty and the project data still works.
 
@@ -1015,14 +1023,16 @@ If a run finds no functions or tables (`--engine none`, a missing or a failing e
 
 Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update. Only one `--app` run can work on a project at a time; a second one stops at once.
 
-A file whose headers show that it holds no machine code, such as a DLL with only resources, is stated as such. No engine is blamed for it and no question is recorded.
+If no section or segment of a file is marked as code and it has no entry point, as in a DLL with only resources, a limitation says so. IAET does not look for code inside resources or data. That such a file yields no functions is not an error and records no question; an engine that breaks down on it is still reported.
+
+Paths on your computer, such as the one of zword, are printed on the console but not written to the results. Exceptions are the folder of the application and the source paths of `--binary` files, which stay in `knowledge/`; the report and the prompt do not show them.
 
 `--engine` selects the decompiler:
 
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, or finds functions in none of the files with code |
+| `zword`, `ghidra` | Only that engine. If it is not found, IAET prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
 | `none` | Static analysis only |
 
 `--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. An `IAET_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
