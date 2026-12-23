@@ -24,8 +24,9 @@ public static class GitGuard
         var gitignorePath = Path.Combine(directory, ".gitignore");
         if (File.Exists(gitignorePath))
         {
+            // A copied exception ("!") would come last and could undo the lines that hide secrets.
             Append(gitignorePath, File.ReadAllText(gitignorePath).Split('\n', StringSplitOptions.TrimEntries)
-                .Where(line => !line.StartsWith('#') && line.Contains(StoredNames.FormerProjectsFolder, StringComparison.Ordinal) && !line.EndsWith(StoredNames.FormerSecretsFile, StringComparison.Ordinal))
+                .Where(line => line is not ['#' or '!', ..] && line.Contains(StoredNames.FormerProjectsFolder, StringComparison.Ordinal) && !line.EndsWith(StoredNames.FormerSecretsFile, StringComparison.Ordinal))
                 .Select(line => line.Replace(StoredNames.FormerProjectsFolder, StoredNames.ProjectsFolder, StringComparison.Ordinal)));
         }
         if (projects.SelectMany(Directory.EnumerateDirectories).Any(p => Entries.Any(name => File.Exists(Path.Combine(p, name)))))

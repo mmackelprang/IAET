@@ -76,7 +76,7 @@ public sealed class FormerSecretsFileTests : IDisposable
         Write(StoredNames.ProjectsFolder, StoredNames.FormerSecretsFile, "A=old\n");
         Write(StoredNames.FormerProjectsFolder, StoredNames.FormerSecretsFile, "B=other\n");
 
-        foreach (var folder in new[] { StoredNames.ProjectsFolder, StoredNames.FormerProjectsFolder })
+        foreach (var folder in new[] { StoredNames.ProjectsFolder, StoredNames.FormerProjectsFolder, Path.Combine(StoredNames.ProjectsFolder, ".") })
             (await new DotEnvSecretsStore(Path.Combine(_root, folder)).ListAllAsync()).Select(s => s.Value).Should().BeEquivalentTo("new", "old", "other");
     }
 }

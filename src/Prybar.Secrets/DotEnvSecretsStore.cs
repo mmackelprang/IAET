@@ -127,10 +127,12 @@ public sealed class DotEnvSecretsStore : ISecretsStore
 
     public Task<IReadOnlyList<KeyValuePair<string, string>>> ListAllAsync(CancellationToken ct = default)
     {
-        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootDirectory)));
-        IEnumerable<string> roots = Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDirectory)) is StoredNames.ProjectsFolder or StoredNames.FormerProjectsFolder && parent is not null
+        // Without its last separator and any ".", so that the name of the folder is the last part.
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootDirectory));
+        var parent = Path.GetDirectoryName(root);
+        IEnumerable<string> roots = Path.GetFileName(root) is StoredNames.ProjectsFolder or StoredNames.FormerProjectsFolder && parent is not null
             ? [Path.Combine(parent, StoredNames.ProjectsFolder), Path.Combine(parent, StoredNames.FormerProjectsFolder)]
-            : [_rootDirectory];
+            : [root];
         var all = roots.Where(Directory.Exists)
             .SelectMany(Directory.EnumerateDirectories).Order(StringComparer.Ordinal)
             .SelectMany(project => new[] { StoredNames.SecretsFile, StoredNames.FormerSecretsFile }.SelectMany(file => ParseFile(Path.Combine(project, file))))
