@@ -22,6 +22,7 @@ public static class NativeReportGenerator
     private const int MaxLargest = 5;
     private const int MaxFunctions = 10;
     private const int MaxDetailedBinaries = 10;
+    private const int MaxNamespaces = 12;
 
     public static string Generate(string projectName, NativeKnowledge knowledge)
     {
@@ -53,7 +54,7 @@ public static class NativeReportGenerator
             Line("| Label | Meaning |");
             Line("|---|---|");
             Line("| **Observed** | Is in the file itself, such as an import table or a text |");
-            Line("| **Derived** | Worked out from the machine code by a tool, such as a list of functions |");
+            Line("| **Derived** | Worked out from the code by a tool, such as a list of functions or C# source |");
             Line("| **Inferred** | A conclusion that fits the evidence but can be wrong |");
             Line();
             foreach (var problem in knowledge.Problems)
@@ -62,6 +63,7 @@ public static class NativeReportGenerator
             Overview();
             Files();
             Libraries();
+            DotNet();
             Exports();
             Texts();
             Functions();
@@ -158,16 +160,54 @@ public static class NativeReportGenerator
             {
                 var assembly = (starter.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? starter.Path[..^4] : starter.Path) + ".dll";
                 if (dotNet.Contains(assembly))
-                    Line($"- **Inferred:** {NativeFacts.Code(starter.Path)} only starts the .NET program in {NativeFacts.Code(assembly)}. The logic of the application is there, and this document does not cover it.");
+                    Line($"- **Inferred:** {NativeFacts.Code(starter.Path)} only starts the .NET program in {NativeFacts.Code(assembly)}. The logic of the application is there, {Covered(ResultOf(assembly))}.");
             }
             foreach (var bundle in _app.Files.Where(f => f.IsDotNetBundle))
-                Line($"- **Observed:** {NativeFacts.Code(bundle.Path)} is a .NET program packed into a single file. Its own code is .NET code inside that file, and this document does not cover it. What is listed for it is mostly the .NET runtime.");
+                Line($"- **Observed:** {NativeFacts.Code(bundle.Path)} is a .NET program packed into a single file. Its own code is .NET code inside that file, {Covered(ResultOf(bundle.Path))}. What is listed for its machine code is mostly the .NET runtime.");
             if (main.Any(f => f.Kind == AppFileKind.DotNet))
-                Line("- **Observed:** A main program is a .NET file. This document does not cover the code in .NET files.");
+                Line($"- **Observed:** A main program is a .NET file, {Covered(main.Where(f => f.Kind == AppFileKind.DotNet).Select(f => ResultOf(f.Path)).FirstOrDefault(r => r is not null))}.");
+            var scripts = _binaries.Any(b => b.Kind is AppFileKind.ElectronArchive or AppFileKind.ElectronFolder)
+                ? "Addresses in it are under [Notable texts and addresses](#notable-texts-and-addresses). This document does not cover what else it does."
+                : "This document does not cover it.";
             if (_app.UnpackedElectronApp is not null)
-                Line($"- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the folder {NativeFacts.Code(_app.UnpackedElectronApp)}, and this document does not cover it.");
+                Line($"- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the folder {NativeFacts.Code(_app.UnpackedElectronApp)}. {scripts}");
             else if (_app.KindCounts.GetValueOrDefault(AppFileKind.ElectronArchive) > 0)
-                Line("- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the archive, and this document does not cover it.");
+                Line($"- **Inferred:** This is an Electron application: a web page in a browser window of its own. Its logic is mostly JavaScript in the archive. {scripts}");
+            if (_app.KindCounts.GetValueOrDefault(AppFileKind.Android) is > 0 and var packages)
+                Line($"- **Observed:** {NativeFacts.Count(packages, "file")} {(packages == 1 ? "is an Android package" : "are Android packages")}. This document does not cover the code in it; `prybar apk` reads it.");
+        }
+
+        private NativeBinaryInfo? ResultOf(string path) => _app!.Files.FirstOrDefault(f => f.Path.Equals(path, StringComparison.OrdinalIgnoreCase))?.AnalyzedAs is { } copy
+            ? _binaries.FirstOrDefault(b => b.Path.Equals(copy, StringComparison.OrdinalIgnoreCase)) : null;
+
+        private static string Covered(NativeBinaryInfo? result) => result is { TypeTotal: > 0 } ? "described under [.NET code](#net-code)" : "and this document does not cover it";
+
+        private void DotNet()
+        {
+            var files = _distinct.Where(b => b.TypeTotal > 0 || b.SourceFolder is not null).ToList();
+            if (files.Count == 0)
+                return;
+            Line("## .NET code");
+            Line();
+            Line("Types and calls into native libraries are **observed** in the metadata. The C# source is **derived** by ILSpy: a reconstruction without the original comments. It is in the project folder, not in this document.");
+            Line();
+            foreach (var binary in files.Take(MaxFiles))
+            {
+                Line($"### {Name(binary)}: {NativeFacts.Count(binary.TypeTotal, "type")}");
+                Line();
+                var spaces = NativeFacts.Namespaces(binary);
+                if (spaces.Count > 0)
+                    Line($"- Types by namespace or outer type: {string.Join(", ", spaces.Take(MaxNamespaces).Select(n => $"{NativeFacts.Code(n.Name, 100)} ({n.Types})"))}{AndMore(spaces.Count, MaxNamespaces)}.");
+                var calls = binary.Imports.Where(i => i.DeclaredBy is not null).ToList();
+                if (calls.Count > 0)
+                    Line($"- Declares {NativeFacts.Count(calls.Count, "function")} of native libraries (P/Invoke): {string.Join(", ", calls.Take(MaxNamespaces).Select(i => $"{NativeFacts.Code(i.Name, 80)} in {NativeFacts.Code(i.Library ?? "unknown", 80)}, declared by {NativeFacts.Code(i.DeclaredBy!, 120)}"))}{AndMore(calls.Count, MaxNamespaces)}.");
+                Line(binary.SourceFolder is null
+                    ? "- There is no C# source; see [What is not known](#what-is-not-known)."
+                    : $"- C# source: {NativeFacts.Count(binary.SourceFileCount, "file")} in {NativeFacts.Code(binary.SourceFolder, 300)}. Do not build it: code from an unknown program can run commands.");
+                Line();
+            }
+            if (files.Count > MaxFiles)
+                Line($"{NativeFacts.Count(files.Count - MaxFiles, "more .NET file")} {(files.Count - MaxFiles == 1 ? "is" : "are")} in the knowledge files.\n");
         }
 
         private void JavaAndScripts(List<AppFile> main)
@@ -264,7 +304,7 @@ public static class NativeReportGenerator
         private string Analyzed(AppFile file)
         {
             var problem = _binaries.FirstOrDefault(b => b.Path.Equals(file.AnalyzedAs, StringComparison.OrdinalIgnoreCase)) is { } binary ? NativeBinaryAnalyzer.ProblemOf(binary) : null;
-            return (problem is null ? "yes" : "only in part: " + problem) + (file.FromEarlierRun ? ", in an earlier run" : string.Empty);
+            return (problem is null ? "yes" : "only in part: " + problem) + (file.AnalyzedBy is null ? string.Empty : $", by {NativeFacts.Prose(file.AnalyzedBy)}") + (file.FromEarlierRun ? ", in an earlier run" : string.Empty);
         }
 
         private static string DescribeFile(AppFile file) => file.Kind switch
@@ -272,6 +312,8 @@ public static class NativeReportGenerator
             AppFileKind.Native => $"{file.Role ?? "native code"}, {NativeFacts.FormatName(file.Format)}, {file.Architecture}",
             AppFileKind.DotNet => $".NET {file.Role}",
             AppFileKind.ElectronArchive => "Electron archive",
+            AppFileKind.ElectronFolder => "unpacked Electron application",
+            AppFileKind.Android => "Android package",
             AppFileKind.Java or AppFileKind.Script => file.Role ?? "script",
             _ => "not opened",
         };
@@ -281,6 +323,8 @@ public static class NativeReportGenerator
             AppFileKind.Native => $"{count} with native code",
             AppFileKind.DotNet => $"{count} with .NET code",
             AppFileKind.ElectronArchive => NativeFacts.Count(count, "Electron archive"),
+            AppFileKind.ElectronFolder => NativeFacts.Count(count, "unpacked Electron application"),
+            AppFileKind.Android => NativeFacts.Count(count, "Android package"),
             AppFileKind.Java => NativeFacts.Count(count, "Java archive"),
             AppFileKind.Script => NativeFacts.Count(count, "script"),
             AppFileKind.Unreadable => $"{count} not opened",
@@ -378,14 +422,17 @@ public static class NativeReportGenerator
             Line();
             var urls = _distinct.SelectMany(b => b.Urls.Select(u => (Binary: b, Url: u)))
                 .Where(x => x.Url.Confidence != ConfidenceLevel.Low)
-                .GroupBy(x => x.Url.Url, StringComparer.Ordinal).ToList();
+                .GroupBy(x => NativeFacts.Address(x.Url), StringComparer.Ordinal)
+                .OrderBy(g => g.First().Url.HttpMethod is null ? 1 : 0).ToList();
             var doubtful = _distinct.Sum(b => b.Urls.Count(u => u.Confidence == ConfidenceLevel.Low));
             if (urls.Count > 0)
             {
                 Line("**Observed** web addresses. They are in the file; that does not show that the program contacts them.");
+                if (urls.Any(u => u.First().Url.HttpMethod is not null))
+                    Line("\nAn HTTP method in front is **inferred** from the name of the call around the address. A path without a server belongs to a base address that is set elsewhere.");
                 Line();
                 foreach (var url in urls.Take(40))
-                    Line($"- {NativeFacts.Code(url.Key)} in {string.Join(", ", url.Select(x => x.Binary).Distinct().Take(3).Select(Name))}{AndMore(url.Select(x => x.Binary).Distinct().Count(), 3)}");
+                    Line($"- {NativeFacts.Code(url.Key)} in {string.Join(", ", url.Select(x => x.Binary).Distinct().Take(3).Select(Name))}{AndMore(url.Select(x => x.Binary).Distinct().Count(), 3)}{(NativeFacts.Place(url.First().Url) is { } place ? $", at {NativeFacts.Code(place)}" : string.Empty)}");
                 if (urls.Count > 40)
                     Line($"-{More(urls.Count, 40, "address", "addresses")}");
                 Line();
@@ -424,6 +471,12 @@ public static class NativeReportGenerator
             Line("## Notable functions");
             Line();
             var detailed = _distinct.Where(b => b.Functions.Count > 0).ToList();
+            if (detailed.Count == 0 && _distinct.Count > 0 && _distinct.All(b => b.Kind != AppFileKind.Native))
+            {
+                Line("This section is about machine code, and none was analyzed.");
+                Line();
+                return;
+            }
             if (detailed.Count == 0)
             {
                 Line("No functions were recovered. [What is not known](#what-is-not-known) gives the reason for each file.");
@@ -498,7 +551,7 @@ public static class NativeReportGenerator
                 Line($"| {Name(binary)} | {NativeFacts.Prose(string.Join(", ", binary.Providers))} | `{NativeFacts.Prose(binary.Sha256)}` |");
             if (_binaries.Count > MaxFiles)
                 Line($"\nThe table shows {MaxFiles} files.{More(_binaries.Count, MaxFiles, "file")}");
-            var engines = _binaries.SelectMany(b => b.Evidence).Where(e => e.Provider is "zword" or "ghidra")
+            var engines = _binaries.SelectMany(b => b.Evidence).Where(e => e.Provider is "zword" or "ghidra" || e is { Provider: "ilspycmd", Kind: EvidenceKind.Derivation })
                 .Select(e => e.Location?.Split(',')[0]).Where(l => l is not null).Distinct(StringComparer.Ordinal).ToList();
             if (engines.Count > 0)
                 Line($"\nDecompiler: {string.Join("; ", engines.Select(e => NativeFacts.Prose(e!)))}. The evidence for each finding is in `knowledge/native-binaries.json`.");

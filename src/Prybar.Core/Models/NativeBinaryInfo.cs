@@ -27,7 +27,15 @@ public sealed record NativeSymbol
 
     /// <summary>Target of a PE export that forwards to another library (<c>NTDLL.RtlAllocateHeap</c>).</summary>
     public string? ForwardsTo { get; init; }
+
+    /// <summary>The .NET method that declares the import (<c>Vendor.Codec.Open</c>).</summary>
+    public string? DeclaredBy { get; init; }
 }
+
+/// <summary>A type that a .NET file defines.</summary>
+/// <param name="Name">Full name, nested types with their outer types.</param>
+/// <param name="Kind">"class", "interface", "struct", "enum" or "delegate".</param>
+public sealed record CodeType(string Name, string Kind);
 
 /// <summary>
 /// A JNI export decoded from its mangled symbol name: <c>Java_com_example_Foo_bar</c> →
@@ -75,12 +83,16 @@ public sealed record NativeFunction
 }
 
 /// <summary>
-/// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob).
+/// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob), and
+/// about the other application files that <see cref="Kind"/> names.
 /// </summary>
 public sealed record NativeBinaryInfo
 {
     public required string Path { get; init; }
     public required string Sha256 { get; init; }
+
+    /// <summary>What the file is. .NET files list P/Invoke declarations as <see cref="Imports"/>.</summary>
+    public AppFileKind Kind { get; init; } = AppFileKind.Native;
 
     /// <summary>File a copy in <c>native/binaries/</c> was made from.</summary>
     public string? SourcePath { get; init; }
@@ -110,6 +122,16 @@ public sealed record NativeBinaryInfo
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
     public int? FunctionTotal { get; init; }
+
+    /// <summary>Types of a .NET file, compiler-generated ones left out.</summary>
+    public IReadOnlyList<CodeType> Types { get; init; } = [];
+
+    /// <summary>How many types there are; more than <see cref="Types"/> holds when that list was cut.</summary>
+    public int TypeTotal { get; init; }
+
+    /// <summary>Folder in the project with the decompiled C# source; null when there is none.</summary>
+    public string? SourceFolder { get; init; }
+    public int SourceFileCount { get; init; }
 
     /// <summary>Which providers contributed ("elf-reader", "strings", "zword", "ghidra").</summary>
     public IReadOnlyList<string> Providers { get; init; } = [];

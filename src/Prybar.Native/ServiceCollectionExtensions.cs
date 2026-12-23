@@ -1,4 +1,5 @@
 using Prybar.Core.Abstractions;
+using Prybar.Native.DotNet;
 using Prybar.Native.Ghidra;
 using Prybar.Native.Zword;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,7 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton<IToolProvider>(_ => new ZwordToolProvider());
         services.AddSingleton<IToolProvider, GhidraToolProvider>();
+        services.AddSingleton<IToolProvider>(_ => new IlspyToolProvider());
         return services;
     }
 }

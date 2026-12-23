@@ -48,7 +48,7 @@ public sealed class NativeGeneratorTests
             [
                 File("tool.exe", AppFileKind.Native, main: true, analyzedAs: app.Path),
                 File("radio.dll", AppFileKind.Native, analyzedAs: library.Path),
-                File("tool.dll", AppFileKind.DotNet, reason: AppFileClassifier.DotNetReason),
+                File("tool.dll", AppFileKind.DotNet, reason: "over the limit of 1 files"),
             ]),
             OpenUnknowns = [new ResidualUnknown { Id = "u", Question = "Which protocol?", Source = "zword", SuggestedAction = "Capture traffic." }],
         };
@@ -67,7 +67,7 @@ public sealed class NativeGeneratorTests
         report.Should().Contain("`Heap` (passed on to `NTDLL.Heap`), `other@4`, `radio_open`.").And.Contain("Not shown: 1 second name of");
         report.Should().Contain("`https://radio.test/help` in `radio.dll`");
         report.Should().Contain("`tool.exe`: 3 functions are missing.");
-        report.Should().Contain("1 of 3 files was not analyzed").And.Contain("needs a .NET decompiler");
+        report.Should().Contain("1 of 3 files was not analyzed").And.Contain("over the limit of 1 files").And.Contain("and this document does not cover it");
         report.Should().Contain("Which protocol? Next step: Capture traffic.");
     }
 
@@ -136,7 +136,7 @@ public sealed class NativeGeneratorTests
     [Fact]
     public void Report_works_with_an_inventory_only()
     {
-        var knowledge = new NativeKnowledge { Inventory = AppInventoryScanner.Build("C:/x", 25, [File("resources/app.asar", AppFileKind.ElectronArchive, reason: AppFileClassifier.ElectronReason)]) };
+        var knowledge = new NativeKnowledge { Inventory = AppInventoryScanner.Build("C:/x", 25, [File("resources/app.asar", AppFileKind.ElectronArchive, reason: "in use")]) };
 
         NativeReportGenerator.Generate("x", knowledge).Should().Contain("This is an Electron application").And.Contain("No program file was found");
         NativePromptSection.Generate(knowledge).Should().Contain("resources/app.asar");
@@ -153,11 +153,23 @@ public sealed class NativeGeneratorTests
             Libraries = [new LibraryFingerprint { Library = Hostile, Version = Hostile, Confidence = ConfidenceLevel.Low, MatchedIndicators = [Hostile] }],
             Limitations = [Hostile],
         };
+        var code = Binary("native/app-binaries/y.dll") with
+        {
+            Kind = AppFileKind.DotNet,
+            Sha256 = "other",
+            Types = [new CodeType("N." + Hostile, "class")],
+            TypeTotal = 1,
+            Imports = [new NativeSymbol { Name = Hostile, Library = Hostile, DeclaredBy = Hostile }],
+            Urls = [new ExtractedUrl { Url = "/api/" + Hostile, HttpMethod = "GET", SourceFile = Hostile, LineNumber = 3 }],
+            SourceFolder = "native/source/" + Hostile,
+            SourceFileCount = 1,
+        };
         return new NativeKnowledge
         {
-            Binaries = [binary],
+            Binaries = [binary, code],
             Inventory = AppInventoryScanner.Build("C:/x", 25,
             [
+                File(Hostile + ".dll", AppFileKind.DotNet, analyzedAs: code.Path) with { AnalyzedBy = Hostile },
                 File(Hostile, AppFileKind.Native, main: true, analyzedAs: binary.Path) with { StatedAs = Hostile },
                 File("lib" + Hostile, AppFileKind.DotNet, reason: Hostile) with { StatedAs = Hostile },
             ]),
@@ -307,6 +319,44 @@ public sealed class NativeGeneratorTests
         prompt.Should().Contain("- 10 of 50 names of functions without pseudocode").And.Contain("- 30 of 80 functions that the decompiler found");
         prompt.Should().Contain("- 51 of 51 short or unreadable texts that functions refer to").And.Contain("- 1 of 1 listed files without recognized code");
         prompt.Should().Contain("- 3000 of 3002 application files that the inventory only counts").And.Contain("900 texts in the files");
+    }
+
+    [Fact]
+    public void Dotnet_and_javascript_results_are_described()
+    {
+        var code = Binary("native/app-binaries/tool.dll") with
+        {
+            Kind = AppFileKind.DotNet,
+            Sha256 = "net",
+            Types = [new CodeType("Shop.Api.Client", "class"), new CodeType("Shop.Api.Item", "struct"), new CodeType("Shop.Program", "class")],
+            TypeTotal = 3,
+            Imports = [new NativeSymbol { Name = "Open", Library = "codec.dll", DeclaredBy = "Shop.Native.OpenCodec" }],
+            Urls = [new ExtractedUrl { Url = "https://shop.test/help" }, new ExtractedUrl { Url = "/api/items", HttpMethod = "POST", SourceFile = "Shop/Client.cs", LineNumber = 12, Confidence = ConfidenceLevel.Medium }],
+            SourceFolder = "native/source/tool.dll/1-9.1.0",
+            SourceFileCount = 3,
+        };
+        var script = Binary("native/app-binaries/app.asar") with { Kind = AppFileKind.ElectronArchive, Sha256 = "js", Urls = [new ExtractedUrl { Url = "https://cdn.test/v1/list", SourceFile = "main.js", LineNumber = 7 }] };
+        var knowledge = new NativeKnowledge
+        {
+            Binaries = [code, script],
+            Inventory = AppInventoryScanner.Build("C:/x", 25,
+            [
+                File("tool.dll", AppFileKind.DotNet, main: true, analyzedAs: code.Path) with { AnalyzedBy = "dotnet-metadata, ilspycmd" },
+                File("resources/app.asar", AppFileKind.ElectronArchive, analyzedAs: script.Path) with { AnalyzedBy = "asar-reader, js-analysis" },
+                File("demo.apk", AppFileKind.Android, reason: AppFileClassifier.AndroidReason),
+            ]),
+        };
+
+        var report = NativeReportGenerator.Generate("x", knowledge);
+        var prompt = NativePromptSection.Generate(knowledge);
+
+        report.Should().Contain("described under [.NET code](#net-code)").And.Contain("## .NET code").And.Contain("`Shop.Api` (2), `Shop` (1)");
+        report.Should().Contain("`Open` in `codec.dll`, declared by `Shop.Native.OpenCodec`").And.Contain("3 files in `native/source/tool.dll/1-9.1.0`");
+        report.Should().Contain("`POST /api/items` in `tool.dll`, at `Shop/Client.cs:12`").And.Contain("at `main.js:7`");
+        report.Should().Contain("by dotnet-metadata, ilspycmd").And.Contain("by asar-reader, js-analysis").And.Contain("`prybar apk` reads it");
+        report.Should().Contain("none was analyzed", "there is no machine code");
+        prompt.Should().Contain("seems to call POST /api/items at Shop/Client.cs:12").And.Contain("names the address https://cdn.test/v1/list at main.js:7");
+        prompt.Should().Contain("read by dotnet-metadata, ilspycmd").And.Contain("Shop.Api (2)").And.NotContain("decompiler: none");
     }
 
     [Fact]

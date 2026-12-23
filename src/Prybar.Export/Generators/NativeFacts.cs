@@ -181,7 +181,28 @@ internal static partial class NativeFacts
         ? $"{binary.Functions.Count} of {binary.FunctionTotal} functions stored"
         : Count(binary.Functions.Count, "function");
 
-    public static string DescribeMachine(NativeBinaryInfo binary) =>
+    public static string DescribeMachine(NativeBinaryInfo binary) => binary.Kind switch
+    {
+        AppFileKind.DotNet => ".NET code",
+        AppFileKind.ElectronArchive => "Electron archive with JavaScript",
+        AppFileKind.ElectronFolder => "JavaScript of an unpacked Electron application",
+        _ => DescribeNative(binary),
+    };
+
+    /// <summary>The address, with the HTTP method when it stands in a call.</summary>
+    public static string Address(ExtractedUrl url) => url.HttpMethod is null ? url.Url : $"{url.HttpMethod} {url.Url}";
+
+    /// <summary>File and line inside the analyzed file, or null when only the file as a whole is known.</summary>
+    public static string? Place(ExtractedUrl url) => url.LineNumber is null || url.SourceFile is null ? null : string.Create(CultureInfo.InvariantCulture, $"{url.SourceFile}:{url.LineNumber}");
+
+    /// <summary>The namespaces of a .NET file with their number of types, the largest first.</summary>
+    public static IReadOnlyList<(string Name, int Types)> Namespaces(NativeBinaryInfo binary) => binary.Types
+        .GroupBy(t => t.Name.LastIndexOf('.') is var dot and > 0 ? t.Name[..dot] : "(none)", StringComparer.Ordinal)
+        .Select(g => (g.Key, g.Count()))
+        .OrderByDescending(g => g.Item2).ThenBy(g => g.Key, StringComparer.Ordinal)
+        .ToList();
+
+    private static string DescribeNative(NativeBinaryInfo binary) =>
         $"{FormatName(binary.Format)}, {(binary.Bitness > 0 ? $"{binary.Bitness}-bit " : string.Empty)}{binary.Architecture}";
 
     public static string FormatName(BinaryFormat? format) => format switch

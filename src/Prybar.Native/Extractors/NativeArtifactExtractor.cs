@@ -35,22 +35,23 @@ public static partial class NativeArtifactExtractor
                 if (!seen.Add(value))
                     continue;
 
-                var host = TryGetHost(value);
-                var isTemplate = host is null || TemplateHosts.Any(t => host.EndsWith(t, StringComparison.OrdinalIgnoreCase));
                 var hasFormat = NoisePattern().IsMatch(value);
-                var confidence = isTemplate ? ConfidenceLevel.Low : hasFormat ? ConfidenceLevel.Medium : ConfidenceLevel.High;
-
                 results.Add(new ExtractedUrl
                 {
                     Url = value,
                     SourceFile = sourceFile,
-                    Confidence = confidence,
+                    Confidence = ConfidenceOf(value),
                     Context = hasFormat ? "format string — runtime substitution required" : $"string at offset 0x{s.Offset:X}",
                 });
             }
         }
         return results;
     }
+
+    /// <summary>Low for hosts that stand in examples and XML names, medium for an address with placeholders.</summary>
+    internal static ConfidenceLevel ConfidenceOf(string url) =>
+        TryGetHost(url) is not { } host || TemplateHosts.Any(t => host.EndsWith(t, StringComparison.OrdinalIgnoreCase)) ? ConfidenceLevel.Low
+        : NoisePattern().IsMatch(url) ? ConfidenceLevel.Medium : ConfidenceLevel.High;
 
     public static IReadOnlyList<string> ExtractBleUuids(IEnumerable<ExtractedString> strings)
     {

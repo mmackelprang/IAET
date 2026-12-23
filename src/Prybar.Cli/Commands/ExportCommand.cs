@@ -482,6 +482,8 @@ internal static class ExportCommand
             {
                 sb.AppendLine("- For native code: call only functions listed as exported, through the target language's native interface (P/Invoke, ctypes, JNI, ...)");
                 sb.AppendLine("- Mark every native parameter or return type that comes from pseudocode as unconfirmed, and list the calls whose signature is not known instead of guessing it");
+                if (native.Binaries.Any(b => b.Urls.Any(u => u.HttpMethod is not null)))
+                    sb.AppendLine("- HTTP calls found in .NET or JavaScript code are inferred from the text of the code: mark their method, path, parameters and authentication as unconfirmed until traffic shows them");
                 sb.AppendLine("- If the application exports no functions, describe what a client could use (command line, files, network) and what evidence is missing");
             }
 

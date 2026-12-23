@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Prybar.Core.Models;
 using Prybar.Native;
+using Prybar.Native.DotNet;
+using Prybar.Native.Electron;
 
 namespace Prybar.Cli.Commands;
 
@@ -15,6 +17,9 @@ internal sealed class NativeAppRun
     private readonly Dictionary<string, int> _copies = new(StringComparer.OrdinalIgnoreCase);
 
     private NativeAppRun(string folder, int maxFiles, List<AppFile> files) => (_folder, _maxFiles, _files) = (folder, maxFiles, files);
+
+    /// <summary>The scripts of an unpacked Electron application, by the position of its <c>package.json</c>.</summary>
+    private readonly Dictionary<int, IReadOnlyList<AppFile>> _scripts = [];
 
     /// <summary>Why a selected file was not analyzed, by its position in <see cref="_files"/>.</summary>
     private readonly Dictionary<int, string> _failures = [];
@@ -40,6 +45,12 @@ internal sealed class NativeAppRun
 
     /// <summary>Files that could not be copied or analyzed, by their path in the application.</summary>
     public IReadOnlyList<string> Failed => _failures.Keys.Order().Select(at => _files[at].Path).ToList();
+
+    /// <summary>The inventory entry that a copy was made from.</summary>
+    public AppFile FileOf(string copy) => _files[_copies[copy]];
+
+    /// <summary>The folder in the application that a copy was made from.</summary>
+    public string SourceDirectoryOf(string copy) => Path.GetDirectoryName(Path.Combine(_folder, FileOf(copy).Path))!;
 
     /// <summary>Follows a link to the folder, so that Prybar's own data inside it is recognized.</summary>
     public static string RealPath(string folder) => Directory.ResolveLinkTarget(folder, returnFinalTarget: true)?.FullName ?? Path.GetFullPath(folder);
@@ -71,7 +82,10 @@ internal sealed class NativeAppRun
             run._copies[copy] = run._files.IndexOf(file);
             try
             {
-                File.Copy(Path.Combine(folder, file.Path), copy, overwrite: true);
+                if (file.Kind == AppFileKind.ElectronFolder)
+                    run.PackScripts(file, copy, ct);
+                else
+                    File.Copy(Path.Combine(folder, file.Path), copy, overwrite: true);
                 // A read-only copy could not be replaced by the next run.
                 File.SetAttributes(copy, FileAttributes.Normal);
                 copies.Add(copy);
@@ -85,7 +99,44 @@ internal sealed class NativeAppRun
         run.Copies = copies.OrderBy(c => new FileInfo(c).Length is var size && size >= LargeFile ? size : 0).ToList();
         if (earlier is not null)
             run.FindUnchanged(earlier, stored, ct);
+        run.FindDecompiledPackage(Path.Combine(projectDir, "apk"));
         return run;
+    }
+
+    private void PackScripts(AppFile package, string copy, CancellationToken ct)
+    {
+        var scripts = ElectronFolder.ScriptsOf(_files, package.Path);
+        IReadOnlyList<string> left;
+        using (var archive = File.Create(copy))
+            left = ElectronFolder.Pack(_folder, package.Path, scripts, archive, ct);
+        _scripts[_files.FindIndex(f => f.Path == package.Path)] = scripts.Where(s => !left.Contains(s.Path, StringComparer.Ordinal)).ToList();
+        foreach (var path in left)
+        {
+            var at = _files.FindIndex(f => f.Path == path);
+            _files[at] = _files[at] with { NotAnalyzedReason = "script of the Electron application that could not be read, or was over the size limit" };
+            _unreadScripts.Add(path);
+        }
+        for (var at = 0; at < _files.Count; at++)
+        {
+            if (ElectronFolder.IsInPackage(_files[at], package.Path))
+                _files[at] = _files[at] with { NotAnalyzedReason = "script of a third-party package (node_modules), not read" };
+        }
+    }
+
+    private readonly List<string> _unreadScripts = [];
+
+    /// <summary>A project holds one APK. When it is one of these files and is decompiled, <c>prybar apk</c> has read it.</summary>
+    private void FindDecompiledPackage(string apkDirectory)
+    {
+        var copy = new FileInfo(Path.Combine(apkDirectory, "app.apk"));
+        var source = Path.Combine(apkDirectory, "decompiled");
+        if (!copy.Exists || !Directory.Exists(source) || !Directory.EnumerateFiles(source, "*.java", SearchOption.AllDirectories).Any())
+            return;
+        for (var at = 0; at < _files.Count; at++)
+        {
+            if (_files[at].Kind == AppFileKind.Android && _files[at].SizeBytes == copy.Length && HashOf(copy.FullName) is { } sha && HashOf(Path.Combine(_folder, _files[at].Path)) == sha)
+                _files[at] = _files[at] with { AnalyzedAs = "apk/app.apk", AnalyzedBy = "prybar apk (jadx)", NotAnalyzedReason = null };
+        }
     }
 
     /// <summary>
@@ -99,11 +150,11 @@ internal sealed class NativeAppRun
         foreach (var old in earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)))
         {
             ct.ThrowIfCancellationRequested();
-            var at = _files.FindIndex(f => f.Path == old.Path && (f.Kind == AppFileKind.Native || AppInventoryScanner.IsUnreadableNow(f)));
+            var at = _files.FindIndex(f => f.Path == old.Path && (AppInventoryScanner.CanBeAnalyzed(f.Kind) || AppInventoryScanner.IsUnreadableNow(f)));
             var result = stored.FirstOrDefault(b => b.Path.Equals(old.AnalyzedAs, StringComparison.OrdinalIgnoreCase));
             if (at < 0 || result is null)
                 continue;
-            var unchanged = _files[at].Kind == AppFileKind.Native ? HasContent(Path.Combine(_folder, old.Path), result.Sha256) : null;
+            bool? unchanged = ContentHash(_files[at], ct) is { } sha ? sha.Equals(result.Sha256, StringComparison.OrdinalIgnoreCase) : null;
             // Without a look at the content, the same name in another folder says nothing.
             if (unchanged == true || (unchanged is null && isSameFolder))
                 _earlier[at] = new EarlierFile(old, result, unchanged == true);
@@ -141,13 +192,20 @@ internal sealed class NativeAppRun
 
     private static bool ProjectFileName(string name) => name.IndexOfAny(['/', '\\', ':']) < 0 && name is not ("." or "..");
 
+    private string? ContentHash(AppFile file, CancellationToken ct) => file.Kind switch
+    {
+        AppFileKind.Unreadable => null,
+        AppFileKind.ElectronFolder => ElectronFolder.Hash(_folder, file.Path, ElectronFolder.ScriptsOf(_files, file.Path), ct),
+        _ => HashOf(Path.Combine(_folder, file.Path)),
+    };
+
     /// <summary>Null when the file cannot be read.</summary>
-    private static bool? HasContent(string path, string sha256)
+    private static string? HashOf(string path)
     {
         try
         {
             using var stream = File.OpenRead(path);
-            return Convert.ToHexString(SHA256.HashData(stream)).Equals(sha256, StringComparison.OrdinalIgnoreCase);
+            return Convert.ToHexStringLower(SHA256.HashData(stream));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -161,11 +219,88 @@ internal sealed class NativeAppRun
         var main = _files.Where(f => f.IsMain).Select(f => f.Path).ToList();
         return $"Found {Files(_files.Count, "file")} in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
             + (main.Count == 0 ? "No main program found." : $"Main programs: {string.Join(", ", main.Take(5))}{(main.Count > 5 ? $" and {main.Count - 5} more" : string.Empty)}. {AppInventoryScanner.MainSelection}")
-            + Environment.NewLine + $"Analyzing {Files(Copies.Count, "native file")} (limit {_maxFiles}, set with --max-files).";
+            + Environment.NewLine + $"Analyzing {DescribeSelected()} (limit {_maxFiles}{(Copies.Any(c => FileOf(c).Kind != AppFileKind.Native) ? " of each kind" : string.Empty)}, set with --max-files).";
     }
 
-    public void RecordResult(string copy, string analyzedAs) =>
-        _files[_copies[copy]] = _files[_copies[copy]] with { AnalyzedAs = analyzedAs, NotAnalyzedReason = null };
+    private string DescribeSelected()
+    {
+        var groups = Copies.GroupBy(c => FileOf(c).Kind).OrderBy(g => g.Key).Select(g => g.Key switch
+        {
+            AppFileKind.DotNet => Files(g.Count(), ".NET file"),
+            AppFileKind.ElectronArchive => Files(g.Count(), "Electron archive"),
+            AppFileKind.ElectronFolder => Files(g.Count(), "unpacked Electron application"),
+            _ => Files(g.Count(), "native file"),
+        }).ToList();
+        return groups.Count == 0 ? Files(0, "native file") : string.Join(", ", groups);
+    }
+
+    public void RecordResult(string copy, string analyzedAs, string analyzedBy) =>
+        _files[_copies[copy]] = _files[_copies[copy]] with { AnalyzedAs = analyzedAs, AnalyzedBy = analyzedBy, NotAnalyzedReason = null };
+
+    /// <summary>
+    /// Questions about the files that nothing read, for the kinds of code that have an analyzer. Native files are left
+    /// out: their analysis raises its own.
+    /// </summary>
+    public IReadOnlyList<ResidualUnknown> Unknowns(string project)
+    {
+        var unknowns = new List<ResidualUnknown>();
+        for (var at = 0; at < _files.Count; at++)
+        {
+            var file = _files[at];
+            if (file.Kind == AppFileKind.Android && file.AnalyzedAs is null)
+            {
+                Add($"android-{file.Path}", file.Path, $"What does the Android application {file.Path} do? It was not read here.",
+                    $"Run `prybar apk decompile --project {project} --apk <file>`, then `prybar apk analyze --project {project}`. A project holds one APK, so use a project of its own for each. This needs jadx; `prybar doctor` says whether it is installed.");
+            }
+            else if (file.Kind is AppFileKind.DotNet or AppFileKind.ElectronArchive && file.NotAnalyzedReason?.StartsWith(AppInventoryScanner.TooLarge, StringComparison.Ordinal) == true)
+            {
+                Add($"not-analyzed-{file.Path}", file.Path, $"What does {file.Path} do? It was not read: {file.NotAnalyzedReason}.", "Open the file with another tool, and say in the report that Prybar did not read it.");
+            }
+            else if (file.Kind != AppFileKind.Native && _failures.TryGetValue(at, out var reason))
+            {
+                Add($"not-analyzed-{file.Path}", file.Path, $"What does {file.Path} do? It was not read: {reason}.", "Close programs that use the file and run `prybar native analyze --app` again.");
+            }
+        }
+        var over = _files.Count(f => f.Kind is AppFileKind.DotNet or AppFileKind.ElectronArchive && f.NotAnalyzedReason?.StartsWith(AppInventoryScanner.OverLimit, StringComparison.Ordinal) == true);
+        if (over > 0)
+            Add("over-max-files", "--max-files", $"What do {over} more .NET files or Electron archives do? They were over the limit of {_maxFiles} files of each kind.", "Run `prybar native analyze --app` again with a higher --max-files, if they belong to the application itself.");
+        if (_unreadScripts.Count > 0)
+            Add("electron-scripts", "scripts", $"What do {_unreadScripts.Count} scripts of the unpacked Electron application do? They could not be read, or were over the size limit.", "The files are in `knowledge/app-inventory.json`. Read them in the installed application.");
+        return unknowns;
+
+        void Add(string id, string context, string question, string action) => unknowns.Add(new ResidualUnknown
+        {
+            Id = id,
+            Question = question,
+            Source = NativeKnowledge.InventorySource,
+            Context = NativeKnowledge.InventoryContext + context,
+            SuggestedAction = action,
+        });
+    }
+
+    /// <summary>One line per file with code: what read it, or why nothing did.</summary>
+    public static IEnumerable<string> DescribeAnalyzers(AppInventory inventory)
+    {
+        const int MaxShown = 40;
+        var code = inventory.Files.Where(f => f.Kind is not (AppFileKind.Other or AppFileKind.Unreadable)).ToList();
+        foreach (var file in code.Take(MaxShown))
+        {
+            var how = file.AnalyzedAs is null ? $"not read: {file.NotAnalyzedReason}" : $"{file.AnalyzedBy ?? "unknown analyzer"}{(file.FromEarlierRun ? " (earlier run)" : string.Empty)}";
+            yield return $"{file.Path} [{KindName(file)}] -> {how}";
+        }
+        if (code.Count > MaxShown)
+            yield return $"... and {code.Count - MaxShown} more in knowledge/{NativeKnowledge.InventoryFile}";
+    }
+
+    private static string KindName(AppFile file) => file.Kind switch
+    {
+        AppFileKind.Native => file.IsDotNetBundle ? "native with .NET inside" : "native",
+        AppFileKind.DotNet => ".NET",
+        AppFileKind.ElectronArchive or AppFileKind.ElectronFolder => "Electron",
+        AppFileKind.Android => "Android",
+        AppFileKind.Java => "Java",
+        _ => "script",
+    };
 
     public void RecordFailure(string copy, Exception ex)
     {
@@ -186,10 +321,20 @@ internal sealed class NativeAppRun
         var files = _files.Select((file, at) =>
             file.AnalyzedAs is not null ? file
             : _earlier.TryGetValue(at, out var earlier) ? earlier.IsUnchanged
-                ? file with { AnalyzedAs = earlier.Result.Path, FromEarlierRun = true, NotAnalyzedReason = null }
+                ? file with { AnalyzedAs = earlier.Result.Path, AnalyzedBy = earlier.Entry.AnalyzedBy ?? AppFileAnalyzer.AnalyzerOf(earlier.Result), FromEarlierRun = true, NotAnalyzedReason = null }
                 : earlier.Entry with { FromEarlierRun = true }
             : pending.Contains(at) ? file with { NotAnalyzedReason = AppInventory.NotReachedReason }
             : file).ToList();
+        // The scripts were read together with the package.json that stands for the folder.
+        foreach (var (package, scripts) in _scripts)
+        {
+            var paths = scripts.Select(s => s.Path).ToHashSet(StringComparer.Ordinal);
+            for (var at = 0; at < files.Count; at++)
+            {
+                if (at != package && paths.Contains(files[at].Path))
+                    files[at] = files[at] with { AnalyzedAs = files[package].AnalyzedAs, AnalyzedBy = files[package].AnalyzedBy, FromEarlierRun = files[package].FromEarlierRun, NotAnalyzedReason = files[package].NotAnalyzedReason };
+            }
+        }
         return AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished, NotReached = pending.Count };
     }
 
@@ -200,6 +345,8 @@ internal sealed class NativeAppRun
         AppFileKind.Native => $"{count} native",
         AppFileKind.DotNet => $"{count} .NET",
         AppFileKind.ElectronArchive => Files(count, "Electron archive"),
+        AppFileKind.ElectronFolder => Files(count, "unpacked Electron application"),
+        AppFileKind.Android => Files(count, "Android package"),
         AppFileKind.Java => Files(count, "Java archive"),
         AppFileKind.Script => Files(count, "script"),
         AppFileKind.Unreadable => $"{count} not opened",

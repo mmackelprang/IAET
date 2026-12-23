@@ -302,6 +302,11 @@ public static class NativeBinaryAnalyzer
     public static string? ProblemOf(NativeBinaryInfo binary)
     {
         ArgumentNullException.ThrowIfNull(binary);
+        if (binary.Evidence.FirstOrDefault(e => e.Kind == EvidenceKind.Unknown && e.Provider is DotNet.DotNetAnalyzer.IlspyProvider or Electron.ElectronAnalyzer.ArchiveProvider) is { } gap)
+        {
+            return gap.Provider == Electron.ElectronAnalyzer.ArchiveProvider ? "the archive could not be read"
+                : binary.Kind == AppFileKind.Native ? "the .NET code inside was not read" : "there is no C# source";
+        }
         if (binary.Limitations.Any(l => l.StartsWith(ElfFailed, StringComparison.Ordinal)))
             return "its structure could not be read";
         return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith("zword run failed", StringComparison.Ordinal) || l.StartsWith("Ghidra run failed", StringComparison.Ordinal))

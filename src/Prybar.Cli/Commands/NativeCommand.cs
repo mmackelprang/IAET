@@ -8,6 +8,7 @@ using Prybar.Core.Abstractions;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
 using Prybar.Native;
+using Prybar.Native.DotNet;
 using Prybar.Native.Zword;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -38,12 +39,14 @@ internal static class NativeCommand
         var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so, or takes explicit --binary paths or an application folder with --app");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
-        var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then analyze the native ones, main programs first" };
-        var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app, the maximum number of native files to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
-        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none", DefaultValueFactory = _ => NativeEngine.Auto };
+        var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then give each to the analyzer for its kind (native code, .NET, Electron), main programs first" };
+        var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
+        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
         engineOption.Validators.Add(RejectNumericEngine);
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
+        var ilspyPathOption = new Option<string?>("--ilspy-path") { Description = "With --app, ilspycmd executable or its folder, for the C# source of .NET files (default: PRYBAR_ILSPY_PATH / PATH)" };
+        var ilspyTimeoutOption = InRange(new Option<int>("--ilspy-timeout") { Description = "Wall-clock budget for one ilspycmd command, in minutes", DefaultValueFactory = _ => 10 }, 1, MaxTimeoutMinutes);
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
         var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
         var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
@@ -59,6 +62,8 @@ internal static class NativeCommand
         analyzeCmd.Add(engineOption);
         analyzeCmd.Add(zwordPathOption);
         analyzeCmd.Add(zwordTimeoutOption);
+        analyzeCmd.Add(ilspyPathOption);
+        analyzeCmd.Add(ilspyTimeoutOption);
         analyzeCmd.Add(ghidraPathOption);
         analyzeCmd.Add(noGhidraOption);
         analyzeCmd.Add(decompileOption);
@@ -183,8 +188,13 @@ internal static class NativeCommand
             if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
                 await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
 
+            var dotNet = new DotNetOptions { ProjectDirectory = projectDir, UseCache = options.UseCache, Timeout = TimeSpan.FromMinutes(parseResult.GetValue(ilspyTimeoutOption)) };
+            string? ilspyError = null;
+            if (app is not null && app.Copies.Any(c => app.FileOf(c) is { Kind: AppFileKind.DotNet } or { IsDotNetBundle: true }))
+                (dotNet, ilspyError) = await FindIlspyAsync(dotNet, options.Engine, parseResult.GetValue(ilspyPathOption), scope.ServiceProvider.GetService<IIlspyRunner>(), ct).ConfigureAwait(false);
+
             string InProject(string path) => Path.GetRelativePath(projectDir, path).Replace('\\', '/');
-            var results = new NativeResults(projectDir, app, app is null ? targets.Select(t => InProject(t.Path)).ToList() : []);
+            var results = new NativeResults(projectDir, app, app is null ? targets.Select(t => InProject(t.Path)).ToList() : [], project);
             var engineFailed = false;
             try
             {
@@ -197,7 +207,9 @@ internal static class NativeCommand
                     NativeBinaryInfo info;
                     try
                     {
-                        info = await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false);
+                        info = app is null
+                            ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct).ConfigureAwait(false)
+                            : await AppFileAnalyzer.AnalyzeAsync(path, rel, app.FileOf(path), options, dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }, ct).ConfigureAwait(false);
                     }
 #pragma warning disable CA1031 // One damaged file must not lose the results of the others; the reason is recorded.
                     catch (Exception ex) when (app is not null && ex is not OperationCanceledException)
@@ -214,10 +226,13 @@ internal static class NativeCommand
                     if (before is not null && before.Sha256 != info.Sha256)
                         Print("  the file changed since the last analysis, so its earlier results are replaced");
                     info = copies.Describe(EarlierResults.Keep(before, info));
-                    app?.RecordResult(path, rel);
-                    Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Prybar.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
+                    app?.RecordResult(path, rel, AppFileAnalyzer.AnalyzerOf(info));
+                    if (info.Kind == AppFileKind.Native)
+                        Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Prybar.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                     if (info.Functions.Count > 0)
                         Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
+                    if (info.Kind != AppFileKind.Native || info.TypeTotal > 0 || info.SourceFolder is not null)
+                        Print(DescribeCode(info));
                     foreach (var lim in info.Limitations)
                         Print($"  limitation: {info.Engine?.FullMessages.GetValueOrDefault(lim) ?? lim}");
                     await results.AddAsync(info, ct).ConfigureAwait(false);
@@ -263,6 +278,9 @@ internal static class NativeCommand
                 Console.WriteLine($"  App files:   {notAnalyzed.Values.Sum()} not analyzed (knowledge/{NativeKnowledge.InventoryFile})");
                 foreach (var (reason, count) in notAnalyzed)
                     Print($"    {count,6}  {reason}");
+                Console.WriteLine("  Read by:");
+                foreach (var line in NativeAppRun.DescribeAnalyzers(app.ToInventory(isFinished: true)))
+                    Print($"    {line}");
                 Console.WriteLine($"  Next:        prybar export native-report --project {project}");
             }
 
@@ -274,10 +292,46 @@ internal static class NativeCommand
             }
             if (engineFailed && selection.Error is null)
                 await Console.Error.WriteLineAsync($"Error: {EngineLabel(options.Engine == NativeEngine.Ghidra ? "ghidra" : "zword")} did not recover functions from every file; see the limitations above.").ConfigureAwait(false);
-            return selection.Error is null && !engineFailed ? 0 : 1;
+            return selection.Error is null && ilspyError is null && !engineFailed ? 0 : 1;
         });
 
         return analyzeCmd;
+    }
+
+    /// <summary>Looks for ilspycmd and says what was found. Returns an error only when a path was given that does not work.</summary>
+    private static async Task<(DotNetOptions Options, string? Error)> FindIlspyAsync(DotNetOptions options, NativeEngine engine, string? path, IIlspyRunner? replacement, CancellationToken ct)
+    {
+        if (engine == NativeEngine.None)
+        {
+            Console.WriteLine("ILSpy: not used, because of --engine none (types, P/Invoke and texts of .NET files only)");
+            return (options with { NoToolReason = "no external tool was used, because of --engine none" }, null);
+        }
+        if (path is null && replacement is null && IlspyLocator.EnvironmentWarning() is { } warning)
+            await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
+        var runner = replacement ?? (IlspyLocator.Find(path) is { } found ? new IlspyRunner(found) : null);
+        var (tool, problem) = runner is null ? (null, null) : await IlspyTool.StartAsync(runner, ct).ConfigureAwait(false);
+        if (tool is not null)
+        {
+            Console.WriteLine($"ILSpy: ilspycmd {tool.Version} ({runner!.ExecutablePath}){(tool.UntestedVersionNote is { } note ? Environment.NewLine + "Note: " + note : string.Empty)}");
+            return (options with { Ilspy = tool }, null);
+        }
+        var reason = problem ?? $"ilspycmd was not found{(path is null ? string.Empty : $" at '{path}'")}";
+        if (path is null)
+        {
+            Print($"ILSpy: {reason}, so .NET files are read without their C# source. {IlspyLocator.InstallHint}.");
+            return (options with { NoToolReason = reason }, null);
+        }
+        await Console.Error.WriteLineAsync(TerminalText.Escape($"Error: {reason}. .NET files are read without their C# source.")).ConfigureAwait(false);
+        return (options with { NoToolReason = reason }, reason);
+    }
+
+    private static string DescribeCode(NativeBinaryInfo info)
+    {
+        var calls = info.Urls.Count(u => u.HttpMethod is not null);
+        var found = info.Kind is AppFileKind.ElectronArchive or AppFileKind.ElectronFolder
+            ? "JavaScript"
+            : $".NET | types {info.TypeTotal}, P/Invoke {info.Imports.Count(i => i.DeclaredBy is not null)}";
+        return $"  {found} | HTTP calls {calls}, other addresses {info.Urls.Count - calls}{(info.SourceFolder is null ? string.Empty : $" | {info.SourceFileCount} C# files in {info.SourceFolder}")}";
     }
 
     private static Command CreateSearchCmd(IServiceProvider services)
@@ -392,6 +446,8 @@ internal static class NativeCommand
         if (engine is not (NativeEngine.Zword or NativeEngine.Ghidra))
             return null;
         var name = engine == NativeEngine.Ghidra ? "Ghidra" : "zword";
+        // The other kinds do not go to this engine.
+        results = results.Where(r => r.Kind == AppFileKind.Native).ToList();
         var failed = results.Where(r => r.Engine?.Outcome == EngineOutcome.Failed).Select(r => Path.GetFileName(r.Path)).ToList();
         if (failed.Count > 0)
             return $"{name} failed on {Some(failed)}; see the limitations above.";
@@ -445,16 +501,18 @@ internal static class NativeCommand
         foreach (var b in binaries)
         {
             var name = Path.GetFileName(b.Path);
+            foreach (var t in b.Types.Where(t => t.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                yield return (name, "type", $"{t.Kind} {t.Name}");
             foreach (var s in b.Exports.Where(s => s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "export", s.Name);
             foreach (var s in b.Imports.Where(s => s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
-                yield return (name, "import", s.Name);
+                yield return (name, "import", s.DeclaredBy is null ? s.Name : $"{s.Name} in {s.Library}, declared by {s.DeclaredBy}");
             foreach (var l in b.NeededLibraries.Concat(b.Libraries.Select(l => l.Library)).Distinct(StringComparer.OrdinalIgnoreCase).Where(l => l.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "library", l);
             foreach (var j in b.JniBindings.Where(j => j.JavaClass.Contains(query, StringComparison.OrdinalIgnoreCase) || j.JavaMethod.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "jni", $"{j.JavaClass}.{j.JavaMethod} -> {j.Symbol}");
             foreach (var u in b.Urls.Where(u => u.Url.Contains(query, StringComparison.OrdinalIgnoreCase)))
-                yield return (name, "url", u.Url);
+                yield return (name, "url", u.HttpMethod is null ? u.Url : $"{u.HttpMethod} {u.Url} ({u.SourceFile}:{u.LineNumber})");
             foreach (var u in b.BleUuids.Where(u => u.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 yield return (name, "ble-uuid", u);
             foreach (var f in b.Functions)
@@ -471,6 +529,12 @@ internal static class NativeCommand
     internal static IEnumerable<string> SearchGaps(NativeBinaryInfo binary)
     {
         var name = Path.GetFileName(binary.Path);
+        if (binary.Kind != AppFileKind.Native)
+        {
+            if (binary.TypeTotal > binary.Types.Count)
+                yield return $"{name}: only {binary.Types.Count} of {binary.TypeTotal} types are stored; the source in {binary.SourceFolder ?? "a decompiler"} has all of them.";
+            yield break;
+        }
         if (binary.Functions.Count == 0 && binary.Limitations.Contains(NativeBinaryAnalyzer.NoCode))
             yield return $"{name}: nothing in it is marked as code, so there are no functions to search.";
         else if (binary.Functions.Count == 0)
@@ -531,7 +595,7 @@ internal static class NativeCommand
         return candidate;
     }
 
-    private static readonly string[] AnalyzerSources = ["elf-reader", "format-detector", "strings"];
+    private static readonly string[] AnalyzerSources = ["elf-reader", "format-detector", "strings", .. NativeKnowledge.AppSources];
 
     // "ghidra" also covers the ghidra-missing entries written before zword was supported.
     private static readonly string[] EngineSources = ["decompiler", "zword", "ghidra"];

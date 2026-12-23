@@ -55,7 +55,12 @@ internal static class NativeApi
             {
                 binary.Path,
                 Name = overview.Label(binary),
-                Format = NativeFacts.FormatName(binary.Format),
+                binary.Kind,
+                Format = binary.Kind == AppFileKind.Native ? NativeFacts.FormatName(binary.Format) : NativeFacts.DescribeMachine(binary),
+                binary.Types,
+                binary.TypeTotal,
+                binary.SourceFolder,
+                binary.SourceFileCount,
                 binary.Architecture,
                 binary.Bitness,
                 binary.SizeBytes,
@@ -65,7 +70,7 @@ internal static class NativeApi
                 binary.FunctionTotal,
                 binary.Limitations,
                 binary.Libraries,
-                Urls = binary.Urls.Where(u => u.Confidence != ConfidenceLevel.Low).Select(u => u.Url),
+                Urls = binary.Urls.Where(u => u.Confidence != ConfidenceLevel.Low).Select(NativeFacts.Address),
                 Exports = binary.Exports.Select(e => new { e.Name, e.ForwardsTo }),
                 Imports = GroupImports(binary),
                 Functions = ordered.Select(f => new

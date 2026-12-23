@@ -73,6 +73,7 @@ public sealed partial class TrafficRedactor
                 StatedAs = Known(f.StatedAs),
                 AnalyzedAs = f.AnalyzedAs is null ? null : RedactName(f.AnalyzedAs),
                 NotAnalyzedReason = Known(f.NotAnalyzedReason),
+                AnalyzedBy = Known(f.AnalyzedBy),
             })],
         },
         OpenUnknowns = [.. knowledge.OpenUnknowns.Select(WithoutKnown)],
@@ -88,7 +89,9 @@ public sealed partial class TrafficRedactor
         Imports = [.. binary.Imports.Select(WithoutKnown)],
         Exports = [.. binary.Exports.Select(WithoutKnown)],
         JniBindings = [.. binary.JniBindings.Select(j => j with { Symbol = RedactName(j.Symbol), JavaClass = RedactName(j.JavaClass), JavaMethod = RedactName(j.JavaMethod) })],
-        Urls = [.. binary.Urls.Select(u => u with { Url = RemoveKnownFromUrl(u.Url), Context = Known(u.Context) })],
+        Types = [.. binary.Types.Select(t => t with { Name = RedactName(t.Name) })],
+        SourceFolder = binary.SourceFolder is null ? null : RedactName(binary.SourceFolder),
+        Urls = [.. binary.Urls.Select(u => u with { Url = RemoveKnownFromUrl(u.Url), Context = Known(u.Context), SourceFile = u.SourceFile is null ? null : RedactName(u.SourceFile) })],
         Libraries = [.. binary.Libraries.Select(l => l with { MatchedIndicators = Known(l.MatchedIndicators) })],
         Evidence = [.. binary.Evidence.Select(e => e with { Location = Known(e.Location), Limitations = Known(e.Limitations) })],
         Unknowns = [.. binary.Unknowns.Select(WithoutKnown)],
@@ -109,6 +112,7 @@ public sealed partial class TrafficRedactor
         Name = RedactName(symbol.Name),
         Library = symbol.Library is null ? null : RedactName(symbol.Library),
         ForwardsTo = symbol.ForwardsTo is null ? null : RedactName(symbol.ForwardsTo),
+        DeclaredBy = symbol.DeclaredBy is null ? null : RedactName(symbol.DeclaredBy),
     };
 
     private ResidualUnknown WithoutKnown(ResidualUnknown unknown) => unknown with

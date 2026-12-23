@@ -6,7 +6,7 @@ using Prybar.Core.Models;
 
 namespace Prybar.Native;
 
-/// <summary>Kind and header facts of one file. <see cref="Reason"/> says why it cannot be analyzed as native code.</summary>
+/// <summary>Kind and header facts of one file. <see cref="Reason"/> says why it cannot be analyzed.</summary>
 public sealed record AppFileClassification(AppFileKind Kind, BinaryDetection? Detection = null, string? Role = null, string? Reason = null);
 
 /// <summary>
@@ -15,8 +15,7 @@ public sealed record AppFileClassification(AppFileKind Kind, BinaryDetection? De
 /// </summary>
 public static class AppFileClassifier
 {
-    public const string DotNetReason = "needs a .NET decompiler";
-    public const string ElectronReason = "Electron archive; its JavaScript is not analyzed here";
+    public const string AndroidReason = "Android package; read it with prybar apk decompile and prybar apk analyze, which need jadx";
     public const string NotCodeReason = "not a program or library";
     public const string EmptyReason = "empty file";
     public const string DamagedReason = "starts like a program but its header is incomplete or damaged";
@@ -56,10 +55,12 @@ public static class AppFileClassifier
 
         // An asar archive starts with a 4-byte pickle size and holds its JSON file table at offset 16.
         if (head is [4, 0, 0, 0, ..] && head.AsSpan(Math.Min(16, head.Length)).StartsWith("{\"files\""u8))
-            return new AppFileClassification(AppFileKind.ElectronArchive, Reason: ElectronReason);
+            return new AppFileClassification(AppFileKind.ElectronArchive);
         // A zip file can be anything, so here the extension decides too.
         if (head is [(byte)'P', (byte)'K', 3, 4, ..] && HasExtension(fileName, ".jar", ".war", ".ear"))
             return new AppFileClassification(AppFileKind.Java, Role: HasMainClass(stream) ? JavaProgramRole : "Java library", Reason: JavaArchiveReason);
+        if (head is [(byte)'P', (byte)'K', 3, 4, ..] && HasExtension(fileName, ".apk"))
+            return new AppFileClassification(AppFileKind.Android, Role: "Android package", Reason: AndroidReason);
         if (head is [(byte)'#', (byte)'!', ..] || (HasExtension(fileName, ".bat", ".cmd", ".ps1", ".sh", ".command", ".vbs") && (IsUtf16(head) || !head.Contains((byte)0))))
             return new AppFileClassification(AppFileKind.Script, Role: ScriptRole, Reason: ScriptReason);
         return Other(NotCodeReason);
@@ -126,7 +127,7 @@ public static class AppFileClassifier
             return new AppFileClassification(AppFileKind.Native, detection, role);
         var sections = peOffset + 24L + optionalSize;
         return HasCliHeader(stream, address, sections, BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(6)))
-            ? new AppFileClassification(AppFileKind.DotNet, detection, role, DotNetReason)
+            ? new AppFileClassification(AppFileKind.DotNet, detection, role)
             : Other(DamagedReason);
     }
 

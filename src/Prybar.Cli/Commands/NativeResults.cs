@@ -12,7 +12,8 @@ namespace Prybar.Cli.Commands;
 /// <param name="projectDirectory">The project.</param>
 /// <param name="app">The run over an application, which has its own list of files.</param>
 /// <param name="targets">For other runs, the paths in the project of the files to analyze.</param>
-internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, IReadOnlyList<string> targets)
+/// <param name="project">Name of the project, for the commands in the questions.</param>
+internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, IReadOnlyList<string> targets, string project = "<name>")
 {
     private readonly string _knowledge = Path.Combine(projectDirectory, "knowledge");
     private readonly List<NativeBinaryInfo> _results = [];
@@ -77,7 +78,7 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
         var fresh = _results.Skip(_saved).ToList();
         var unknowns = await NativeCommand.MergeUnknownsAsync(
             Path.Combine(_knowledge, NativeKnowledge.UnknownsFile),
-            fresh.SelectMany(r => r.Unknowns),
+            fresh.SelectMany(r => r.Unknowns).Concat(app?.Unknowns(project) ?? []),
             fresh.Select(r => r.Path),
             fresh.Where(r => NativeBinaryAnalyzer.FunctionEngine(r) is not null || r.Engine?.Outcome == EngineOutcome.NoCode).Select(r => r.Path),
             ct,
@@ -95,6 +96,9 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, 
     /// <summary>True for an <c>--app</c> copy that this run neither analyzed nor kept, or that was another file before.</summary>
     private static bool IsFromEarlierAppRun(string path, List<NativeBinaryInfo> before, List<NativeBinaryInfo> now)
     {
+        // Each save asks these questions again as long as they are open.
+        if (path.StartsWith(NativeKnowledge.InventoryContext, StringComparison.Ordinal))
+            return true;
         if (!NativeKnowledge.IsAppCopy(path))
             return false;
         var current = now.Find(b => b.Path.Equals(path, StringComparison.OrdinalIgnoreCase));

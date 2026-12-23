@@ -19,7 +19,7 @@ public sealed record NativeKnowledge
     public IReadOnlyList<NativeBinaryInfo> Binaries { get; init; } = [];
     public AppInventory? Inventory { get; init; }
 
-    /// <summary>Open unknowns about native code; those of other analyzers are left out.</summary>
+    /// <summary>Open unknowns about the files of the application; those of other analyzers are left out.</summary>
     public IReadOnlyList<ResidualUnknown> OpenUnknowns { get; init; } = [];
 
     /// <inheritdoc cref="StoredBinaries"/>
@@ -47,7 +47,14 @@ public sealed record NativeKnowledge
     /// <summary>Knowledge files that exist but could not be read.</summary>
     public IReadOnlyList<string> Problems { get; init; } = [];
 
-    private static readonly string[] NativeSources = ["elf-reader", "format-detector", "strings", "decompiler", "zword", "ghidra"];
+    /// <summary>What raises questions about files that are not machine code.</summary>
+    public static IReadOnlyList<string> AppSources { get; } = [DotNet.DotNetAnalyzer.MetadataProvider, DotNet.DotNetAnalyzer.IlspyProvider, Electron.ElectronAnalyzer.ArchiveProvider, InventorySource];
+
+    private static readonly string[] NativeSources = ["elf-reader", "format-detector", "strings", "decompiler", "zword", "ghidra", .. AppSources];
+
+    /// <summary>Questions about files that no analyzer read. Their context starts with <see cref="InventoryContext"/>.</summary>
+    public const string InventorySource = "app-inventory";
+    public const string InventoryContext = "app-file:";
 
     public static bool Exists(string knowledgeDirectory) =>
         File.Exists(Path.Combine(knowledgeDirectory, BinariesFile)) || File.Exists(Path.Combine(knowledgeDirectory, InventoryFile));

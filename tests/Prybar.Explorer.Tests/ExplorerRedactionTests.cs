@@ -49,13 +49,14 @@ public sealed class ExplorerRedactionTests : IAsyncLifetime
             ["knowledge/native-binaries.json"] = """
                 {"notReached":["native/FakeStoredValue2.dll"],
                  "binaries":[{"path":"native/FakeStoredValue.dll","sourcePath":"C:\\x\\FakeStoredValue.dll","sha256":"x","format":"pe","neededLibraries":["FakeStoredValue.dll"],"providers":["ghidra"],
-                  "imports":[{"name":"send","library":"FakeStoredValue.dll"}],"exports":[{"name":"FakeStoredValue","forwardsTo":"FakeLearned123456"}],
-                  "urls":[{"url":"https://x.test/?token=FakeUrl","confidence":"high"},{"url":"https://x.test/FakeLearned123456","confidence":"high"}],
+                  "types":[{"name":"FakeStoredValue.Client","kind":"class"}],"typeTotal":1,"sourceFolder":"native/source/FakeStoredValue.dll/x",
+                  "imports":[{"name":"send","library":"FakeStoredValue.dll","declaredBy":"N.FakeStoredValue"}],"exports":[{"name":"FakeStoredValue","forwardsTo":"FakeLearned123456"}],
+                  "urls":[{"url":"https://x.test/?token=FakeUrl","confidence":"high","httpMethod":"GET","sourceFile":"FakeStoredValue.cs","lineNumber":2},{"url":"https://x.test/FakeLearned123456","confidence":"high"}],
                   "libraries":[{"library":"zlib","confidence":"high","matchedIndicators":["FakeStoredValue"]}],"limitations":["No FakeStoredValue"],
                   "functions":[{"name":"FakeStoredValue","entryAddress":"0x10","callers":["FakeStoredValue"],"callees":["FakeLearned123456"],"referencedStrings":["FakeStoredValue","password=FakeString1"],
                    "pseudocode":"login(\"F\\x61keStoredValue\", \"FakeStoredValue\"); set(\"password=FakeCode1\");"}]}]}
                 """,
-            ["knowledge/app-inventory.json"] = """{"folder":"FakeStoredValue","mainSelection":"FakeStoredValue","totalFiles":1,"files":[{"path":"FakeStoredValue.exe","kind":"other","statedAs":"FakeStoredValue"}]}""",
+            ["knowledge/app-inventory.json"] = """{"folder":"FakeStoredValue","mainSelection":"FakeStoredValue","totalFiles":1,"files":[{"path":"FakeStoredValue.exe","kind":"other","analyzedAs":"native/FakeStoredValue.dll","analyzedBy":"FakeStoredValue","statedAs":"FakeStoredValue"}]}""",
             ["knowledge/unknowns.json"] = """{"unknowns":[{"id":"u1","question":"What is FakeStoredValue?","source":"zword","context":"password=FakeContext1","suggestedAction":"Try FakeLearned123456"}]}""",
             ["output/report.md"] = "- `X-Auth-Token: FakeOld1`\n- GET /u/FakeLearned123456/orders\n",
             ["output/collection.json"] = """{"header":[{"key":"Authorization","value":"FakeOld2"}]}""",

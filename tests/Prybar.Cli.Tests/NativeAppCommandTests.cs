@@ -6,6 +6,7 @@ using Prybar.Cli.Commands;
 using Prybar.Core.Abstractions;
 using Prybar.Core.Models;
 using Prybar.Native;
+using Prybar.Native.DotNet;
 using Prybar.Projects;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,11 +17,12 @@ public sealed class NativeAppCommandTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "prybar-appcmd-" + Guid.NewGuid().ToString("N"));
     private readonly ServiceProvider _services;
+    private readonly FakeIlspy _ilspy = new();
 
     public NativeAppCommandTests()
     {
         Directory.CreateDirectory(App);
-        _services = new ServiceCollection().AddPrybarProjects(Path.Combine(_dir, "projects")).BuildServiceProvider();
+        _services = new ServiceCollection().AddPrybarProjects(Path.Combine(_dir, "projects")).AddSingleton<IIlspyRunner>(_ilspy).BuildServiceProvider();
     }
 
     private string App => Path.Combine(_dir, "app");
@@ -103,13 +105,13 @@ public sealed class NativeAppCommandTests : IDisposable
     public async Task App_with_nothing_native_still_records_the_inventory()
     {
         await CreateProjectAsync();
-        Put("resources/app.asar", [4, 0, 0, 0, 20, 0, 0, 0, 16, 0, 0, 0, 12, 0, 0, 0, .. "{\"files\":{}}"u8]);
+        Put("tool.jar", [(byte)'P', (byte)'K', 3, 4, 0, 0, 0, 0]);
 
         (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
 
         File.Exists(Path.Combine(Project, "knowledge", NativeKnowledge.BinariesFile)).Should().BeFalse();
         var knowledge = (await NativeKnowledge.LoadAsync(Path.Combine(Project, "knowledge")))!;
-        knowledge.Inventory!.KindCounts.Should().ContainKey(AppFileKind.ElectronArchive);
+        knowledge.Inventory!.KindCounts.Should().ContainKey(AppFileKind.Java);
     }
 
     [Fact]
@@ -192,7 +194,7 @@ public sealed class NativeAppCommandTests : IDisposable
         await RunNativeAsync("analyze", "--app", App, "--max-files", "1");
         (await LoadAsync())!.Binaries[1].Limitations.Count(l => l == NativeAppRun.NotRepeated).Should().Be(1);
         await ExportAsync("native-report");
-        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("yes, in an earlier run");
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("yes, by static analysis, in an earlier run");
         await RunNativeAsync("analyze", "--app", App);
         (await LoadAsync())!.Binaries.Should().OnlyContain(b => !b.Limitations.Contains(NativeAppRun.NotRepeated));
 
@@ -288,7 +290,7 @@ public sealed class NativeAppCommandTests : IDisposable
                 app.RecordFailure(copy, new InvalidOperationException("damaged"));
                 continue;
             }
-            app.RecordResult(copy, name);
+            app.RecordResult(copy, name, "static analysis");
             await results.AddAsync(before.Binaries.Single(b => b.Path == name), default);
         }
         await results.SaveAsync(isFinished: true, default);
@@ -385,7 +387,7 @@ public sealed class NativeAppCommandTests : IDisposable
         await results.SaveAsync(isFinished: false, default);
         // The process can end here at any time, without a chance to clean up.
         var first = app.Copies[0];
-        app.RecordResult(first, NativeKnowledge.AppBinariesFolder + Path.GetFileName(first));
+        app.RecordResult(first, NativeKnowledge.AppBinariesFolder + Path.GetFileName(first), "static analysis");
         await results.AddAsync(before.Binaries[0] with { Limitations = [] }, default);
         await results.SaveAsync(isFinished: false, default); // Right after another save, a result waits for the next one.
 
@@ -830,4 +832,151 @@ public sealed class NativeAppCommandTests : IDisposable
 
             Generate the complete client code now.
             """;
+
+    /// <summary>Writes one source file, or fails.</summary>
+    private sealed class FakeIlspy : IIlspyRunner
+    {
+        public string ExecutablePath => "ilspycmd";
+        public bool Fails { get; set; }
+        public int Decompiled { get; private set; }
+
+        public async Task<IlspyRunResult> RunAsync(IReadOnlyList<string> arguments, string? outputDirectory, TimeSpan timeout, CancellationToken ct = default)
+        {
+            if (arguments.Contains("--version"))
+                return new IlspyRunResult(0, "ilspycmd: 9.1.0.1", "");
+            if (Fails)
+                return new IlspyRunResult(70, "", "cannot read it");
+            Decompiled++;
+            await File.WriteAllTextAsync(Path.Combine(outputDirectory!, "Client.cs"), "http.PostAsync(\"/api/orders?token=FakeQuery99\", x);\n", ct);
+            return new IlspyRunResult(0, "", "");
+        }
+    }
+
+    private static byte[] Asar(string script)
+    {
+        var json = Encoding.ASCII.GetBytes(("{\"files\":{\"main.js\":{\"offset\":\"0\",\"size\":" + script.Length + "}}}").PadRight(80));
+        using var stream = new MemoryStream();
+        foreach (var number in new[] { 4, json.Length + 8, json.Length + 4, json.Length })
+            stream.Write(BitConverter.GetBytes(number));
+        stream.Write(json);
+        stream.Write(Encoding.ASCII.GetBytes(script));
+        return stream.ToArray();
+    }
+
+    private void PutMixedApp()
+    {
+        Put("shop", Elf("https://main.vendor.com/a", type: 2));
+        Put("Shop.dll", File.ReadAllBytes(typeof(NativeAppCommandTests).Assembly.Location));
+        Put("resources/app.asar", Asar("fetch(\"https://js.vendor.com/v1/a\")"));
+        Put("demo.apk", [(byte)'P', (byte)'K', 3, 4, 0, 0, 0, 0]);
+    }
+
+    private Task<int> RunMixedAsync(params string[] args) => RunAsync(["native", "analyze", "--app", App, "--project", "demo", .. args]);
+
+    [Fact]
+    public async Task Each_kind_goes_to_its_analyzer_and_an_apk_to_the_apk_commands()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+        File.Delete(Path.Combine(App, "shop")); // Its result would depend on an installed decompiler.
+
+        (await RunMixedAsync()).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Inventory!.Files.ToDictionary(f => f.Path, f => f.AnalyzedBy).Should().BeEquivalentTo(new Dictionary<string, string?>
+        {
+            ["Shop.dll"] = "dotnet-metadata, ilspycmd",
+            ["resources/app.asar"] = "asar-reader, js-analysis",
+            ["demo.apk"] = null,
+        });
+        knowledge.Binaries.SelectMany(b => b.Urls).Should().Contain(u => u.Url == "https://js.vendor.com/v1/a" && u.HttpMethod == "GET")
+            .And.Contain(u => u.Url == "/api/orders?token=FakeQuery99" && u.HttpMethod == "POST", "stored knowledge stays raw");
+        knowledge.OpenUnknowns.Should().ContainSingle().Which.SuggestedAction.Should().Contain("prybar apk decompile --project demo");
+        NativeAppRun.DescribeAnalyzers(knowledge.Inventory).Should().Contain(l => l.StartsWith("Shop.dll [.NET] -> dotnet-metadata")).And.Contain(l => l.Contains("demo.apk [Android] -> not read: ") && l.Contains("jadx"));
+
+        (await ExportAsync("native-report")).Should().Be(0);
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("POST /api/orders").And.NotContain("FakeQuery99");
+
+        // The project now holds this APK, decompiled by jadx.
+        Directory.CreateDirectory(Path.Combine(Project, "apk", "decompiled"));
+        File.Copy(Path.Combine(App, "demo.apk"), Path.Combine(Project, "apk", "app.apk"));
+        await File.WriteAllTextAsync(Path.Combine(Project, "apk", "decompiled", "A.java"), "x");
+        (await RunMixedAsync()).Should().Be(0);
+        knowledge = (await LoadAsync())!;
+        knowledge.Inventory!.Files.Single(f => f.Path == "demo.apk").AnalyzedBy.Should().Contain("jadx");
+        knowledge.OpenUnknowns.Should().BeEmpty("the question about the APK is answered");
+        _ilspy.Decompiled.Should().Be(1, "the source of the same bytes is used again");
+    }
+
+    [Fact]
+    public async Task Without_external_tools_every_kind_still_gives_results()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+
+        (await RunMixedAsync("--engine", "none")).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Inventory!.Files.ToDictionary(f => f.Path, f => f.AnalyzedBy).Should().Contain("shop", "static analysis").And.Contain("Shop.dll", "dotnet-metadata");
+        knowledge.Binaries.Single(b => b.Kind == AppFileKind.DotNet).Types.Should().NotBeEmpty();
+        knowledge.OpenUnknowns.Should().Contain(u => u.Source == DotNetAnalyzer.IlspyProvider);
+        _ilspy.Decompiled.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_failing_ilspycmd_keeps_the_facts_and_the_question_is_closed_when_it_works()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+        File.Delete(Path.Combine(App, "shop"));
+        _ilspy.Fails = true;
+
+        (await RunMixedAsync()).Should().Be(0);
+        (await LoadAsync())!.OpenUnknowns.Should().Contain(u => u.Source == DotNetAnalyzer.IlspyProvider && u.Question.Contains("cannot read it"));
+
+        _ilspy.Fails = false;
+        (await RunMixedAsync()).Should().Be(0);
+        (await LoadAsync())!.OpenUnknowns.Should().OnlyContain(u => u.Source == NativeKnowledge.InventorySource);
+    }
+
+    [Fact]
+    public async Task Files_over_the_limit_keep_earlier_results_and_raise_a_question()
+    {
+        await CreateProjectAsync();
+        PutMixedApp();
+        await RunMixedAsync("--engine", "none");
+
+        (await RunMixedAsync("--engine", "none", "--max-files", "0")).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Should().HaveCount(3);
+        knowledge.Inventory!.Files.Where(f => f.Kind != AppFileKind.Android).Should().OnlyContain(f => f.FromEarlierRun && f.AnalyzedBy != null);
+    }
+
+    [Fact]
+    public async Task An_unpacked_electron_application_is_read_as_one()
+    {
+        await CreateProjectAsync();
+        Put("chrome_100_percent.pak", [1]);
+        Put("resources/app/package.json", "{}"u8.ToArray());
+        Put("resources/app/main.js", "fetch(\"https://js.vendor.com/v1/a\")"u8.ToArray());
+        Put("resources/app/node_modules/x/i.js", "1"u8.ToArray());
+
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        var binary = knowledge.Binaries.Should().ContainSingle().Which;
+        binary.Kind.Should().Be(AppFileKind.ElectronFolder);
+        binary.Urls.Should().ContainSingle().Which.SourceFile.Should().Be("main.js");
+        var files = knowledge.Inventory!.Files.ToDictionary(f => f.Path);
+        files["resources/app/main.js"].AnalyzedAs.Should().Be(binary.Path);
+        files["resources/app/node_modules/x/i.js"].NotAnalyzedReason.Should().Contain("node_modules");
+
+        // Results stay as long as the scripts are the same.
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
+        (await LoadAsync())!.Binaries.Single().Limitations.Should().Equal([.. binary.Limitations, NativeAppRun.NotRepeated]);
+        Put("resources/app/main.js", "changed"u8.ToArray());
+        await RunNativeAsync("analyze", "--app", App, "--max-files", "0");
+        (await LoadAsync())!.Binaries.Should().BeEmpty();
+    }
 }
