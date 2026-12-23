@@ -74,6 +74,9 @@ public sealed record AppInventory
     /// </summary>
     public bool IsUnfinished { get; init; }
 
+    /// <summary>How many files the unfinished run left, those with results of an earlier run included.</summary>
+    public int NotReached { get; init; }
+
     public const string NotReachedReason = "not reached, because the run was stopped";
 
     /// <summary>Number of files not analyzed, by reason. Covers every file, also those not in <see cref="Files"/>.</summary>

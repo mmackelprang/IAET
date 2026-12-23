@@ -45,13 +45,13 @@ public static class NativePromptSection
             _sb.Append("Values that look like credentials are replaced with `[REDACTED]`. This is best effort, so some may be left. Do not repeat any you find.\n\n");
             if (knowledge.Problems.Count > 0)
                 Add("problems", "Knowledge files that could not be read", Block(knowledge.Problems, 10, p => p, "problems"));
+            if (knowledge.Unfinished is { } unfinished)
+                Add("problems", "Unfinished analysis", NativeFacts.Fence(unfinished));
 
             var binaries = knowledge.Binaries.DistinctBy(b => b.Sha256).ToList();
             Limitations(binaries);
             if (knowledge.Inventory is { } app)
             {
-                if (app.IsUnfinished)
-                    Add("problems", "Unfinished analysis", NativeFacts.Fence($"The last analysis was stopped before it was finished. {NativeFacts.Count(app.NotAnalyzed.GetValueOrDefault(AppInventory.NotReachedReason), "file was", "files were")} not reached."));
                 var withoutCode = app.Files.Count(f => f.Kind is AppFileKind.Other);
                 Count("listed files without recognized code", withoutCode, withoutCode);
                 Count("application files that the inventory only counts", app.FilesNotListed, app.TotalFiles + (app.TotalFiles > app.Files.Count ? 0 : app.FilesNotListed));

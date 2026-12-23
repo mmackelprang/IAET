@@ -60,10 +60,12 @@ public static class AppFileClassifier
         // A zip file can be anything, so here the extension decides too.
         if (head is [(byte)'P', (byte)'K', 3, 4, ..] && HasExtension(fileName, ".jar", ".war", ".ear"))
             return new AppFileClassification(AppFileKind.Java, Role: HasMainClass(stream) ? JavaProgramRole : "Java library", Reason: JavaArchiveReason);
-        if (head is [(byte)'#', (byte)'!', ..] || (HasExtension(fileName, ".bat", ".cmd", ".ps1", ".sh", ".command") && !head.Contains((byte)0)))
+        if (head is [(byte)'#', (byte)'!', ..] || (HasExtension(fileName, ".bat", ".cmd", ".ps1", ".sh", ".command", ".vbs") && (IsUtf16(head) || !head.Contains((byte)0))))
             return new AppFileClassification(AppFileKind.Script, Role: ScriptRole, Reason: ScriptReason);
         return Other(NotCodeReason);
     }
+
+    private static bool IsUtf16(byte[] head) => head is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..];
 
     private static bool HasExtension(string fileName, params string[] extensions) =>
         extensions.Any(e => fileName.EndsWith(e, StringComparison.OrdinalIgnoreCase));

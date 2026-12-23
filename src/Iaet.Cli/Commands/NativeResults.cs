@@ -9,7 +9,10 @@ namespace Iaet.Cli.Commands;
 /// The results of one <c>iaet native analyze</c> run. They are saved while the run goes on, so that a run that is
 /// stopped, even by force, keeps the files it finished. Each save merges with what other runs stored in the meantime.
 /// </summary>
-internal sealed class NativeResults(string projectDirectory, NativeAppRun? app)
+/// <param name="projectDirectory">The project.</param>
+/// <param name="app">The run over an application, which has its own list of files.</param>
+/// <param name="targets">For other runs, the paths in the project of the files to analyze.</param>
+internal sealed class NativeResults(string projectDirectory, NativeAppRun? app, IReadOnlyList<string> targets)
 {
     private readonly string _knowledge = Path.Combine(projectDirectory, "knowledge");
     private readonly List<NativeBinaryInfo> _results = [];
@@ -50,7 +53,8 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app)
         var path = Path.Combine(_knowledge, NativeKnowledge.BinariesFile);
         // Another run waits here, so what it stored in the meantime is read again and merged, not overwritten.
         using var held = await KnowledgeLock.AcquireAsync(path, Path.Combine(projectDirectory, "native", "knowledge.lock"), KnowledgeLock.Patience, ct).ConfigureAwait(false);
-        var stored = await NativeCommand.ReadBinariesAsync(path, ct).ConfigureAwait(false);
+        var (before, left) = await KnowledgeReader.ReadBinariesAsync(path, ct).ConfigureAwait(false);
+        var stored = before.ToList();
         for (var i = _saved; i < _results.Count; i++)
             _results[i] = EarlierResults.Keep(stored.Find(s => s.Path.Equals(_results[i].Path, StringComparison.OrdinalIgnoreCase)), _results[i]);
 
@@ -61,8 +65,11 @@ internal sealed class NativeResults(string projectDirectory, NativeAppRun? app)
         Dropped += stored.Count(b => !known.Contains(b.Path));
         Kept = unchanged.Count;
         var merged = NativeCommand.MergeBinaries(kept, _results);
-        if (merged.Count > 0 || stored.Count > 0)
-            await WriteAsync(path, new { analyzedAt = DateTimeOffset.UtcNow, binaries = merged }, ct).ConfigureAwait(false);
+        // A file stays in this list until a run analyzes it or it is deleted.
+        var notReached = left.Concat(targets).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(p => !_results.Any(r => r.Path.Equals(p, StringComparison.OrdinalIgnoreCase)) && File.Exists(Path.Combine(projectDirectory, p))).ToList();
+        if (merged.Count > 0 || stored.Count > 0 || notReached.Count > 0 || left.Count > 0)
+            await WriteAsync(path, new { analyzedAt = DateTimeOffset.UtcNow, notReached, binaries = merged }, ct).ConfigureAwait(false);
         Stored = merged.Count;
         if (app is not null)
             await WriteAsync(Path.Combine(_knowledge, NativeKnowledge.InventoryFile), app.ToInventory(isFinished), ct).ConfigureAwait(false);

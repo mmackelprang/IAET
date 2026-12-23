@@ -33,6 +33,11 @@ internal sealed class NativeAppRun
     /// <summary>The files to analyze, in order.</summary>
     public IReadOnlyList<string> Copies { get; private set; } = [];
 
+    /// <summary>What went wrong with each file that could not be copied, with full paths. For the console only.</summary>
+    public IReadOnlyList<string> CopyFailures => _copyFailures;
+
+    private readonly List<string> _copyFailures = [];
+
     /// <summary>Files that could not be copied or analyzed, by their path in the application.</summary>
     public IReadOnlyList<string> Failed => _failures.Keys.Order().Select(at => _files[at].Path).ToList();
 
@@ -54,7 +59,7 @@ internal sealed class NativeAppRun
         // The projects folder can lie inside the application folder. It holds copies of these files.
         var scanned = AppInventoryScanner.Scan(folder, RealPath(Path.GetDirectoryName(Path.GetFullPath(projectDir))!), ct);
         var (files, selected) = AppInventoryScanner.Select(scanned, maxFiles, CopyNames(earlier));
-        var run = new NativeAppRun(folder, maxFiles, [.. files]);
+        var run = new NativeAppRun(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), maxFiles, [.. files]);
 
         var destination = Path.GetFullPath(Path.Combine(projectDir, NativeKnowledge.AppBinariesFolder));
         Directory.CreateDirectory(destination);
@@ -74,6 +79,7 @@ internal sealed class NativeAppRun
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 run.RecordFailure(copy, ex);
+                run._copyFailures.Add($"{file.Path} could not be copied: {ex.Message}");
             }
         }
         run.Copies = copies.OrderBy(c => new FileInfo(c).Length is var size && size >= LargeFile ? size : 0).ToList();
@@ -89,6 +95,7 @@ internal sealed class NativeAppRun
     /// </summary>
     private void FindUnchanged(AppInventory earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct)
     {
+        var isSameFolder = _folder.Equals(earlier.Folder, AppInventoryScanner.PathComparison);
         foreach (var old in earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)))
         {
             ct.ThrowIfCancellationRequested();
@@ -97,7 +104,8 @@ internal sealed class NativeAppRun
             if (at < 0 || result is null)
                 continue;
             var unchanged = _files[at].Kind == AppFileKind.Native ? HasContent(Path.Combine(_folder, old.Path), result.Sha256) : null;
-            if (unchanged != false)
+            // Without a look at the content, the same name in another folder says nothing.
+            if (unchanged == true || (unchanged is null && isSameFolder))
                 _earlier[at] = new EarlierFile(old, result, unchanged == true);
         }
     }
@@ -182,7 +190,7 @@ internal sealed class NativeAppRun
                 : earlier.Entry with { FromEarlierRun = true }
             : pending.Contains(at) ? file with { NotAnalyzedReason = AppInventory.NotReachedReason }
             : file).ToList();
-        return AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished };
+        return AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished, NotReached = pending.Count };
     }
 
     private static string Files(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";

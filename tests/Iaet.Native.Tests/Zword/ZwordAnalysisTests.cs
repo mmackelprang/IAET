@@ -325,7 +325,7 @@ public sealed class ZwordAnalysisTests : IDisposable
         foreach (var info in new[] { missing, ghidra, broken })
         {
             JsonSerializer.Serialize(info, NativeBinaryAnalyzer.JsonOptions).Should().NotContain("jane").And.NotContain("secret").And.Contain("local path");
-            info.Engine!.FullMessages.Should().Contain(m => m.Contains(folder));
+            info.Engine!.FullMessages.Values.Should().Contain(m => m.Contains(folder));
             info.Engine.Gaps.Should().OnlyContain(g => info.Limitations.Contains(g.Limitation));
         }
     }

@@ -638,7 +638,7 @@ Analyzing 4 native files (limit 25, set with --max-files).
 | Native program or library | Analyzed, up to `--max-files` (default 25) |
 | .NET program or library | Listed only. It needs a .NET decompiler, such as ILSpy |
 | Electron archive (`app.asar`) | Listed only. Unpack it to read the JavaScript |
-| Java archive (`.jar`) or start script (`.bat`, `.sh` and others) | Listed only. If there is no other program, the scripts, or else the Java archives that can be started, are named as the main programs. Read a Java archive with a Java decompiler such as jadx |
+| Java archive (`.jar`) or start script (`.bat`, `.ps1`, `.vbs`, `.sh` and others) | Listed only. If there is no other program, the scripts, or else the Java archives that can be started, are named as the main programs. The programs of a Java runtime that comes with the application, such as `jre/bin/java.exe`, do not count. Read a Java archive with a Java decompiler such as jadx |
 | .NET program published as a single file | Analyzed as a native program and marked. Its own .NET code is inside and is not analyzed |
 | Unpacked Electron application (`resources/app`) | Recognized on Windows and Linux. The JavaScript is not analyzed |
 | Old 16-bit, damaged or unreadable file | Listed with the reason |
@@ -647,7 +647,7 @@ Other ways to pack a program into one file, such as PyInstaller or an installer,
 
 Links and junctions are not followed, so nothing outside the folder is read. The main programs are a guess from the file layout. Use `--max-files 0` to get the list without analyzing anything.
 
-To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. A file that this run did not analyze (over `--max-files`, in use, or not reached) keeps its earlier results if its path and content are the same as before. They are marked as from an earlier run, with the reason. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
+To analyze single files instead, use `--binary D:/tools/sdr/rtlsdr.dll`. A project holds one application: a second `--app` run replaces the file list, removes the results of files that changed, are gone, or belong to another application, and closes the open questions about them. A file that this run did not analyze (over `--max-files`, in use, or not reached) keeps its earlier results if its path and content are the same as before. If the file cannot be opened to compare the content, it keeps them only when the earlier run was over the same folder. They are marked as from an earlier run, with the reason. Results from `--binary` or an APK stay and are labelled "not part of the application". Copies of the earlier files stay in `native/app-binaries/`.
 
 `--app` refuses the projects folder and any project in it. If `native-binaries.json` or `unknowns.json` is damaged, `iaet native analyze` stops before it changes anything and names the file.
 
@@ -1020,6 +1020,8 @@ Each `--binary` file has one copy and one entry in the project:
 - Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. IAET prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before IAET recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
 
 If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
+
+Results are saved while a run goes on. If a run is stopped, also one over single files or an APK, the report, the prompt, the exports and the dashboard say that it is incomplete. They say how many files were not reached and how many of those have results of an earlier run. The remark goes away when a later run has analyzed these files.
 
 Several runs can work on one project at the same time. They take turns when they save their results. A run that waits longer than 30 seconds for its turn stops with exit code 1 and names the file it could not update. Only one `--app` run can work on a project at a time; a second one stops at once.
 

@@ -20,6 +20,7 @@ public static class AppInventoryScanner
     public const string MainSelection =
         "Main programs are the program files (not libraries) in the folder nearest the top that has any. " +
         "If there are none, start scripts count, and then Java archives that can be started. " +
+        "The programs of a Java runtime that comes with the application do not count. " +
         "Names that look like an installer, updater, helper or crash reporter are left out when there are others. " +
         "This is a guess from the file layout, not something the application states.";
 
@@ -169,7 +170,7 @@ public static class AppInventoryScanner
         return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
     }
 
-    private static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+    public static StringComparison PathComparison => OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
     private static AppFile Unreadable(string path, string reason) =>
         new() { Path = path, Kind = AppFileKind.Unreadable, NotAnalyzedReason = reason };
@@ -259,13 +260,20 @@ public static class AppInventoryScanner
         bool HasRuntimeConfig(AppFile f) => paths.Contains(Path.ChangeExtension(f.Path, ".runtimeconfig.json"));
         bool IsLibraryInUse(AppFile f) => f.Kind == AppFileKind.DotNet && f.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !HasRuntimeConfig(f);
 
-        var programs = files.Where(f => f.Kind is AppFileKind.Native or AppFileKind.DotNet && IsProgram(f)).ToList();
-        if (programs.Any(f => !IsLibraryInUse(f)))
-            programs.RemoveAll(IsLibraryInUse);
+        List<AppFile> Startable(IReadOnlyList<AppFile> from)
+        {
+            var programs = from.Where(f => f.Kind is AppFileKind.Native or AppFileKind.DotNet && IsProgram(f)).ToList();
+            if (programs.Any(f => !IsLibraryInUse(f)))
+                programs.RemoveAll(IsLibraryInUse);
+            if (programs.Count == 0)
+                programs = from.Where(f => f.Kind == AppFileKind.Script).ToList();
+            return programs.Count > 0 ? programs : from.Where(f => f.Role == AppFileClassifier.JavaProgramRole).ToList();
+        }
+
+        var javaRuntimes = files.Where(f => f.Kind == AppFileKind.Native && Path.GetFileNameWithoutExtension(f.Path).Equals("java", StringComparison.OrdinalIgnoreCase)).Select(f => RuntimeFolder(f.Path)).ToHashSet(StringComparer.Ordinal);
+        var programs = Startable(files.Where(f => !javaRuntimes.Any(r => IsInJavaRuntime(f.Path, r))).ToList());
         if (programs.Count == 0)
-            programs = files.Where(f => f.Kind == AppFileKind.Script).ToList();
-        if (programs.Count == 0)
-            programs = files.Where(f => f.Role == AppFileClassifier.JavaProgramRole).ToList();
+            programs = Startable(files); // The folder is a Java runtime itself.
         if (programs.Any(f => !IsSupporting(f)))
             programs.RemoveAll(IsSupporting);
         var depth = programs.Count == 0 ? 0 : programs.Min(Depth);
@@ -283,6 +291,20 @@ public static class AppInventoryScanner
             .ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    /// <summary>The folder of a Java runtime by the path of its <c>java</c> program, with a slash at the end: <c>jre/</c> for <c>jre/bin/java</c>.</summary>
+    private static string RuntimeFolder(string java)
+    {
+        var folder = java[..(java.LastIndexOf('/') + 1)];
+        return folder.Equals("bin/", StringComparison.OrdinalIgnoreCase) || folder.EndsWith("/bin/", StringComparison.OrdinalIgnoreCase) ? folder[..^4] : folder;
+    }
+
+    /// <summary>A runtime at the top shares its folder with the application, so only its best known programs are told apart.</summary>
+    private static bool IsInJavaRuntime(string path, string runtime) => runtime.Length > 0
+        ? path.StartsWith(runtime, StringComparison.Ordinal)
+        : JavaPrograms.Contains(Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] JavaPrograms = ["java", "javaw", "keytool"];
 
     private static int Depth(AppFile file) => file.Path.Count(c => c == '/');
 

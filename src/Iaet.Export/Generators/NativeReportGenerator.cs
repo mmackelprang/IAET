@@ -87,11 +87,11 @@ public static class NativeReportGenerator
         {
             Line("## Overview");
             Line();
+            if (knowledge.Unfinished is { } unfinished)
+                Line($"- **Incomplete:** {unfinished} Run `iaet native analyze` again.");
             if (_app is not null)
             {
                 var kinds = _app.KindCounts.Select(k => KindCount(k.Key, k.Value));
-                if (_app.IsUnfinished)
-                    Line($"- **Incomplete:** The last analysis was stopped before it was finished. {NativeFacts.Count(_app.NotAnalyzed.GetValueOrDefault(AppInventory.NotReachedReason), "file was", "files were")} not reached. Run `iaet native analyze` again.");
                 Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
                 var main = _app.Files.Where(f => f.IsMain).ToList();
                 var unread = _app.KindCounts.GetValueOrDefault(AppFileKind.Unreadable);
@@ -110,6 +110,10 @@ public static class NativeReportGenerator
                 var foreign = _binaries.Where(knowledge.IsOutsideApp).ToList();
                 if (foreign.Count > 0)
                     Line($"- **Not part of the application:** This project also holds the analysis of {string.Join(", ", foreign.Take(8).Select(b => NativeFacts.Code(knowledge.DisplayName(b))))}{AndMore(foreign.Count, 8)}, analyzed on its own or from an APK.");
+            }
+            else if (_binaries.Count == 0)
+            {
+                Line("- No file was analyzed.");
             }
             else
             {

@@ -205,7 +205,8 @@ public static class NativeBinaryAnalyzer
 
         var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, bytes, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
-        var report = WithoutPaths(run.Report, evidence, unknowns, limitations);
+        var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
+            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, .. run.EnginePaths]);
 
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
@@ -259,18 +260,24 @@ public static class NativeBinaryAnalyzer
     /// Messages of engines and of the system can hold paths of this computer. What is stored goes into reports and
     /// prompts, so the paths are taken out here, and the full messages are only returned for the console.
     /// </summary>
-    private static EngineReport WithoutPaths(EngineReport report, List<Evidence> evidence, List<ResidualUnknown> unknowns, List<string> limitations)
+    private static EngineReport WithoutPaths(EngineReport report, List<Evidence> evidence, List<ResidualUnknown> unknowns, List<string> limitations, IReadOnlyList<string?> known)
     {
-        var full = limitations.Where(l => LocalPaths.Hide(l) != l).ToList();
+        string Hide(string text) => LocalPaths.Hide(text, known);
+        var full = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < limitations.Count; i++)
-            limitations[i] = LocalPaths.Hide(limitations[i]);
+        {
+            var hidden = Hide(limitations[i]);
+            if (hidden != limitations[i])
+                full.TryAdd(hidden, limitations[i]);
+            limitations[i] = hidden;
+        }
         for (var i = 0; i < evidence.Count; i++)
-            evidence[i] = evidence[i] with { Limitations = evidence[i].Limitations.Select(LocalPaths.Hide).ToList() };
+            evidence[i] = evidence[i] with { Limitations = evidence[i].Limitations.Select(Hide).ToList() };
         for (var i = 0; i < unknowns.Count; i++)
-            unknowns[i] = unknowns[i] with { Question = LocalPaths.Hide(unknowns[i].Question), SuggestedAction = unknowns[i].SuggestedAction is { } action ? LocalPaths.Hide(action) : null };
+            unknowns[i] = unknowns[i] with { Question = Hide(unknowns[i].Question), SuggestedAction = unknowns[i].SuggestedAction is { } action ? Hide(action) : null };
         return report with
         {
-            Gaps = report.Gaps.Select(g => new EngineGap(LocalPaths.Hide(g.Limitation), g.Reason is null ? null : LocalPaths.Hide(g.Reason))).ToList(),
+            Gaps = report.Gaps.Select(g => new EngineGap(Hide(g.Limitation), g.Reason is null ? null : Hide(g.Reason))).ToList(),
             FullMessages = full,
         };
     }

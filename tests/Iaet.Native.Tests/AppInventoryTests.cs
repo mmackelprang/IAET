@@ -158,6 +158,9 @@ public sealed class AppInventoryTests : IDisposable
         Classify([(byte)'P', (byte)'K', 3, 4, 1, 2, 3], "damaged.jar").Role.Should().Be("Java library");
         Classify("@echo off"u8.ToArray(), "run.BAT").Role.Should().Be(AppFileClassifier.ScriptRole);
         Classify("#!/bin/sh"u8.ToArray(), "run").Kind.Should().Be(AppFileKind.Script);
+        Classify([0xFF, 0xFE, .. Encoding.Unicode.GetBytes("Write-Host")], "run.ps1").Kind.Should().Be(AppFileKind.Script);
+        Classify([0xFE, 0xFF, .. Encoding.BigEndianUnicode.GetBytes("MsgBox 1")], "run.vbs").Kind.Should().Be(AppFileKind.Script);
+        Classify([0xFF, 0xFE, 1, 0], "data.bin").Kind.Should().Be(AppFileKind.Other);
         Classify([1, 0, 2], "data.sh").Kind.Should().Be(AppFileKind.Other);
     }
 
@@ -181,6 +184,24 @@ public sealed class AppInventoryTests : IDisposable
         AppInventoryScanner.Scan(Root, null).Single(f => f.IsMain).Path.Should().Be("tool.exe", "a program is a better guess");
     }
 
+    [Theory]
+    [InlineData("jre/bin/java.exe", "jre/bin/keytool.exe")]
+    [InlineData("jre/bin/java", "jre/lib/jspawnhelper.exe")]
+    [InlineData("bin/java.exe", "bin/javaw.exe")]
+    public void Programs_of_a_bundled_java_runtime_are_not_the_main_program(string java, string other)
+    {
+        Put(java, Pe());
+        Put(other, Pe());
+        AppInventoryScanner.Scan(Root, null).Where(f => f.IsMain).Should().NotBeEmpty("a Java runtime alone has programs of its own");
+
+        Put("bin/tool.bat", "@echo off"u8.ToArray());
+        Put("lib/tool.jar", Jar("Main-Class: a.B\n"));
+        AppInventoryScanner.Scan(Root, null).Single(f => f.IsMain).Path.Should().Be("bin/tool.bat");
+
+        Put("bin/tool.exe", Pe());
+        AppInventoryScanner.Scan(Root, null).Single(f => f.IsMain).Path.Should().Be("bin/tool.exe");
+    }
+
     [Fact]
     public void Dotnet_program_is_the_one_with_a_runtime_configuration()
     {
@@ -195,11 +216,9 @@ public sealed class AppInventoryTests : IDisposable
         AppInventoryScanner.Scan(Root, null).First(f => f.IsMain).Path.Should().StartWith("Tool.");
     }
 
-    [Fact]
+    [WindowsFact]
     public void Names_that_windows_changes_are_listed_as_they_are()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Other systems have no such names.
         string[] names = ["nul", "trailing.", "space ", "sub\\nul"];
         Directory.CreateDirectory(Path.Combine(Root, "sub"));
         foreach (var name in names)
@@ -262,11 +281,9 @@ public sealed class AppInventoryTests : IDisposable
         AppInventoryScanner.Build(Root, 25, AppInventoryScanner.Scan(Root, null)).UnpackedElectronApp.Should().Be("resources/app");
     }
 
-    [Fact]
+    [WindowsFact]
     public void A_file_with_a_device_name_does_not_end_the_scan()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Only Windows has such names.
         Put("a.exe", Pe());
         string[] names = ["nul", "con", "aux.txt", "COM1.dll"];
         foreach (var name in names)
@@ -280,7 +297,7 @@ public sealed class AppInventoryTests : IDisposable
         files.Where(f => f.Path != "a.exe").Should().OnlyContain(f => f.Kind == AppFileKind.Unreadable && f.NotAnalyzedReason!.Contains("device"));
     }
 
-    [Theory]
+    [WindowsTheory]
     [InlineData("C:\\", "C:\\a\\b", true)]
     [InlineData("C:\\", "D:\\a", false)]
     [InlineData("C:\\app", "C:\\app", true)]
@@ -289,8 +306,7 @@ public sealed class AppInventoryTests : IDisposable
     [InlineData("C:\\app", "C:\\", false)]
     public void Inside_is_right_for_drive_roots(string folder, string path, bool expected)
     {
-        if (OperatingSystem.IsWindows())
-            AppInventoryScanner.IsInside(folder, path).Should().Be(expected);
+        AppInventoryScanner.IsInside(folder, path).Should().Be(expected);
     }
 
     [Fact]
@@ -382,11 +398,9 @@ public sealed class AppInventoryTests : IDisposable
         files.Single(f => f.Path == "loop").NotAnalyzedReason.Should().Contain("in this folder");
     }
 
-    [Fact]
+    [WindowsFact]
     public void A_locked_file_is_listed_and_the_rest_still_read()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Other systems do not refuse to open a file that is in use.
         Put("a.exe", Pe());
         Put("locked.dll", Pe(dll: true));
         using var hold = new FileStream(Path.Combine(Root, "locked.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);

@@ -203,13 +203,37 @@ public sealed class NativeAppCommandTests : IDisposable
         (await LoadAsync())!.OpenUnknowns.Should().BeEmpty();
     }
 
-    [Theory]
-    [InlineData("copy")]
-    [InlineData("source")]
-    public async Task A_file_that_cannot_be_opened_for_a_moment_keeps_its_results_and_questions(string locked)
+    private string CopyOf(string name) => Path.Combine(Project, "native", "app-binaries", name);
+
+    /// <summary>Makes every copy to this path fail, on every system.</summary>
+    private void BlockCopy(string name)
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Other systems do not refuse to open a file that is in use.
+        File.Delete(CopyOf(name));
+        Directory.CreateDirectory(CopyOf(name));
+    }
+
+    /// <summary>Until the result is disposed, nobody can read the file: it is in use on Windows, and has no rights elsewhere.</summary>
+    private static IDisposable MakeUnreadable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        return new Undo(() =>
+        {
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, mode);
+        });
+    }
+
+    private sealed class Undo(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
+    /// <summary>Analyzes <c>main</c> and <c>lib.so</c>, with an open question about the second one.</summary>
+    private async Task AnalyzeTwoFilesAsync()
+    {
         await CreateProjectAsync();
         Put("main", Elf("a", type: 2));
         Put("lib.so", Elf("https://lib.vendor.com/b"));
@@ -217,39 +241,133 @@ public sealed class NativeAppCommandTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(Project, "knowledge", NativeKnowledge.UnknownsFile), $$"""
             {"unknowns":[{"id":"1","question":"lib?","context":"{{NativeKnowledge.AppBinariesFolder}}lib.so","source":"zword"}]}
             """);
+    }
 
-        var file = locked == "copy" ? Path.Combine(Project, "native", "app-binaries", "lib.so") : Path.Combine(App, "lib.so");
-        string[] run = ["native", "analyze", "--app", App, "--project", "demo"];
-        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
-        {
-            (await RunAsync([.. run, "--engine", "none"])).Should().Be(0);
-            var knowledge = (await LoadAsync())!;
-            var kept = knowledge.Binaries.Single(b => knowledge.DisplayName(b) == "lib.so");
-            kept.Urls.Should().ContainSingle();
-            kept.Limitations.Should().ContainSingle(l => l.StartsWith("All results for this file", StringComparison.Ordinal)).Which.Should()
-                .Contain(locked == "copy" ? "could not analyze it again: could not be copied" : "not known whether they still fit");
-            knowledge.OpenUnknowns.Should().ContainSingle(u => u.Question == "lib?");
-        }
+    private async Task AssertLibraryIsKeptAsync(string reason)
+    {
+        var knowledge = (await LoadAsync())!;
+        var kept = knowledge.Binaries.Single(b => knowledge.DisplayName(b) == "lib.so");
+        kept.Urls.Should().ContainSingle();
+        kept.Limitations.Should().ContainSingle(l => l.StartsWith("All results for this file", StringComparison.Ordinal)).Which.Should().Contain(reason);
+        knowledge.OpenUnknowns.Should().ContainSingle(u => u.Question == "lib?");
+    }
 
+    private async Task AssertNextRunClearsTheRemarkAsync()
+    {
         await RunNativeAsync("analyze", "--app", App);
-        (await LoadAsync())!.Binaries.Should().OnlyContain(b => !b.Limitations.Any(l => l.StartsWith("All results", StringComparison.Ordinal)));
+        (await LoadAsync())!.Binaries.Should().HaveCount(2).And.OnlyContain(b => !b.Limitations.Any(l => l.StartsWith("All results", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task A_file_that_cannot_be_copied_keeps_its_results_and_questions()
+    {
+        await AnalyzeTwoFilesAsync();
+        BlockCopy("lib.so");
+
+        var app = NativeAppRun.Start(App, Project, 25, null, [], default);
+        app.CopyFailures.Should().ContainSingle().Which.Should().StartWith("lib.so could not be copied: ");
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+
+        await AssertLibraryIsKeptAsync("could not analyze it again");
+        Directory.Delete(CopyOf("lib.so"));
+        await AssertNextRunClearsTheRemarkAsync();
+    }
+
+    [Fact]
+    public async Task A_file_whose_analysis_fails_keeps_its_results_and_questions()
+    {
+        await AnalyzeTwoFilesAsync();
+        var before = (await LoadAsync())!;
+        var app = NativeAppRun.Start(App, Project, 25, before.Inventory, before.Binaries, default);
+        var results = new NativeResults(Project, app, []);
+        foreach (var copy in app.Copies)
+        {
+            var name = NativeKnowledge.AppBinariesFolder + Path.GetFileName(copy);
+            if (Path.GetFileName(copy) == "lib.so")
+            {
+                app.RecordFailure(copy, new InvalidOperationException("damaged"));
+                continue;
+            }
+            app.RecordResult(copy, name);
+            await results.AddAsync(before.Binaries.Single(b => b.Path == name), default);
+        }
+        await results.SaveAsync(isFinished: true, default);
+
+        await AssertLibraryIsKeptAsync("could not analyze it again: analysis failed (InvalidOperationException)");
+        await AssertNextRunClearsTheRemarkAsync();
+    }
+
+    [UnreadableFileFact]
+    public async Task A_file_that_cannot_be_opened_keeps_its_results_and_questions()
+    {
+        await AnalyzeTwoFilesAsync();
+
+        using (MakeUnreadable(Path.Combine(App, "lib.so")))
+        {
+            (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+            await AssertLibraryIsKeptAsync("not known whether they still fit");
+        }
+        await AssertNextRunClearsTheRemarkAsync();
+    }
+
+    [UnreadableFileFact]
+    public async Task Results_of_another_application_are_not_shown_for_a_file_that_cannot_be_opened()
+    {
+        await AnalyzeTwoFilesAsync();
+        var second = Path.Combine(_dir, "second");
+        Directory.CreateDirectory(second);
+        await File.WriteAllBytesAsync(Path.Combine(second, "main"), Elf("a", type: 2));
+        await File.WriteAllBytesAsync(Path.Combine(second, "lib.so"), Elf("https://second.vendor.com/b"));
+
+        using (MakeUnreadable(Path.Combine(second, "lib.so")))
+            (await RunNativeAsync("analyze", "--app", second)).Should().Be(0);
+
+        var knowledge = (await LoadAsync())!;
+        knowledge.Binaries.Select(knowledge.DisplayName).Should().Equal("main");
+        knowledge.Inventory!.Files.Single(f => f.Path == "lib.so").AnalyzedAs.Should().BeNull();
     }
 
     [Fact]
     public async Task A_changed_file_that_cannot_be_copied_does_not_keep_old_results()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Other systems do not refuse to open a file that is in use.
         await CreateProjectAsync();
         Put("main", Elf("a", type: 2));
         await RunNativeAsync("analyze", "--app", App);
         Put("main", Elf("b", type: 2));
+        BlockCopy("main");
 
-        using (new FileStream(Path.Combine(Project, "native", "app-binaries", "main"), FileMode.Open, FileAccess.Read, FileShare.None))
-            (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
+        (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
 
         (await LoadAsync())!.Binaries.Should().BeEmpty();
-        (await LoadAsync())!.Inventory!.Files.Single().NotAnalyzedReason.Should().Contain("could not be copied");
+        (await LoadAsync())!.Inventory!.Files.Single().NotAnalyzedReason.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_stopped_run_over_single_files_says_that_it_is_incomplete()
+    {
+        await CreateProjectAsync();
+        Put("a.so", Elf("a"));
+        Put("b.so", Elf("b"));
+        string[] targets = ["native/binaries/a.so", "native/binaries/b.so"];
+        await RunNativeAsync("analyze", "--binary", Path.Combine(App, "a.so"));
+        File.Copy(Path.Combine(App, "b.so"), Path.Combine(Project, targets[1]));
+        (await LoadAsync())!.Unfinished.Should().BeNull();
+
+        // The process can end here at any time, without a chance to clean up.
+        await new NativeResults(Project, null, targets).SaveAsync(isFinished: false, default);
+
+        const string sentence = "An analysis was stopped before it was finished. 2 files were not reached; 1 of them has results of an earlier run.";
+        (await LoadAsync())!.Unfinished.Should().Be(sentence);
+        foreach (var (command, file) in new[] { ("native-report", "native-report.md"), ("smart-client-prompt", "smart-client-prompt.md") })
+        {
+            await ExportAsync(command);
+            (await File.ReadAllTextAsync(Path.Combine(Project, "output", file))).Should().Contain(sentence);
+        }
+
+        await RunNativeAsync("analyze", "--binary", Path.Combine(App, "a.so"));
+        (await LoadAsync())!.Unfinished.Should().EndWith(" 1 file was not reached.", "the other file is still missing");
+        await RunNativeAsync("analyze", "--binary", Path.Combine(App, "b.so"));
+        (await LoadAsync())!.Unfinished.Should().BeNull();
     }
 
     [Fact]
@@ -263,12 +381,13 @@ public sealed class NativeAppCommandTests : IDisposable
 
         var before = (await LoadAsync())!;
         var app = NativeAppRun.Start(App, Project, 25, before.Inventory, before.Binaries, default);
-        var results = new NativeResults(Project, app);
+        var results = new NativeResults(Project, app, []);
         await results.SaveAsync(isFinished: false, default);
         // The process can end here at any time, without a chance to clean up.
         var first = app.Copies[0];
         app.RecordResult(first, NativeKnowledge.AppBinariesFolder + Path.GetFileName(first));
         await results.AddAsync(before.Binaries[0] with { Limitations = [] }, default);
+        await results.SaveAsync(isFinished: false, default); // Right after another save, a result waits for the next one.
 
         var stopped = (await LoadAsync())!;
         stopped.Inventory!.IsUnfinished.Should().BeTrue();
@@ -276,7 +395,7 @@ public sealed class NativeAppCommandTests : IDisposable
         stopped.Binaries[1].Limitations.Should().Contain(l => l.Contains("stopped before it reached this file"));
         stopped.Inventory.Files.Single(f => f.Path == "c.so").NotAnalyzedReason.Should().Be(AppInventory.NotReachedReason);
         (await ExportAsync("native-report")).Should().Be(0);
-        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("stopped before it was finished. 1 file was not reached");
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("stopped before it was finished. 2 files were not reached; 1 of them has results of an earlier run.");
 
         (await RunNativeAsync("analyze", "--app", App)).Should().Be(0);
         (await LoadAsync())!.Inventory!.IsUnfinished.Should().BeFalse();

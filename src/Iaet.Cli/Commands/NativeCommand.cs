@@ -147,6 +147,8 @@ internal static class NativeCommand
                 }
                 targets.AddRange(app.Copies.Select(c => (c, (string?)null)));
                 Console.WriteLine(TerminalText.Escape(app.Describe(), keepLines: true));
+                foreach (var failure in app.CopyFailures)
+                    await Console.Error.WriteLineAsync($"Warning: {TerminalText.Escape(failure)}").ConfigureAwait(false);
             }
             else if (binaries.Length > 0)
             {
@@ -181,16 +183,16 @@ internal static class NativeCommand
             if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
                 await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
 
-            var results = new NativeResults(projectDir, app);
+            string InProject(string path) => Path.GetRelativePath(projectDir, path).Replace('\\', '/');
+            var results = new NativeResults(projectDir, app, app is null ? targets.Select(t => InProject(t.Path)).ToList() : []);
             var engineFailed = false;
             try
             {
-                // From now on a run that is stopped leaves an inventory that says so.
-                if (app is not null)
-                    await results.SaveAsync(isFinished: false, ct).ConfigureAwait(false);
+                // From now on a run that is stopped leaves knowledge that says so.
+                await results.SaveAsync(isFinished: false, ct).ConfigureAwait(false);
                 foreach (var (path, abi) in targets)
                 {
-                    var rel = Path.GetRelativePath(projectDir, path).Replace('\\', '/');
+                    var rel = InProject(path);
                     Print($"Analyzing {rel}{(abi is null ? string.Empty : $" [{abi}]")}...");
                     NativeBinaryInfo info;
                     try
@@ -217,7 +219,7 @@ internal static class NativeCommand
                     if (info.Functions.Count > 0)
                         Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
                     foreach (var lim in info.Limitations)
-                        Print($"  limitation: {info.Engine?.FullMessages.FirstOrDefault(m => LocalPaths.Hide(m) == lim) ?? lim}");
+                        Print($"  limitation: {info.Engine?.FullMessages.GetValueOrDefault(lim) ?? lim}");
                     await results.AddAsync(info, ct).ConfigureAwait(false);
                 }
             }
@@ -394,7 +396,7 @@ internal static class NativeCommand
         if (failed.Count > 0)
             return $"{name} failed on {Some(failed)}; see the limitations above.";
         if (notAnalyzed.Count > 0)
-            return $"These files could not be copied or analyzed: {Some(notAnalyzed)}. The list of files not analyzed gives the reasons.";
+            return $"These files could not be copied or analyzed: {Some(notAnalyzed)}. The reasons are above.";
         var withCode = results.Where(r => r.Engine?.Outcome != EngineOutcome.NoCode).ToList();
         return withCode.Count > 0 && withCode.All(r => r.Engine?.Outcome != EngineOutcome.FunctionsFound)
             ? $"{name} did not find functions in any file with code; see the limitations above." : null;
@@ -497,8 +499,8 @@ internal static class NativeCommand
         return await ReadBinariesAsync(path, ct).ConfigureAwait(false);
     }
 
-    internal static Task<List<NativeBinaryInfo>> ReadBinariesAsync(string path, CancellationToken ct) =>
-        KnowledgeReader.ReadListAsync<NativeBinaryInfo>(path, "binaries", ct);
+    private static async Task<List<NativeBinaryInfo>> ReadBinariesAsync(string path, CancellationToken ct) =>
+        [.. (await KnowledgeReader.ReadBinariesAsync(path, ct).ConfigureAwait(false)).Binaries];
 
     private static Task<List<ResidualUnknown>> ReadUnknownsAsync(string path, CancellationToken ct) =>
         KnowledgeReader.ReadListAsync<ResidualUnknown>(path, "unknowns", ct);

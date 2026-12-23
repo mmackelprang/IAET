@@ -18,6 +18,27 @@ public sealed class LocalPathsTests
     }
 
     [Theory]
+    [InlineData(@"C:\Users\Jane Doe\my secret tool.exe: denied", "<local path>: denied")]
+    [InlineData(@"cannot start C:/Users/Jane Doe/my secret tool.exe", "cannot start <local path>")]
+    [InlineData(@"{""path"":""C:\\Users\\Jane Doe\\my secret tool.exe""}", @"{""path"":""<local path>""}")]
+    [InlineData(@"cannot open d:\jane o'brien", "cannot open <local path>")]
+    [InlineData(@"'D:\Jane O'Brien\secret\x.dll' is missing", "'<local path>' is missing")]
+    [InlineData("the file is missing", "the file is missing")]
+    public void Known_paths_are_replaced_whatever_they_hold(string message, string expected)
+    {
+        LocalPaths.Hide(message, @"C:\Users\Jane Doe\my secret tool.exe", @"D:\Jane O'Brien\", null, @"D:\", "/", "file").Should().Be(expected);
+    }
+
+    [Fact]
+    public void Home_folder_is_always_known()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        LocalPaths.Hide($"cannot open {home}").Should().Be("cannot open <local path>");
+        LocalPaths.Hide($"cannot open '{Path.Combine(home, "a b", "c.so")}'").Should().Be("cannot open '<local path>'");
+    }
+
+    [Theory]
     [InlineData("Import and/or export of native/work and https://host.test/a/b")]
     [InlineData("Then re-run `iaet native analyze --project <name> --decompile`.")]
     [InlineData("zword sweep-export exited with code 3: status 5/7, 10 % done")]

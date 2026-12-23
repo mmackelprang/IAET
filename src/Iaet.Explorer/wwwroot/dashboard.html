@@ -531,6 +531,7 @@ async function loadNative(projectName, panel) {
   const data = await getNative(projectName, '');
   const parts = [h('p', {class: 'subtitle'}, 'Read from the files without running them. Names, texts and code come from the files and can be wrong or misleading.')];
   for (const problem of data.problems) parts.push(h('div', {class: 'error-msg'}, problem));
+  if (data.unfinished) parts.push(h('div', {class: 'error-msg'}, 'Incomplete: ' + data.unfinished + ' Run iaet native analyze again.'));
 
   const detail = h('div', {});
   const select = h('select', {class: 'native-input', 'aria-label': 'Analyzed file', onchange: () => show(select.value)},
@@ -576,7 +577,6 @@ function nativeInventory(app, problems, open) {
   const reasons = Object.entries(app.notAnalyzed);
   return h('div', {class: 'data-card'},
     h('h3', {}, 'Application files (' + app.totalFiles + ')'),
-    app.isUnfinished ? h('div', {class: 'error-msg'}, 'Incomplete: the last analysis was stopped before it was finished. Run iaet native analyze again for the rest.') : null,
     h('p', {class: 'native-note'}, app.folder),
     h('p', {class: 'native-note'}, app.mainSelection),
     app.unpackedElectronApp ? h('p', {class: 'native-note'}, 'Electron application (inferred). Its JavaScript is in ' + app.unpackedElectronApp + ' and is not analyzed.') : null,

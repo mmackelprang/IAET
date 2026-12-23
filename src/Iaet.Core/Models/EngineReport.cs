@@ -22,6 +22,6 @@ public sealed record EngineGap(string Limitation, string? Reason);
 /// <summary>What the decompiler run of the current command did. Not part of the stored knowledge.</summary>
 public sealed record EngineReport(EngineOutcome Outcome, IReadOnlyList<EngineGap> Gaps)
 {
-    /// <summary>Limitations as they were before local paths were taken out. For the console only.</summary>
-    public IReadOnlyList<string> FullMessages { get; init; } = [];
+    /// <summary>For each stored limitation without its local paths, the text with them. For the console only.</summary>
+    public IReadOnlyDictionary<string, string> FullMessages { get; init; } = new Dictionary<string, string>();
 }

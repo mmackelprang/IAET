@@ -41,6 +41,9 @@ internal sealed class EngineRun(
     /// <summary>PE or Mach-O tables read by zword; null when none could be read.</summary>
     public ZwordTables? Tables { get; private set; }
 
+    /// <summary>Where the engines are on this computer.</summary>
+    public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
+
     public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps);
 
     /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
@@ -59,6 +62,7 @@ internal sealed class EngineRun(
         }
 
         var selection = NativeEngineSelection.Select(options);
+        EnginePaths = [selection.Zword?.ExecutablePath, selection.GhidraLauncher];
         if (CodeCheck.HasNoCode(image, format))
         {
             // Zword still reads the tables: a library can consist of forwarded exports only.

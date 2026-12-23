@@ -469,7 +469,7 @@ internal static class ExportCommand
     {
         foreach (var problem in knowledge.Problems)
             await Console.Error.WriteLineAsync($"Warning: {TerminalText.Escape(problem)}").ConfigureAwait(false);
-        if (knowledge.Inventory?.IsUnfinished == true)
-            await Console.Error.WriteLineAsync("Warning: the last analysis was stopped before it was finished, so results of some files are missing.").ConfigureAwait(false);
+        if (knowledge.Unfinished is { } unfinished)
+            await Console.Error.WriteLineAsync($"Warning: {unfinished}").ConfigureAwait(false);
     }
 }
