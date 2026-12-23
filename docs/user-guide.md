@@ -1206,15 +1206,17 @@ Secrets are stored in `.iaet-projects/<name>/.env.iaet` as `KEY=value` pairs, on
 
 Everything that leaves IAET passes through one redaction: all `iaet export` formats, both client prompts, `iaet dashboard`, and the pages and API of `iaet explore`. The files on your disk are not changed. **`catalog.db`, `.iaet.json` files, `captures/` and `knowledge/` hold the raw data**, because replay needs the real values. Do not share them.
 
+This lowers the risk that a file gives away a secret. It does not replace reading the file: IAET recognizes names and forms, and does not understand what a text says.
+
 A value is hidden when
 
 - it is stored with `iaet secrets set` in any project under `.iaet-projects` of the current folder, also URL-encoded, JSON-escaped, HTML-escaped or in Base64
 - its name says so: `password`, `access_token`, `client_secret`, `csrf`, `session_id`, `pin`, `Authorization`, `Cookie` and similar names, in headers, URLs, JSON, forms, multipart, XML, HTML fields and server-sent events
 - it has a known form, such as a JWT, a private key, or a key of AWS, GitHub, Google, Slack or Stripe
 - it was hidden for one of these reasons elsewhere in the same session, has at least 12 characters and looks random. So an access token is also hidden in a path or in an array. For files of a project (`knowledge/`, `output/`), IAET looks in all sessions of the catalog. Without a catalog, only the other rules apply there
-- it is a long random part of a path (32 characters or more), or a code after a part such as `reset` or `verify`
+- it is a long random part of a path (32 characters or more), or a code after a part such as `reset`, `verify`, `invite` or `activate`: digits, groups such as `WDJB-MJHT`, or letters that change between small and capital. A code of small letters only looks like a word and stays
 
-Stored values have limits. Fewer than 4 characters, or only the address of a server, are not looked for, and the export says how many that were. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types or Base64.
+Stored values have limits. Fewer than 4 characters, or only the address of a server such as `https://api.example.com`, are not looked for, and the export says how many that were. From a connection string such as `postgres://user:password@server/db`, the password is also looked for on its own. A short value or a plain word (`iaet secrets set` says when it is one) is hidden only where it is a whole word, and not in names, types, Base64 or the name of a server.
 
 In the **Native** tab, `native-report` and the native part of the smart prompt, stored and learned values are hidden, and what looks like a credential in texts and pseudocode.
 
@@ -1224,8 +1226,8 @@ In the **Native** tab, `native-report` and the native part of the smart prompt, 
 |---|---|
 | Headers | `<REDACTED>` |
 | Bodies and text | `[REDACTED]`, or `[REDACTED:KEY]` for a stored secret |
-| URLs | `REDACTED_SECRET` |
-| Ids in a path, numbers in JSON | zeros |
+| URLs | `REDACTED_SECRET`, or `redacted-secret` in the name of a server |
+| Ids in a path, numbers in JSON | zeros. So a `0` can stand for a hidden number |
 | Content that is not text, such as protobuf | a sentence that says it was not searched |
 
 Names, JSON structure and types stay, and schemas are inferred from the real values. After each export, IAET prints how many places show that something was hidden.
@@ -1235,8 +1237,14 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 - personal data, such as names, phone numbers, email addresses and messages
 - a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `iaet secrets set`
 - a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts
+- a second copy of a secret that does not look random. A GUID (often a session id), short groups such as `A1b2-C3d4-E5f6`, letters only, or a value that begins with `/` are hidden next to their name, but stay visible in other places. The same goes for the password inside `Authorization: Basic`, and for parts of other `Authorization` values. Store such a value with `iaet secrets set`
+- a one-time code under the plain name `code` in JSON, and one of 4 digits in a form. A number of up to 3 digits under `pin` stays too, because boards have pins
+- in best-effort text: a Markdown table or CSV file with a "Password" column, YAML lists, `curl -u name:password`, and "the session id is `x`"
+- what follows a mistake in JSON, such as `NaN`, is read as text too, so lists of tokens and objects with cookies can stay visible there
+- in XML, a value that comes before the element with its name
+- in the **Native** tab, `set("X-Api-Key", "x")` and `csrf = "x"` in pseudocode
 - names in other languages than English
-- a hash of 32, 40 or 64 hex digits, or a GUID, in a path: these are nearly always ids
+- a hash of 32, 40, 56, 64, 96 or 128 hex digits, or a GUID, in a path: these are nearly always ids
 - in `.env.iaet` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `iaet secrets set` for a secret that begins like that
 - what other commands print in the terminal (`iaet streams`, `iaet schema`, `iaet replay`), and log files in `logs/`
 
