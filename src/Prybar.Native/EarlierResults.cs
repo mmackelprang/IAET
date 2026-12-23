@@ -6,6 +6,7 @@ namespace Prybar.Native;
 public static class EarlierResults
 {
     private const string Marker = "From an earlier run of Prybar on the same bytes";
+    private const string FormerMarker = "From an earlier run of IAET on the same bytes";
     private static readonly string[] EngineProviders = ["zword", "ghidra"];
 
     public static NativeBinaryInfo Keep(NativeBinaryInfo? earlier, NativeBinaryInfo fresh)
@@ -23,7 +24,7 @@ public static class EarlierResults
 
         var kept = earlier.Evidence
             .Where(e => (keepTables && IsTables(e)) || (keepFunctions && IsFunctions(e)))
-            .Select(e => e with { Limitations = e.Limitations.Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
+            .Select(e => e with { Limitations = e.Limitations.Where(l => l != FormerMarker).Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
             .ToList();
         var gaps = keepFunctions ? fresh.Engine?.Gaps ?? [] : [];
         var limitations = fresh.Limitations

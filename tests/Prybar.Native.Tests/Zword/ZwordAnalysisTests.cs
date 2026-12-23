@@ -123,7 +123,10 @@ public sealed class ZwordAnalysisTests : IDisposable
         first.Limitations.Should().Contain(l => l.StartsWith("zword function names incomplete")).And.OnlyHaveUniqueItems();
         var bare = await AnalyzeAsync(Options(null) with { Engine = NativeEngine.None });
 
+        // A mark from before the rename must not stay next to the new one.
+        first = first with { Evidence = [.. first.Evidence.Select(e => e with { Limitations = [.. e.Limitations, "From an earlier run of IAET on the same bytes"] })] };
         var kept = EarlierResults.Keep(EarlierResults.Keep(first, bare), bare);
+        kept.Evidence.SelectMany(e => e.Limitations).Concat(kept.Limitations).Should().NotContain(l => l.Contains("IAET"));
 
         foreach (var start in new[] { "Callers and callees are not stored", "Pseudocode not exported", "zword 0.3.0 has not been tested", "zword function names incomplete" })
             kept.Limitations.Should().ContainSingle(l => l.StartsWith(start));

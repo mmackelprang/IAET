@@ -162,7 +162,7 @@ internal static class ExportCommand
     }
 
     internal static Task<TrafficRedactor> CreateRedactorAsync(IServiceProvider services) =>
-        TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>(), services.GetService<IProjectStore>());
+        TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>());
 
     /// <summary>For files of a project: these do not say which session they are from, so the secrets of all are looked for.</summary>
     internal static async Task<TrafficRedactor> CreateRedactorForFilesAsync(IServiceProvider services)

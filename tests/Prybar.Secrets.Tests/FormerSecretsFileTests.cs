@@ -63,4 +63,20 @@ public sealed class FormerSecretsFileTests : IDisposable
         File.Exists(_current).Should().BeTrue();
         File.Exists(_former).Should().BeFalse();
     }
+
+    [Fact]
+    public async Task Exports_get_replaced_values_and_those_of_the_folder_that_is_not_in_use()
+    {
+        void Write(string folder, string file, string text)
+        {
+            Directory.CreateDirectory(Path.Combine(_root, folder, "q"));
+            File.WriteAllText(Path.Combine(_root, folder, "q", file), text);
+        }
+        Write(StoredNames.ProjectsFolder, StoredNames.SecretsFile, "A=new\n");
+        Write(StoredNames.ProjectsFolder, StoredNames.FormerSecretsFile, "A=old\n");
+        Write(StoredNames.FormerProjectsFolder, StoredNames.FormerSecretsFile, "B=other\n");
+
+        foreach (var folder in new[] { StoredNames.ProjectsFolder, StoredNames.FormerProjectsFolder })
+            (await new DotEnvSecretsStore(Path.Combine(_root, folder)).ListAllAsync()).Select(s => s.Value).Should().BeEquivalentTo("new", "old", "other");
+    }
 }

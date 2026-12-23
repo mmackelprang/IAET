@@ -24,7 +24,7 @@ public sealed class DotEnvSecretsStore : ISecretsStore
 
     private string FormerEnvFilePath(string projectName) => Path.Combine(_rootDirectory, projectName, StoredNames.FormerSecretsFile);
 
-    /// <summary>The secrets of both files. Exports hide what is stored here, so none may be missed.</summary>
+    /// <summary>The secrets of both files. The new file wins.</summary>
     private Dictionary<string, string> ReadAll(string projectName)
     {
         var entries = ParseFile(FormerEnvFilePath(projectName));
@@ -123,6 +123,19 @@ public sealed class DotEnvSecretsStore : ISecretsStore
     public Task<IReadOnlyDictionary<string, string>> ListAsync(string projectName, CancellationToken ct = default)
     {
         return Task.FromResult<IReadOnlyDictionary<string, string>>(ReadAll(projectName));
+    }
+
+    public Task<IReadOnlyList<KeyValuePair<string, string>>> ListAllAsync(CancellationToken ct = default)
+    {
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootDirectory)));
+        IEnumerable<string> roots = Path.GetFileName(Path.TrimEndingDirectorySeparator(_rootDirectory)) is StoredNames.ProjectsFolder or StoredNames.FormerProjectsFolder && parent is not null
+            ? [Path.Combine(parent, StoredNames.ProjectsFolder), Path.Combine(parent, StoredNames.FormerProjectsFolder)]
+            : [_rootDirectory];
+        var all = roots.Where(Directory.Exists)
+            .SelectMany(Directory.EnumerateDirectories).Order(StringComparer.Ordinal)
+            .SelectMany(project => new[] { StoredNames.SecretsFile, StoredNames.FormerSecretsFile }.SelectMany(file => ParseFile(Path.Combine(project, file))))
+            .Distinct().ToList();
+        return Task.FromResult<IReadOnlyList<KeyValuePair<string, string>>>(all);
     }
 
     public async Task RemoveAsync(string projectName, string key, CancellationToken ct = default)

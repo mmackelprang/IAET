@@ -118,7 +118,7 @@ public sealed class RedactedCatalog
 
     /// <summary>A redactor that knows the stored secrets of all projects.</summary>
     internal static Task<TrafficRedactor> CreateRedactorAsync(IServiceProvider services, CancellationToken ct) =>
-        TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>(), services.GetService<IProjectStore>(), ct);
+        TrafficRedactor.CreateAsync(services.GetService<ISecretsStore>(), ct);
 
     /// <summary>
     /// A redactor for files of a project, which do not say which session they are from: it knows the stored secrets, and

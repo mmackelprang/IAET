@@ -39,7 +39,13 @@ Prybar was called IAET until December 2026. Install `prybar` as above, then remo
 | `IAET_ZWORD_PATH`, `IAET_GHIDRA_PATH` | `PRYBAR_ZWORD_PATH`, `PRYBAR_GHIDRA_PATH` | Uses the old one when the new one is not set |
 | `catalog.db` | `catalog.db` | No change |
 
-To change over completely, rename the folder `.iaet-projects` to `.prybar-projects`. `prybar project create` and `prybar secrets set` add both names of the secrets file to `.gitignore`. Load the browser extensions again from `extensions/prybar-capture` and `extensions/prybar-devtools`.
+To change over completely:
+
+1. Run `prybar project list` in the folder that holds `.iaet-projects`. It adds what the new names need to `.gitignore`, so that secrets and captures stay out of git after step 2.
+2. Rename `.iaet-projects` to `.prybar-projects`.
+3. Check with `git status` that no project data shows up. If you ignore the folder in another place than the `.gitignore` next to it, add the new name there yourself.
+
+The setting `Iaet:DatabasePath` in `appsettings.json` works too; the new name is `Prybar:DatabasePath`. Load the browser extensions again from `extensions/prybar-capture` and `extensions/prybar-devtools`.
 
 ### Check the installation
 

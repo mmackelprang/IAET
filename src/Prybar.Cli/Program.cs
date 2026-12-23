@@ -59,6 +59,14 @@ var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false"
     })
     .Build();
 
+try
+{
+    GitGuard.EnsureProjectsIgnored(Directory.GetCurrentDirectory());
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    await Console.Error.WriteLineAsync($"Warning: .gitignore could not be checked, so secrets of projects may not be ignored by git: {ex.Message}").ConfigureAwait(false);
+}
 if (StoredNames.ProjectsFolderWarning(Directory.GetCurrentDirectory()) is { } warning)
     await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
 

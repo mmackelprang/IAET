@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Prybar.Core.Models;
+using Prybar.Core.Utilities;
 
 namespace Prybar.Native;
 
@@ -69,7 +70,7 @@ public static class AppInventoryScanner
                     files.Add(Unreadable(path, DescribeLink(root, entry)));
                 else if (entry is FileInfo file)
                     files.Add(Describe(path, file));
-                else if (entry.FullName.Equals(exclude, PathComparison))
+                else if (entry.FullName.Equals(exclude, PathComparison) || entry.Name is StoredNames.ProjectsFolder or StoredNames.FormerProjectsFolder)
                     files.Add(Unreadable(path, "Prybar project data, skipped"));
                 else
                     pending.Push((entry.FullName, path + '/'));

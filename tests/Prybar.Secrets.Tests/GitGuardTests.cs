@@ -70,4 +70,28 @@ public sealed class GitGuardTests : IDisposable
 
         File.ReadAllText(Path.Combine(_repoDir, ".gitignore")).Should().Be(complete);
     }
+
+    [Fact]
+    public void Renaming_the_projects_folder_keeps_it_ignored()
+    {
+        var gitignore = Path.Combine(_repoDir, ".gitignore");
+        File.WriteAllText(gitignore, "# .iaet-projects\n.iaet-projects/\n.iaet-projects/**/.env.iaet\n");
+        Directory.CreateDirectory(Path.Combine(_repoDir, ".iaet-projects", "p"));
+        File.WriteAllText(Path.Combine(_repoDir, ".iaet-projects", "p", ".env.iaet"), "A=b");
+
+        GitGuard.EnsureProjectsIgnored(_repoDir);
+        GitGuard.EnsureProjectsIgnored(_repoDir);
+
+        File.ReadAllLines(gitignore).Should().Equal("# .iaet-projects", ".iaet-projects/", ".iaet-projects/**/.env.iaet", ".prybar-projects/", ".env.prybar", ".env.iaet");
+    }
+
+    [Fact]
+    public void A_folder_without_projects_or_secrets_gets_no_gitignore()
+    {
+        GitGuard.EnsureProjectsIgnored(_repoDir);
+        Directory.CreateDirectory(Path.Combine(_repoDir, ".prybar-projects", "p"));
+        GitGuard.EnsureProjectsIgnored(_repoDir);
+
+        File.Exists(Path.Combine(_repoDir, ".gitignore")).Should().BeFalse();
+    }
 }

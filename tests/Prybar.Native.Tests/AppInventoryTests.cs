@@ -416,10 +416,11 @@ public sealed class AppInventoryTests : IDisposable
     {
         Put("a.exe", Pe());
         Put(".prybar-projects/demo/native/binaries/a.exe", Pe());
+        Put(".iaet-projects/demo/native/binaries/a.exe", Pe());
 
         var files = AppInventoryScanner.Scan(Root, Path.Combine(Root, ".prybar-projects"));
 
-        files.Select(f => f.Path).Should().Equal("a.exe", ".prybar-projects");
+        files.Select(f => f.Path).Should().BeEquivalentTo("a.exe", ".prybar-projects", ".iaet-projects");
     }
 
     [Fact]

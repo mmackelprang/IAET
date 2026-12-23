@@ -73,22 +73,15 @@ public sealed partial class TrafficRedactor
     /// A redactor that removes the stored secrets of all projects. A session does not say which project it belongs to,
     /// and a secret of another project must not be exported either.
     /// </summary>
-    public static async Task<TrafficRedactor> CreateAsync(ISecretsStore? secrets, IProjectStore? projects, CancellationToken ct = default)
+    public static async Task<TrafficRedactor> CreateAsync(ISecretsStore? secrets, CancellationToken ct = default)
     {
         var stored = new List<KeyValuePair<string, string>>();
-        var root = Path.GetDirectoryName(projects?.GetProjectDirectory("_"));
-        if (secrets is not null && Directory.Exists(root))
+        foreach (var secret in secrets is null ? [] : await secrets.ListAllAsync(ct).ConfigureAwait(false))
         {
-            foreach (var project in Directory.EnumerateDirectories(root).Order(StringComparer.Ordinal))
-            {
-                foreach (var secret in await secrets.ListAsync(Path.GetFileName(project), ct).ConfigureAwait(false))
-                {
-                    stored.Add(secret);
-                    // Someone who writes the file by hand can put quotes around a value.
-                    if (secret.Value is ['"', .., '"'] or ['\'', .., '\''] && secret.Value.Length > 2)
-                        stored.Add(new(secret.Key, secret.Value[1..^1]));
-                }
-            }
+            stored.Add(secret);
+            // Someone who writes the file by hand can put quotes around a value.
+            if (secret.Value is ['"', .., '"'] or ['\'', .., '\''] && secret.Value.Length > 2)
+                stored.Add(new(secret.Key, secret.Value[1..^1]));
         }
         return new TrafficRedactor(stored);
     }
