@@ -2,7 +2,9 @@
 
 Native binary analysis for IAET investigation projects: ELF/PE/Mach-O identification, ELF dynamic
 symbol tables, string and artifact extraction (URLs, BLE UUIDs, JNI bindings), library fingerprinting,
-and an optional Ghidra headless provider that exports functions, call graphs and pseudocode.
+and one optional decompiler engine. Zword reads PE and Mach-O import and export tables, functions and
+pseudocode; Ghidra headless exports functions, call graphs and pseudocode. Both are located, never installed.
+The zword adapter is tested with zword 0.2.4.
 
 Every finding carries `Evidence` (provider, artifact hash, location, confidence, limitations) and
 open questions are recorded as `ResidualUnknown` entries rather than dropped.

@@ -32,7 +32,10 @@ Log.Logger = new LoggerConfiguration()
     .WriteTo.File("logs/iaet-.log", rollingInterval: RollingInterval.Day, formatProvider: CultureInfo.InvariantCulture)
     .CreateLogger();
 
-var host = Host.CreateDefaultBuilder(args)
+// Watching appsettings.json means watching the whole working directory, which holds .iaet-projects. The many renames
+// of a zword store there can crash the watcher and with it the process. The option goes first, so that it cannot be
+// taken for the value of the last argument.
+var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false", .. args])
     .UseSerilog()
     .ConfigureServices((context, services) =>
     {
