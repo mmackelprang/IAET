@@ -1,4 +1,3 @@
-using Iaet.Core.Abstractions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -13,9 +12,9 @@ internal static class StreamsApi
     internal static void Map(IEndpointRouteBuilder app)
     {
         app.MapGet("/api/sessions/{id:guid}/streams",
-            async (Guid id, IStreamCatalog streamCatalog, CancellationToken ct) =>
+            async (Guid id, RedactedCatalog catalog, CancellationToken ct) =>
             {
-                var streams = await streamCatalog.GetStreamsBySessionAsync(id, ct).ConfigureAwait(false);
+                var streams = await catalog.GetStreamsAsync(id, ct).ConfigureAwait(false);
                 return Results.Ok(streams);
             });
     }

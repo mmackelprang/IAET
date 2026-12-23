@@ -13,8 +13,9 @@ internal static class ReplayApi
     internal static void Map(IEndpointRouteBuilder app)
     {
         app.MapPost("/api/replay/{requestId:guid}",
-            async (Guid requestId, IEndpointCatalog catalog, IReplayEngine replayEngine, CancellationToken ct) =>
+            async (Guid requestId, IEndpointCatalog catalog, RedactedCatalog redacted, IReplayEngine replayEngine, CancellationToken ct) =>
             {
+                // Sent with the real values, or the server would refuse it.
                 var request = await catalog.GetRequestByIdAsync(requestId, ct).ConfigureAwait(false);
                 if (request is null)
                     return Results.NotFound(new { message = $"Request {requestId} not found." });
@@ -22,7 +23,7 @@ internal static class ReplayApi
                 try
                 {
                     var result = await replayEngine.ReplayAsync(request, ct).ConfigureAwait(false);
-                    return Results.Ok(result);
+                    return Results.Ok(await redacted.RedactAsync(request.SessionId, result, ct).ConfigureAwait(false));
                 }
                 catch (HttpRequestException)
                 {

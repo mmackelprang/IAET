@@ -1,4 +1,3 @@
-using Iaet.Core.Abstractions;
 using Iaet.Core.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -8,8 +7,7 @@ namespace Iaet.Explorer.Pages;
 /// <summary>Page model for the streams detail view.</summary>
 public sealed class StreamsModel : PageModel
 {
-    private readonly IEndpointCatalog _catalog;
-    private readonly IStreamCatalog _streamCatalog;
+    private readonly RedactedCatalog _catalog;
 
     /// <summary>Gets the capture session info.</summary>
     public CaptureSessionInfo? Session { get; private set; }
@@ -18,10 +16,9 @@ public sealed class StreamsModel : PageModel
     public IReadOnlyList<CapturedStream> Streams { get; private set; } = [];
 
     /// <summary>Initializes a new instance of <see cref="StreamsModel"/>.</summary>
-    public StreamsModel(IEndpointCatalog catalog, IStreamCatalog streamCatalog)
+    public StreamsModel(RedactedCatalog catalog)
     {
         _catalog = catalog;
-        _streamCatalog = streamCatalog;
     }
 
     /// <summary>Handles GET requests.</summary>
@@ -31,7 +28,7 @@ public sealed class StreamsModel : PageModel
         Session = sessions.FirstOrDefault(s => s.Id == id);
         if (Session is null) return NotFound();
 
-        Streams = await _streamCatalog.GetStreamsBySessionAsync(id, ct).ConfigureAwait(false);
+        Streams = await _catalog.GetStreamsAsync(id, ct).ConfigureAwait(false);
         return Page();
     }
 }

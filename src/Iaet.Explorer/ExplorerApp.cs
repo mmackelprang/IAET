@@ -4,6 +4,7 @@ using Iaet.Explorer.Api;
 using Iaet.Projects;
 using Iaet.Replay;
 using Iaet.Schema;
+using Iaet.Secrets;
 using Iaet.Export;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -65,6 +66,8 @@ public static class ExplorerApp
         builder.Services.AddIaetReplay();
         builder.Services.AddIaetExport();
         builder.Services.AddIaetProjects(projectsRoot);
+        builder.Services.AddIaetSecrets(projectsRoot);
+        builder.Services.AddScoped<RedactedCatalog>();
 
         var app = builder.Build();
 

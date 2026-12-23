@@ -59,6 +59,7 @@ public sealed class ExplorerApiTests : IAsyncLifetime
         builder.Services.AddSingleton(streamCatalog);
         builder.Services.AddSingleton(schemaInferrer);
         builder.Services.AddSingleton(replayEngine);
+        builder.Services.AddScoped<RedactedCatalog>();
 
         _app = builder.Build();
         _app.UseStaticFiles();
