@@ -13,7 +13,7 @@ internal sealed record CredentialProbe(string Place, string Secret, CapturedRequ
 
 /// <summary>
 /// Requests with one made-up credential each, in every kind of place that the user guide promises to search. Each value
-/// has the number of its probe in it, so a test can say which one it found. "@" stands for the value, and "¤" for a real "@".
+/// has the number of its probe in it, so a test can say which one it found. "@" stands for the value, "¤" for a real "@", and "§" for the number.
 /// </summary>
 internal static class CredentialProbes
 {
@@ -33,7 +33,7 @@ internal static class CredentialProbes
         {
             var number = probes.Count.ToString("00", CultureInfo.InvariantCulture);
             secret = secret.Replace("#", number, StringComparison.Ordinal);
-            string Fill(string text) => text.Replace("@", secret, StringComparison.Ordinal).Replace("¤", "@", StringComparison.Ordinal);
+            string Fill(string text) => text.Replace("@", secret, StringComparison.Ordinal).Replace("¤", "@", StringComparison.Ordinal).Replace("§", number, StringComparison.Ordinal);
             var requestHeaders = new Dictionary<string, string>();
             var responseHeaders = new Dictionary<string, string>();
             if (type is not null)
@@ -63,7 +63,9 @@ internal static class CredentialProbes
         // Names
         foreach (var name in (string[])["password", "admin_token", "adminToken", "backendToken", "frontend_token", "asyncToken", "mfa_code", "smsCode", "access_code",
             "security_code", "loginCode", "pw", "passwd", "subscription_key", "functions_key", "pairing_code", "seed_phrase", "wifi_key", "security_answer", "ltk",
-            "password2", "sid", "clientsecret", "userAccessToken", "DB_PASSWORD", "passwordHash", "privateKeyPem", "csrfmiddlewaretoken", "ssotoken", "x-api-key", "refresh_token"])
+            "password2", "sid", "clientsecret", "userAccessToken", "DB_PASSWORD", "passwordHash", "privateKeyPem", "csrfmiddlewaretoken", "ssotoken", "x-api-key", "refresh_token",
+            "passwordInput", "password_input", "txtPasswordField", "loginPasswordForm", "password_field", "tokenInput", "secretParam", "visiblePassword", "passwordVisible", "input_token",
+            "pswd", "psw", "passwrd", "privkey", "twoFactorCode", "authenticator_code", "session_uuid", "authHeader"])
         {
             Add($"JSON field {name}", response: $$"""{"{{name}}":"@","n":1}""");
         }
@@ -85,6 +87,14 @@ internal static class CredentialProbes
         Add("JSON cut off", response: """{"a":1,"token":"@""");
         Add("JSON lines", response: "{\"a\":1}\n{\"token\":\"@\"}\n");
 
+        Add("JSON access without a form", "fakeAccess#Zq7", response: """{"access":"@","refresh":"x"}""");
+        Add("JSON refresh without a form", "fakeRefresh#Zq7", response: """{"access":"x","refresh":"@"}""");
+        Add("JSON auth with a key", "fakeAuthKey#", response: """{"auth":{"key":"@"}}""");
+        Add("JSON connection string", response: """{"connection_string":"host=db.test user=sa pwd @"}""");
+        Add("JSON session with an id", "3f2504e0-4f89-41d3-9a0c-0305e82c33#", response: """{"session":{"id":"@","user":7}}""");
+        Add("JSON session with a uuid", "3f2504e0-4f89-41d3-9a0c-0305e82c44#", response: """{"data":{"userSession":{"expires":1,"uuid":"@"}}}""");
+        Add("JSON sessions in a list", "3f2504e0-4f89-41d3-9a0c-0305e82c55#", response: """{"sessions":[{"id":"@","ip":"::1"}]}""");
+
         // Headers with a URL
         Add("Location, path", responseHeader: ("Location", "https://x.test/reset/@"), response: "{}");
         Add("Location, encoded twice", "fake.dbl#", responseHeader: ("Location", "https://x.test/login?continue=https%253A%252F%252Fy.test%252F%253Ftoken%253D@"), response: "{}");
@@ -103,6 +113,21 @@ internal static class CredentialProbes
         Add("path, 48 hex digits", "fa#0123456789abcdef0123456789abcdef0123456789ab", url: "https://hx.shop.test/share/@", response: "{}");
         Add("path after reset", "fakeC#XyzQq", url: "https://rs.shop.test/reset/@", response: "{}");
         Add("path after verify", "8421#", url: "https://vf.shop.test/verify/@", response: "{}");
+        Add("path after invite, groups", "K7QF-9#6X", url: "https://iv.shop.test/invite/@", response: "{}");
+        Add("path after activate, groups of letters", "WDJB-MJHT", url: "https://ac.shop.test/activate/@", response: "{}");
+        Add("path after reset, letters", "XyzAbcQwErTyUi", url: "https://rl.shop.test/reset/@", response: "{}");
+        Add("path after verify-email, small groups", "k7qf-9#6x-mm2p", url: "https://ve.shop.test/verify-email/@/done", response: "{}");
+        Add("path after invitations, capitals", "QHWZKPLM", url: "https://ic.shop.test/invitation/@?lang=en", response: "{}");
+        Add("path, name and value", url: "https://nv.shop.test/files/token=@/list", response: "{}");
+        Add("host, known from the body", "fakehostkey#ab12cd", url: "https://@.ingest.test/e", response: """{"api_key":"@"}""");
+        Add("host, known with capitals", "fakehostkey#ab34cd", url: "https://eu-@.ingest.test:8443/e", response: """{"api_key":"fakeHostKey§ab34CD"}""");
+        Add("host in a text, known from a header", "fakehostkey#ab56cd", header: ("X-Api-Key", "@"), response: """{"m":"go to https://ann@¤@.ingest.test/e now"}""");
+        Add("connection string, parameters after the server", response: """{"db":"sqlserver://h.test:1433;user=sa;password=@;encrypt=true"}""");
+        Add("connection string, jdbc", response: """{"db":"jdbc:sqlserver://h.test;databaseName=q;password=a/@"}""");
+        Add("connection string, # in the password", "ss#Zz", response: """{"db":"postgres://u:p#@¤db.test/x"}""");
+        Add("connection string, / in the password", "ss#Zy", response: """{"db":"amqp://u:p/@¤db.test:5672"}""");
+        Add("connection string, no user", response: """{"db":"redis://:@¤h.test:6379/0"}""");
+        Add("form, field names of a page", "hunter#x", body: "passwordInput=@&txtUserField=ann", type: Form);
         Add("form, code", "5730#", body: "code=@&user=1", type: Form);
         Add("form, JSON", body: "data=%7B%22csrf%22%3A%22@%22%7D", type: Form);
 
@@ -118,7 +143,20 @@ internal static class CredentialProbes
         Add("Android string", response: "<string name=\"api_key\">@</string>", responseType: "text/xml");
         Add("XML on its own line", response: "<password>\n  @\n</password>", responseType: "text/xml");
 
+        Add("XML property list", response: "<plist><dict><key>user</key><string>ann</string><key>password</key><string>@</string></dict></plist>", responseType: "application/xml");
+        Add("XML property list with a list", response: "<plist><dict><key>accessTokens</key><array><string>a</string><string>@</string></array></dict></plist>", responseType: "application/xml");
+        Add("XML entry", response: "<properties><entry key=\"db.password\">@</entry></properties>", responseType: "application/xml");
+        Add("XML param", body: "<params><param name=\"password\">@</param></params>", type: "text/xml");
+        Add("XML setting with a value", response: "<setting name=\"Password\" serializeAs=\"String\">\n  <value>@</value>\n</setting>", responseType: "text/xml");
+        Add("XML, SAML attribute", response: "<saml:Attribute Name=\"access_token\"><saml:AttributeValue>@</saml:AttributeValue></saml:Attribute>", responseType: "text/xml");
+        Add("XML-RPC", body: "<struct><member><name>user</name><value>ann</value></member><member><name>password</name><value><string>@</string></value></member></struct>", type: "text/xml");
+        Add("XML name and value with a type between", response: "<p><Name>ApiKey</Name><Type>text</Type><Value><![CDATA[@]]></Value></p>", responseType: "text/xml");
+        Add("XML without a type, in JSON", response: """{"x":"<member><name>password</name><value>@</value></member>"}""");
+        Add("XML session with an id", "3f2504e0-4f89-41d3-9a0c-0305e82c66#", response: "<session><id>@</id></session>", responseType: "text/xml");
+        Add("XML session with an id attribute", "3f2504e0-4f89-41d3-9a0c-0305e82c77#", response: "<r><session id=\"@\"/></r>", responseType: "text/xml");
+
         // HTML and scripts
+        Add("HTML, field of a page", "hunter#x", response: "<input id=\"password-input\" value=\"@\">", responseType: "text/html");
         Add("HTML, escaped JSON", response: "<div data-props=\"{&quot;csrf_token&quot;:&quot;@&quot;}\"></div>", responseType: "text/html");
         Add("HTML, long field", "fake#QmFzZTY0", response: "<form><input type=\"hidden\" name=\"SAMLResponse\" value=\"@" + string.Concat(Enumerable.Repeat("QUJD", 1500)) + "\"></form>", responseType: "text/html");
         Add("HTML, password field", "fake words #", response: "<input value='@' type=password>", responseType: "text/html");
@@ -149,6 +187,14 @@ internal static class CredentialProbes
             Add($"event, {name}", response: $"event: x\ndata: {data}\n\n", responseType: "text/event-stream");
         }
 
+        foreach (var (name, start) in ((string, string)[])[("id", "id: 7\n"), ("retry", "retry: 3000\n"), ("a comment", ": ping\n\n"), ("a comment without space", ":ok\n\n"), ("a byte order mark", "\uFEFF"), ("id and retry", "id: 1\r\nretry: 5\r\n")])
+        {
+            Add($"event after {name}", response: start + "data: {\"cookies\":{\"lang\":\"@\"}}\n\n", responseType: "text/event-stream");
+            Add($"event after {name}, without a type", response: start + "data: {\"accessTokens\":[\"@\"]}\n\n", responseType: "");
+        }
+        Add("event, lines that end with CR", response: "event: a\rdata: {\"accessTokens\":[\"@\"]}\r\r", responseType: "text/event-stream");
+        Add("event, after an unknown field", response: "x: y\ndata: {\"accessTokens\":[\"@\"]}\n\n", responseType: "text/event-stream; charset=utf-8");
+
         // GraphQL
         Add("GraphQL pin", "64#20", body: """{"query":"mutation{login(pin:\"@\"){id}}"}""", type: "application/json");
         Add("GraphQL otp", "64#21", body: """{"query":"mutation{login(user:\"ann\", otp:\"@\"){id}}"}""", type: "application/json");
@@ -159,6 +205,10 @@ internal static class CredentialProbes
         Add("multipart, with a file name", body: Part + "name=\"password\"; filename=\"a\"\r\n\r\n@\r\n--b--", type: "multipart/form-data; boundary=b");
         Add("multipart, name without quotes", body: Part + "name=password\r\n\r\n@\r\n--b--", type: "multipart/form-data; boundary=b");
         Add("multipart, JSON", body: Part + "name=\"data\"\r\nContent-Type: application/json\r\n\r\n{\"csrf\":\"@\"}\r\n--b--", type: "multipart/form-data; boundary=b");
+        Add("multipart, empty line first", body: "\r\n" + Part + "name=\"pin\"\r\n\r\n@\r\n--b--", type: "multipart/form-data; boundary=b");
+        Add("multipart, text first", body: "This is a message in parts.\r\n" + Part + "name=\"csrf\"\r\n\r\n@\r\n--b--", type: "multipart/form-data; boundary=\"b\"");
+        Add("multipart, another header first", body: "--b\r\nX-A: 1\r\nContent-Disposition: form-data; name=\"pin\"\r\n\r\n@\r\n--b--", type: "multipart/form-data; boundary=b");
+        Add("multipart, another header first, without a type", body: "\r\n--b\r\nX-A: 1\r\nContent-Disposition: form-data; name=\"pin\"\r\n\r\n@\r\n--b--");
         foreach (var line in (string[])["X-Session-Id:@", "X-Session-Id: @", "X-Admin-Token: @", "Cookie: a=@"])
         {
             Add($"batch, {line}", body: $"--b\r\nContent-Type: application/http\r\n\r\nGET /a HTTP/1.1\r\n{line}\r\n\r\n--b--", type: "multipart/mixed; boundary=b");

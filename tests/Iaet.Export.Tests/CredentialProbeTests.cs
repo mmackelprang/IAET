@@ -5,6 +5,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Iaet.Core.Models;
 using Iaet.Core.Utilities;
+using Iaet.Native;
 using Iaet.Tests.Probes;
 
 namespace Iaet.Export.Tests;
@@ -48,6 +49,16 @@ public sealed class CredentialProbeTests
     [InlineData("/z3", "<html><body><label for=\"password\">Password</label><a name=\"token\">Tokens</a><p>a &lt; b &amp; c</p></body></html>")]
     [InlineData("/z4", "const a = getToken(b); if (password === c) { token: e.token }")]
     [InlineData("/z5", "id: 7\nevent: message\ndata: {\"a\": 1}\n\ndata: [DONE]\n\n")]
+    // Words that are only near a secret
+    [InlineData("/invite/friends", """{"input_tokens":512,"max_tokens":"auto","csrfHeader":"X-CSRF-Token","csrf_param":"authenticity_token","passwordInput":true,"access":"public","refresh":30}""")]
+    [InlineData("/verify/email-address", """{"pin":12,"mode":"OUTPUT","sessions":[{"id":"intro-to-rust"}],"passwordReset":"by mail","input":"abcd1234","form":"f1234567"}""")]
+    [InlineData("/reset/confirmMyEmailAddress", "id: 7\nretry: often\nname: x")]
+    [InlineData("/e", ": ping\r\n\r\nid: 1\r\ndata:{\"a\": 1}\r\ndata: 2\r\n\r\ndata: end")]
+    [InlineData("/x1", "<xs:schema><xs:element name=\"password\"><xs:annotation>The word</xs:annotation></xs:element></xs:schema>")]
+    [InlineData("/x2", "<list><item><name>Pin</name><price>12</price></item><tokens>512</tokens><pin>5</pin><setting name=\"passwordLength\"><value>12</value></setting></list>")]
+    [InlineData("/x3", "<dict><key>user</key><string>ann</string><key>password</key><true/><key>tokens</key><integer>512</integer></dict>")]
+    [InlineData("/x4", "--name\nx: y\n--other")]
+    [InlineData("/a@b", """{"u":"https://api3.shop.test:8080/@scope/pkg@1.2.test/","v":"redis://h.test:6379/a@b"}""")]
     public void Ordinary_content_survives(string path, string response)
     {
         var request = CredentialProbes.All[0].Request with
@@ -92,6 +103,60 @@ public sealed class CredentialProbeTests
         redacted.JsonSchema.Should().Be("""{"user":{"type":"string"},"REDACTED_SECRET":{"type":"string"}}""");
         redacted.CSharpRecord.Should().Be("record R(string User)");
         redacted.OpenApiFragment.Should().Be("REDACTED_SECRET:\n  type: string");
+    }
+
+    [Fact]
+    public void A_secret_key_is_hidden_in_the_names_of_a_record()
+    {
+        var redactor = new TrafficRedactor([new("A", "fkLongStored8877"), new("B", "fake-stored_key42"), new("C", new string('k', 200) + "9")]);
+        var schema = new SchemaResult("{}", $"record R(FkLongStored8877Type FkLongStored8877, string UserFakeStoredKey42, int {new string('K', 1) + new string('k', 119)}); // int sample: 1", "", []);
+
+        redactor.Redact(schema).CSharpRecord.Should().Be("record R(REDACTED_SECRETType REDACTED_SECRET, string UserREDACTED_SECRET, int REDACTED_SECRET); // int sample: 1");
+    }
+
+    [Theory]
+    [InlineData("https://fkhost7tok9.hooks.test/run", "https://redacted-secret.hooks.test/run")]
+    [InlineData("https://eu-FKHOST7TOK9.hooks.test:8443/run", "https://eu-redacted-secret.hooks.test:8443/run")]
+    [InlineData("https://ann:x@fkhost7tok9.hooks.test", "https://REDACTED_SECRET@redacted-secret.hooks.test")]
+    [InlineData("https://a.shop.test/?u=https%3A%2F%2Ffkhost7tok9.hooks.test%2F", "https://a.shop.test/?u=https%3A%2F%2Fredacted-secret.hooks.test%2F")]
+    [InlineData("https://shop.test/shop", "https://shop.test/REDACTED_SECRET")] // A common word stays in the name of a server
+    public void A_stored_secret_is_hidden_in_the_name_of_a_server(string address, string expected)
+    {
+        var redactor = new TrafficRedactor([new("A", "fkHost7tok9"), new("B", "shop")]);
+
+        redactor.RedactUrl(address).Should().Be(expected);
+        Uri.IsWellFormedUriString(expected, UriKind.Absolute).Should().BeTrue();
+        redactor.RedactBody("see " + address).Should().NotContainEquivalentOf("fkhost7tok9");
+        var binary = new NativeBinaryInfo { Path = "a", Sha256 = "", Format = BinaryFormat.Elf, Urls = [new ExtractedUrl { Url = address }] };
+        redactor.Redact(new NativeKnowledge { Binaries = [binary] }).Binaries[0].Urls[0].Url.Should().NotContainEquivalentOf("fkhost7tok9");
+    }
+
+    [Theory]
+    [InlineData("postgres://ann:S3cretPw99@db.test/shopdb")]
+    [InlineData("postgres://ann:S3cretPw99@db.test")]
+    [InlineData("postgresql+asyncpg://ann:S3cretPw99@db.test/shopdb")]
+    [InlineData("jdbc:sqlserver://db.test;user=sa;password=S3cretPw99")]
+    [InlineData("Server=db.test;User Id=sa;Password='S3cretPw99';Database=shopdb")]
+    [InlineData("amqp://ann:S3cret%50w99@db.test/shopdb")]
+    public void A_stored_connection_string_and_its_password_are_hidden(string stored)
+    {
+        var redactor = new TrafficRedactor([new("DSN", stored)]);
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(stored));
+
+        redactor.IgnoredSecrets.Should().Be(0);
+        redactor.RedactBody($"it is {stored} here").Should().NotContain("cret");
+        redactor.RedactBody("the word S3cretPw99 and shopdb").Should().Be("the word [REDACTED:DSN] and shopdb");
+        redactor.RedactBody($$"""{"b":"{{encoded}}"}""").Should().Contain("REDACTED").And.NotContain(encoded[8..40]);
+    }
+
+    [Fact]
+    public void A_hidden_number_is_visible_as_such_where_the_type_allows_it()
+    {
+        var redactor = new TrafficRedactor();
+
+        redactor.RedactBody("var pin = 4821;", "text/javascript").Should().Be("var pin = 0/*[REDACTED]*/;");
+        redactor.RedactBody("log \"pin\":4821, end").Should().Be("log \"pin\":\"[REDACTED]\", end");
+        redactor.RedactBody("""{"pin":4821,"cvc":123,"n":[{"pin":12}]}""").Should().Be("""{"pin":0,"cvc":0,"n":[{"pin":12}]}""");
     }
 
     [Fact]
@@ -177,6 +242,21 @@ public sealed class CredentialProbeTests
     [InlineData("aB1")]
     [InlineData("`a=`")]
     [InlineData("https://a/[REDACTED")]
+    [InlineData("a=")]
+    [InlineData("a:")]
+    [InlineData("aa:bb:0c:")]
+    [InlineData("token:")]
+    [InlineData("auth=")]
+    [InlineData("password=f(")]
+    [InlineData("a:b,c;")]
+    [InlineData("a=u://b:c/")]
+    [InlineData("u://b:c@/")]
+    [InlineData("<cookies>a")]
+    [InlineData("<a name=\"key\">b")]
+    [InlineData("<name>token</name><value>")]
+    [InlineData(":a\r")]
+    [InlineData("--b\n")]
+    [InlineData("aB-")]
     public void Repeated_parts_take_linear_time(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
@@ -185,6 +265,8 @@ public sealed class CredentialProbeTests
         var watch = Stopwatch.StartNew();
 
         redactor.RedactBody(text);
+        redactor.RedactBody("see " + text);
+        redactor.RedactBody("x://a:" + text);
         redactor.RedactBody("<a b=\"" + text + "\">", "text/html");
 
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4));
