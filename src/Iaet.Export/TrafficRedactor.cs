@@ -33,6 +33,9 @@ public sealed partial class TrafficRedactor
     /// <summary>For URLs, names and schemas, where brackets have a meaning.</summary>
     internal const string UrlMark = "REDACTED_SECRET";
 
+    /// <summary>For the name of a server, which cannot have an underscore or capitals.</summary>
+    private const string ServerMark = "redacted-secret";
+
     private const string HeaderMark = "<REDACTED>";
 
     private readonly IReadOnlyCollection<KeyValuePair<string, string>> _stored;
@@ -439,7 +442,7 @@ public sealed partial class TrafficRedactor
 
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture;
 
-    [GeneratedRegex("REDACTED", Options)]
+    [GeneratedRegex("REDACTED|" + ServerMark, Options)]
     private static partial Regex AnyMark();
 
     [GeneratedRegex(@"^\[REDACTED[^\]]*\]", Options)]

@@ -6,7 +6,7 @@ namespace Iaet.Export;
 
 public sealed partial class TrafficRedactor
 {
-    /// <summary>Hides user info, and secrets in the path, the query and the fragment. The scheme and the server always stay.</summary>
+    /// <summary>Hides user info, secrets in the path, the query and the fragment, and known secrets in the name of the server.</summary>
     private string RedactUrl(string url, int depth)
     {
         if (depth > MaxDepth)
@@ -15,16 +15,27 @@ public sealed partial class TrafficRedactor
         // The form of some tokens includes the server, so the complete URL is searched before it is taken apart.
         url = KnownForms.Replace(url, UrlMark);
         var schemeEnd = url.IndexOf("://", StringComparison.Ordinal);
-        var tailAt = schemeEnd < 0 ? 0 : url.AsSpan(schemeEnd + 3).IndexOfAny('/', '?', '#') is var at and >= 0 ? schemeEnd + 3 + at : url.Length;
-        var origin = url[..tailAt];
-        if (schemeEnd >= 0 && origin.LastIndexOf('@') is var userEnd && userEnd > schemeEnd)
+        var origin = "";
+        var tail = url;
+        if (schemeEnd >= 0)
         {
-            var user = origin[(schemeEnd + 3)..userEnd];
-            Learn(user[(user.IndexOf(':', StringComparison.Ordinal) + 1)..]);
-            origin = string.Concat(origin.AsSpan(0, schemeEnd + 3), UrlMark, origin.AsSpan(userEnd));
+            var serverAt = schemeEnd + 3;
+            origin = url[..serverAt];
+            if (ServerAddress.FindUserEnd(url, serverAt) is var userEnd and >= 0)
+            {
+                var user = url[serverAt..userEnd];
+                Learn(user[(user.IndexOf(':', StringComparison.Ordinal) + 1)..]);
+                origin += UrlMark + "@";
+                serverAt = userEnd + 1;
+            }
+            var tailAt = url.AsSpan(serverAt).IndexOfAny("/?#;") is var at and >= 0 ? serverAt + at : url.Length;
+            origin += RedactServer(url[serverAt..tailAt]);
+            tail = url[tailAt..];
+            // sqlserver://db.test;user=sa;password=x
+            if (tail.StartsWith(';'))
+                return $"{origin};{RedactParameters(ReplaceKnown(tail[1..], UrlMark), depth)}";
         }
 
-        var tail = url[tailAt..];
         var fragmentAt = tail.IndexOf('#', StringComparison.Ordinal);
         var fragment = fragmentAt < 0 ? null : tail[(fragmentAt + 1)..];
         tail = fragmentAt < 0 ? tail : tail[..fragmentAt];
@@ -36,6 +47,18 @@ public sealed partial class TrafficRedactor
         if (fragment is not null)
             result.Append('#').Append(RedactFragment(fragment, depth));
         return result.ToString();
+    }
+
+    /// <summary>Only stored and learned secrets are hidden in the name of a server, with a mark that can be a part of one.</summary>
+    private string RedactServer(string server)
+    {
+        var redacted = _known.Value.Replace(server, _ => ServerMark, inNames: true);
+#pragma warning disable CA1308 // Servers are written in lower case.
+        if (redacted == server && server.ToLowerInvariant() is var lower && lower != server)
+            redacted = _known.Value.Replace(lower, _ => ServerMark, inNames: true) is var hidden && hidden != lower ? hidden : server;
+#pragma warning restore CA1308
+        // A caller has already searched the text around the URL, or it has a known form.
+        return redacted.Replace(UrlMark, ServerMark, StringComparison.Ordinal);
     }
 
     /// <summary>A fragment can be a route with parameters, or parameters only, as when a sign-in returns a token.</summary>

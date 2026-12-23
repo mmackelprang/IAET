@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Iaet.Core.Utilities;
 
@@ -9,12 +10,15 @@ namespace Iaet.Core.Utilities;
 /// Finds known secret values in text, as they are and in the forms that traffic gives them: URL-encoded, JSON-escaped,
 /// HTML-escaped and Base64, also inside a longer Base64 text such as <c>user:password</c>.
 /// </summary>
-public sealed class KnownSecrets
+public sealed partial class KnownSecrets
 {
     /// <summary>A shorter value would also be found in ordinary text, so it is not looked for.</summary>
     public const int MinLength = 4;
 
     private const int MinBase64Length = 8;
+
+    /// <summary>The longest part of the name of a server.</summary>
+    private const int MaxLabelLength = 63;
 
     /// <summary>
     /// How much of a value the search looks for before the rest is compared. The search needs memory for every character
@@ -38,11 +42,29 @@ public sealed class KnownSecrets
         {
             if (!IsLongEnough(value))
                 continue;
-            foreach (var form in FormsOf(value))
-                names.TryAdd(form, name);
+            foreach (var part in PartsOf(value).Where(p => p.Trim().Length >= MinLength))
+            {
+                foreach (var form in FormsOf(part))
+                    names.TryAdd(form, name);
+                AddLowerCase(part, name);
+            }
         }
         foreach (var value in found ?? [])
+        {
             names.TryAdd(value, "");
+            AddLowerCase(value, "");
+        }
+
+        // In the name of a server, capitals become small letters.
+        void AddLowerCase(string value, string name)
+        {
+            if (value.Length <= MaxLabelLength && !IsCommon(value) && value.Any(char.IsAsciiLetterUpper) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_'))
+            {
+#pragma warning disable CA1308 // Servers are written in lower case.
+                names.TryAdd(value.ToLowerInvariant(), name);
+#pragma warning restore CA1308
+            }
+        }
 
         _values = [.. names.Keys];
         _names = [.. names.Values];
@@ -51,7 +73,7 @@ public sealed class KnownSecrets
     }
 
     /// <summary>Whether a value is looked for. The address of a server is not: hiding it would only damage a document.</summary>
-    public static bool IsLongEnough(string? value) => value is not null && Core(value).Trim().Length >= MinLength;
+    public static bool IsLongEnough(string? value) => value is not null && PartsOf(value).Any(p => p.Trim().Length >= MinLength);
 
     /// <summary>
     /// Whether a value also occurs in ordinary text: it is short, a plain word or a short number. Such a value is only
@@ -135,19 +157,48 @@ public sealed class KnownSecrets
     private static bool IsWholeWord(string text, int start, int length) =>
         (start == 0 || !char.IsLetterOrDigit(text[start - 1])) && (start + length == text.Length || !char.IsLetterOrDigit(text[start + length]));
 
-    /// <summary>The part of a value that is secret. For a URL, that is what comes after the server.</summary>
-    private static string Core(string value)
+    /// <summary>
+    /// The parts of a value that are secret on their own. For a URL, that is what comes after the server. A connection
+    /// string is a secret as a whole, and the password in it is one too.
+    /// </summary>
+    private static IEnumerable<string> PartsOf(string value)
     {
+        var passwords = PasswordField().Matches(value).Select(m => m.Groups["value"].Value.Trim('"', '\'')).ToList();
         var scheme = value.IndexOf("://", StringComparison.Ordinal);
-        if (scheme is < 1 or > 20 || value.Any(char.IsWhiteSpace) || value[..scheme].Any(c => !char.IsAsciiLetterOrDigit(c)))
-            return value;
-        var path = value.IndexOfAny(['/', '?', '#'], scheme + 3);
-        return path < 0 ? "" : value[(path + 1)..];
+        if (scheme is < 1 or > 40 || value.Any(char.IsWhiteSpace) || value[..scheme].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '.' or '-' or ':')))
+        {
+            yield return value;
+        }
+        else
+        {
+            var userEnd = ServerAddress.FindUserEnd(value, scheme + 3);
+            if (userEnd >= 0)
+            {
+                var user = value[(scheme + 3)..userEnd];
+                passwords.Add(user[(user.IndexOf(':', StringComparison.Ordinal) + 1)..]);
+            }
+            if (passwords.Count > 0)
+                yield return value;
+            var path = value.IndexOfAny(['/', '?', '#'], userEnd >= 0 ? userEnd : scheme + 3);
+            // The name of a database is no secret when there is a password.
+            if (path >= 0 && value[(path + 1)..] is var tail && (passwords.Count == 0 || !IsCommon(tail)))
+                yield return tail;
+        }
+
+        foreach (var password in passwords)
+        {
+            yield return password;
+            if (password.Contains('%', StringComparison.Ordinal))
+                yield return Uri.UnescapeDataString(password);
+        }
     }
+
+    /// <summary>In <c>Server=db;Password=x</c> and <c>sqlserver://db;password=x</c>.</summary>
+    [GeneratedRegex("""(?<=^|[;?&\s])(?:password|pwd|accountkey|sharedaccesskey)[ ]?=[ ]?(?<value>"[^"]*"|'[^']*'|[^;&\s]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture)]
+    private static partial Regex PasswordField();
 
     private static IEnumerable<string> FormsOf(string value)
     {
-        value = Core(value);
         yield return value;
         if (IsCommon(value))
             yield break;

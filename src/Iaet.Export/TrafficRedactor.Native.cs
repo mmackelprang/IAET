@@ -1,4 +1,5 @@
 using Iaet.Core.Models;
+using Iaet.Core.Utilities;
 using Iaet.Export.Generators;
 using Iaet.Native;
 
@@ -87,7 +88,7 @@ public sealed partial class TrafficRedactor
         Imports = [.. binary.Imports.Select(WithoutKnown)],
         Exports = [.. binary.Exports.Select(WithoutKnown)],
         JniBindings = [.. binary.JniBindings.Select(j => j with { Symbol = RedactName(j.Symbol), JavaClass = RedactName(j.JavaClass), JavaMethod = RedactName(j.JavaMethod) })],
-        Urls = [.. binary.Urls.Select(u => u with { Url = ReplaceKnown(u.Url, UrlMark), Context = Known(u.Context) })],
+        Urls = [.. binary.Urls.Select(u => u with { Url = RemoveKnownFromUrl(u.Url), Context = Known(u.Context) })],
         Libraries = [.. binary.Libraries.Select(l => l with { MatchedIndicators = Known(l.MatchedIndicators) })],
         Evidence = [.. binary.Evidence.Select(e => e with { Location = Known(e.Location), Limitations = Known(e.Limitations) })],
         Unknowns = [.. binary.Unknowns.Select(WithoutKnown)],
@@ -116,6 +117,16 @@ public sealed partial class TrafficRedactor
         Context = Known(unknown.Context),
         SuggestedAction = Known(unknown.SuggestedAction),
     };
+
+    private string RemoveKnownFromUrl(string url)
+    {
+        var redacted = ReplaceKnown(url, UrlMark);
+        if (redacted.IndexOf("://", StringComparison.Ordinal) is not (>= 0 and var scheme))
+            return redacted;
+        var server = ServerAddress.FindUserEnd(redacted, scheme + 3) is var userEnd and >= 0 ? userEnd + 1 : scheme + 3;
+        var end = redacted.AsSpan(server).IndexOfAny("/?#;") is var at and >= 0 ? server + at : redacted.Length;
+        return redacted[..server] + RedactServer(redacted[server..end]) + redacted[end..];
+    }
 
     private string? Known(string? text) => text is null ? null : ReplaceKnown(text);
 
