@@ -1092,7 +1092,7 @@ prybar capture start    --target <name> --url <url> --session <name>
 prybar capture run      --recipe <path.ts> --session <name>   # prints the command for the recipe; run it yourself
 ```
 
-> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE. `prybar investigate` has the same defect and no such option: import a capture from the extension instead.
+`capture start` and `investigate` record the address of WebSocket, SSE, HLS/DASH and gRPC-Web streams, and how many messages a WebSocket had. The messages themselves are stored only by `capture start` with `--capture-samples`. They do not record WebRTC, because Chromium does not offer it to them. Use the browser extension for WebRTC and for the events of SSE.
 
 ### `prybar import`
 
@@ -1562,7 +1562,7 @@ Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects 
 |----------|-------|-------------------|-------------------|
 | WebSocket | `WebSocket` | Yes | Yes |
 | Server-Sent Events | `ServerSentEvents` | Yes (`message` events) | Address only, no events |
-| WebRTC | `WebRtc` | Yes (SDP/ICE) | Yes |
+| WebRTC | `WebRtc` | Yes (SDP/ICE) | No |
 | HLS media segments | `HlsStream` | No | Yes |
 | MPEG-DASH segments | `DashStream` | No | Yes |
 | gRPC-Web | `GrpcWeb` | No | Yes |

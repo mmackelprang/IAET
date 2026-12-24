@@ -15,6 +15,7 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
     private IPage? _page;
     private CdpNetworkListener? _listener;
     private PlaywrightCdpSession? _cdpSession;
+    private bool _stopped;
 
     public Guid SessionId { get; } = Guid.NewGuid();
     public string TargetApplication => _options.TargetApplication;
@@ -64,19 +65,37 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
     public async Task StopAsync(CancellationToken ct = default)
     {
         IsRecording = false;
+        if (_stopped)
+            return;
+        _stopped = true;
 
-        if (_options.Streams.Enabled && _streamCatalog is not null)
+        try
         {
-            foreach (var listener in _listeners)
+            if (_options.Streams.Enabled && _streamCatalog is not null)
+                await SaveStreamsAsync(_streamCatalog, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Also when a stream could not be saved: nobody else closes the browser.
+            await CloseBrowserAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task SaveStreamsAsync(IStreamCatalog catalog, CancellationToken ct)
+    {
+        foreach (var listener in _listeners)
+        {
+            await listener.DetachAsync(ct).ConfigureAwait(false);
+            foreach (var stream in listener.GetPendingStreams())
             {
-                await listener.DetachAsync(ct).ConfigureAwait(false);
-                foreach (var stream in listener.GetPendingStreams())
-                {
-                    await _streamCatalog.SaveStreamAsync(stream, ct).ConfigureAwait(false);
-                }
+                // A listener does not know the session, and the catalog refuses a stream of an unknown one.
+                await catalog.SaveStreamAsync(stream with { SessionId = SessionId }, ct).ConfigureAwait(false);
             }
         }
+    }
 
+    private async Task CloseBrowserAsync()
+    {
         if (_cdpSession is not null)
         {
             await _cdpSession.DisposeAsync().ConfigureAwait(false);

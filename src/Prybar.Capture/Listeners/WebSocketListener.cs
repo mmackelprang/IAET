@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
@@ -10,7 +9,9 @@ namespace Prybar.Capture.Listeners;
 public sealed class WebSocketListener : IProtocolListener
 {
     private readonly StreamCaptureOptions _options;
-    private readonly ConcurrentDictionary<string, WebSocketState> _connections = new();
+    /// <summary>Playwright raises events on its own threads, also while the streams are being saved.</summary>
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, WebSocketState> _connections = [];
     private readonly List<IDisposable> _subscriptions = [];
     private Guid _sessionId;
 
@@ -114,7 +115,8 @@ public sealed class WebSocketListener : IProtocolListener
             Url: url,
             StartedAt: DateTimeOffset.UtcNow,
             Frames: _options.CaptureSamples ? [] : null);
-        _connections[requestId] = state;
+        lock (_gate)
+            _connections[requestId] = state;
     }
 
     public void HandleWebSocketFrameReceived(string requestId, string payloadData, bool isBinary)
@@ -131,54 +133,64 @@ public sealed class WebSocketListener : IProtocolListener
 
     public void HandleWebSocketClosed(string requestId)
     {
-        if (_connections.TryGetValue(requestId, out var state))
+        lock (_gate)
         {
-            _connections[requestId] = state with { EndedAt = DateTimeOffset.UtcNow };
+            if (_connections.TryGetValue(requestId, out var state))
+                _connections[requestId] = state with { EndedAt = DateTimeOffset.UtcNow };
         }
     }
 
     public IReadOnlyList<CapturedStream> GetPendingStreams()
     {
-        return _connections.Values.Select(s => new CapturedStream
-        {
-            Id = s.Id,
-            SessionId = s.SessionId,
-            Protocol = StreamProtocol.WebSocket,
-            Url = s.Url,
-            StartedAt = s.StartedAt,
-            EndedAt = s.EndedAt,
-            Metadata = new StreamMetadata(new Dictionary<string, string>
-            {
-                ["frameCount"] = s.FrameCount.ToString(CultureInfo.InvariantCulture),
-            }),
-            Frames = s.Frames is not null ? s.Frames.AsReadOnly() : null,
-        }).ToList();
+        lock (_gate)
+            return _connections.Values.Select(Describe).ToList();
     }
+
+    private static CapturedStream Describe(WebSocketState s) => new()
+    {
+        Id = s.Id,
+        SessionId = s.SessionId,
+        Protocol = StreamProtocol.WebSocket,
+        Url = s.Url,
+        StartedAt = s.StartedAt,
+        EndedAt = s.EndedAt,
+        Metadata = new StreamMetadata(new Dictionary<string, string>
+        {
+            ["frameCount"] = s.FrameCount.ToString(CultureInfo.InvariantCulture),
+        }),
+        // A copy, because messages go on arriving.
+        Frames = s.Frames?.ToList(),
+    };
 
     private void RecordFrame(string requestId, string payloadData, bool isBinary, StreamFrameDirection direction)
     {
-        if (!_connections.TryGetValue(requestId, out var state))
+        lock (_gate)
         {
-            return;
-        }
+            if (!_connections.TryGetValue(requestId, out var state))
+                return;
 
-        var newCount = state.FrameCount + 1;
-        var updatedState = state with { FrameCount = newCount };
-
-        if (_options.CaptureSamples && state.Frames is not null && state.FrameCount < _options.MaxFramesPerConnection)
-        {
-            var frame = new StreamFrame
+            if (state.Frames is not null && state.FrameCount < _options.MaxFramesPerConnection)
             {
-                Timestamp = DateTimeOffset.UtcNow,
-                Direction = direction,
-                TextPayload = isBinary ? null : payloadData,
-                BinaryPayload = isBinary ? Encoding.UTF8.GetBytes(payloadData) : null,
-                SizeBytes = payloadData.Length,
-            };
-            state.Frames.Add(frame);
-        }
+                var binary = isBinary ? Decode(payloadData) : null;
+                state.Frames.Add(new StreamFrame
+                {
+                    Timestamp = DateTimeOffset.UtcNow,
+                    Direction = direction,
+                    TextPayload = isBinary ? null : payloadData,
+                    BinaryPayload = binary,
+                    SizeBytes = binary?.Length ?? Encoding.UTF8.GetByteCount(payloadData),
+                });
+            }
 
-        _connections[requestId] = updatedState;
+            _connections[requestId] = state with { FrameCount = state.FrameCount + 1 };
+        }
+    }
+
+    /// <summary>The browser reports a binary message as Base64. Anything else is kept as it came.</summary>
+    private static byte[] Decode(string payload)
+    {
+        var bytes = new byte[payload.Length];
+        return Convert.TryFromBase64String(payload, bytes, out var length) ? bytes[..length] : Encoding.UTF8.GetBytes(payload);
     }
 
     private sealed record WebSocketState(
