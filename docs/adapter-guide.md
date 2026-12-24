@@ -20,8 +20,8 @@ public sealed record EndpointDescriptor(
 ## What to use today
 
 - **Names and notes for endpoints:** write them to `knowledge/endpoints.json` of the project. The dashboard and the agents read them from there.
-- **A new kind of stream:** implement `IProtocolListener` and add it to the list in `CaptureCommand`. See [Prybar.Capture](../src/Prybar.Capture/README.md).
-- **Sign-in for a replay:** register an `IReplayAuthProvider`. See [Prybar.Replay](../src/Prybar.Replay/README.md).
+- **A new kind of stream:** implement `IProtocolListener` and add it to the lists in `CaptureCommand` and `InvestigateCommand`. See [Prybar.Capture](../src/Prybar.Capture/README.md).
+- **Sign-in for a replay:** register an `IReplayAuthProvider`, in `Program.cs` for `prybar replay` and in `ExplorerApp` for the Replay button of `prybar explore`. See [Prybar.Replay](../src/Prybar.Replay/README.md).
 
 ## What is missing to connect it
 

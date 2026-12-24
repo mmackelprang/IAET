@@ -102,6 +102,7 @@ DependencyGraph · ConfidenceAnnotator"]
     Core --> Specification
     Native --> Specification
     Export --> Specification
+    Core --> Cli
     Capture --> Cli
     Catalog --> Cli
     Schema --> Cli
@@ -210,7 +211,7 @@ data flow (prybar apk)"]
 ## Design Decisions
 
 ### Dependency inversion via Prybar.Core
-Every library depends on `Prybar.Core` and gets services of others through its interfaces. Some also use another library directly, as the diagram shows: `Prybar.Export` builds on the catalog, the schemas and the native findings, and `Prybar.Specification` on the export for its redaction. There are no cycles. The CLI is the only composition root. `ExplorerApp` builds its own web host.
+Every library depends on `Prybar.Core` and gets services of others through its interfaces. Some also use another library directly, as the diagram shows: `Prybar.Export` builds on the catalog, the schemas and the native findings, and `Prybar.Specification` on the export for its redaction. There are no cycles. Services are put together in two places: `Program.cs` for the commands, and `ExplorerApp` for the web host of `prybar explore`.
 
 Some parts are built and tested, but no command uses them yet. The [developer guide](developer-guide.md#built-but-not-connected) lists them.
 

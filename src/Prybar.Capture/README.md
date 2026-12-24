@@ -90,7 +90,7 @@ public sealed class MyCustomListener : IProtocolListener
 }
 ```
 
-Add your listener to the list in `CaptureCommand` (`Prybar.Cli`). Registering it in DI has no effect.
+Add your listener to the lists in `CaptureCommand` and `InvestigateCommand` (`Prybar.Cli`). Registering it in DI has no effect.
 
 ## RequestSanitizer
 

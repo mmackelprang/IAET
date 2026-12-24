@@ -69,7 +69,7 @@ prybar --version
 | **Web capture (Playwright)** | Chromium | Latest | Browser automation for `prybar capture` | `npx playwright install chromium` |
 | **Web capture (Extension)** | Chrome | Latest | Manual capture via Prybar browser extension | Load `extensions/prybar-capture/dist` in Chrome |
 | **Android APK decompile** | **jadx** | 1.5+ | Decompile DEX → Java source | [github.com/skylot/jadx/releases](https://github.com/skylot/jadx/releases) or `brew install jadx` / `scoop install jadx` / `choco install jadx` |
-| **Android APK resources** | **apktool** (optional) | 2.9+ | Only for your own use. Prybar does not run it; jadx decodes the manifest and resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
+| **Android APK resources** | **apktool** (optional) | 2.9+ | jadx decodes the manifest and resources already. Prybar does not run apktool, but reads its output first when you put it in `apk/resources/` | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
 | **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
@@ -245,9 +245,11 @@ This traces shared values across endpoints and streams (e.g., an ID returned by 
 
 ```bash
 prybar replay run --request-id <guid>
-prybar replay run --request-id <guid> --dry-run
+prybar replay run --request-id <guid> --dry-run   # sends nothing
 prybar replay batch --session-id <guid>
 ```
+
+No command prints the ID of a request. The page of an endpoint in `prybar explore` has a **Replay** button that needs none, and `http://localhost:9200/api/sessions/<session-id>/endpoints/<signature>/requests` lists the requests with their IDs.
 
 **Export session data:**
 
@@ -1090,7 +1092,7 @@ prybar capture start    --target <name> --url <url> --session <name>
 prybar capture run      --recipe <path.ts> --session <name>   # prints the command for the recipe; run it yourself
 ```
 
-> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE.
+> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE. `prybar investigate` has the same defect and no such option: import a capture from the extension instead.
 
 ### `prybar import`
 
@@ -1449,7 +1451,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       app.apk
       mapping.txt
       decompiled/              <- jadx Java output
-      resources/               <- manifest and resources, decoded by jadx
+      resources/               <- optional: your own apktool output, read before the resources from jadx (decompiled/resources/)
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
       app-binaries/            <- copies of the files analyzed with --app
@@ -1559,7 +1561,7 @@ Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects 
 | Protocol | Value | Browser Extension | Playwright Capture |
 |----------|-------|-------------------|-------------------|
 | WebSocket | `WebSocket` | Yes | Yes |
-| Server-Sent Events | `ServerSentEvents` | Yes | Yes |
+| Server-Sent Events | `ServerSentEvents` | Yes (`message` events) | Address only, no events |
 | WebRTC | `WebRtc` | Yes (SDP/ICE) | Yes |
 | HLS media segments | `HlsStream` | No | Yes |
 | MPEG-DASH segments | `DashStream` | No | Yes |

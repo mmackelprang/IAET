@@ -22,7 +22,7 @@ To try your build as the global tool, run `bash scripts/install.sh` or `pwsh scr
 | Folder | Content |
 |---|---|
 | `src/Prybar.Core` | Interfaces, models and small helpers. No NuGet packages |
-| `src/Prybar.Cli` | The `prybar` command. The only place where services are put together (`Program.cs`) |
+| `src/Prybar.Cli` | The `prybar` command. `Program.cs` puts the services of the commands together. `ExplorerApp` in `Prybar.Explorer` does it for `prybar explore`: register a service in both when both need it |
 | `src/Prybar.*` | One library for each task. Each has a README with its main types |
 | `tests/Prybar.*.Tests` | One xUnit project for each library, and `tests/Shared` |
 | `agents/` | Instructions for the agents in Claude Code. They are text, not code |
@@ -43,7 +43,7 @@ These have tests, but no command uses them. Do not promise them to users, and co
 | `CookieCollector`, `StorageScanner` | No command uses them |
 | `CoverageReportGenerator`, `HumanActionItemsGenerator`, `SecretsAuditGenerator` in `Prybar.Export` | No command uses them |
 | `GraphQlExtractor`, `ConfigExtractor` in `Prybar.JsAnalysis`, `ApktoolRunner` and `ProtoFieldMapper` in `Prybar.Android` | No command uses them. `JsonSchemaInferrer` can take field names from `ProtoFieldMapper`, but nobody passes them, nor the path of the endpoint |
-| Your own `IProtocolListener` | Registering it has no effect: `CaptureCommand` has a fixed list. Add it there |
+| Your own `IProtocolListener` | Registering it has no effect: `CaptureCommand` and `InvestigateCommand` each have a fixed list. Add it to both |
 
 ## Adding a command
 

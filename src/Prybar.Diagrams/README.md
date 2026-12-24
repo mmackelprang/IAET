@@ -10,4 +10,5 @@ Mermaid diagrams as text. Each generator is a static class.
 | `SequenceDiagramGenerator`, `StateMachineDiagramGenerator`, `DependencyGraphDiagramGenerator`, `DataFlowMapGenerator` | Requests in order, states, dependencies, data flow | No command yet |
 | `ConfidenceAnnotator` | Marks how certain a part of a diagram is | No command yet |
 
-The other diagrams of an investigation are written by the agent `agents/diagram-generator.md`.
+`prybar apk analyze` and `prybar native analyze` write two more (`api-architecture.mmd`, `jni-bridge.mmd`) with code of their own in
+`Prybar.Cli`. The other diagrams of an investigation are written by the agent `agents/diagram-generator.md`.
