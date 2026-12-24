@@ -4,36 +4,34 @@
 
 ## Commands
 
-| Command | Description |
+| Commands | What for |
 |---|---|
-| `prybar capture start` | Launch a Playwright browser, record HTTP traffic, persist to catalog |
-| `prybar catalog sessions` | List all capture sessions with request counts |
-| `prybar catalog endpoints` | List deduplicated endpoints observed in a session |
+| `capture`, `crawl`, `import` | Get traffic into the catalog |
+| `catalog`, `streams`, `schema`, `replay`, `analyze`, `cookies` | Look at it and analyze it |
+| `apk`, `native` | Android apps, native and .NET programs, whole applications |
+| `spec` | Specification of one program, with the answers of its owner |
+| `export`, `dashboard`, `explore` | Documents, clients, prompts and web pages |
+| `project`, `round`, `secrets`, `investigate`, `doctor` | Projects, their secrets, a guided start, a check of the tools |
 
-Each command handler receives its dependencies through the DI `IServiceProvider` and creates a scoped service lifetime per invocation.
+`prybar <command> --help` and the [user guide](../../docs/user-guide.md) have all options.
+
+Each command is a static class in `Commands/` with `Create(IServiceProvider)`. It creates a scope of its own for each run. `CliRunner` checks that the project exists, prints an expected error (`CliException` and errors of files, network and catalog) as one line, and ends with exit code 1. How to add a command: [developer guide](../../docs/developer-guide.md#adding-a-command).
 
 ## DI Host Builder
 
 `Program.cs` builds a `Microsoft.Extensions.Hosting` host with:
 
-- **Serilog** — console + rolling-file sink (writes to `logs/prybar-<date>.log`)
-- **`AddPrybarCapture()`** — registers `ICaptureSessionFactory` and Playwright services
-- **`AddPrybarCatalog(connectionString)`** — registers `CatalogDbContext` and `IEndpointCatalog`
-- **Configuration** — `Prybar:DatabasePath` setting (default: `catalog.db` in the working directory)
+- **Serilog**: standard error, and a file for each day (`logs/prybar-<date>.log` in the working directory)
+- **`AddPrybar...()`** of each library that a command uses. The project folder is `.prybar-projects`, or `.iaet-projects` when only that exists
+- **Configuration**: `Prybar:DatabasePath` (default: `catalog.db` in the working directory). `Iaet:DatabasePath` still works
+
+Arguments are not passed to the host, because an answer such as `contentRoot=x` would otherwise change a setting.
 
 ## Tool Installation
 
-Pack and install locally during development:
-
 ```bash
-pwsh scripts/build.ps1 -Target pack
-dotnet tool install -g prybar --add-source artifacts/
+bash scripts/install.sh      # Linux / macOS / Git Bash
+pwsh scripts/install.ps1     # Windows PowerShell
 ```
 
-Install from NuGet (once published):
-
-```bash
-dotnet tool install -g prybar
-```
-
-The package name and tool command are both `prybar`. The tool targets `net10.0` and ships a self-contained executable on supported platforms.
+The package is `Prybar.Cli`, the command `prybar`. It is not on NuGet. The tool needs the .NET 10 runtime. The version is always 0.1.0, so the scripts remove the old build before they install the new one.

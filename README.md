@@ -125,11 +125,11 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Evidence contract** — findings carry `observation | derivation | inference | unknown`, provider, artifact SHA-256, location, confidence and limitations; open questions are tracked in `knowledge/unknowns.json`
 - **Environment check** — `prybar doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword, ilspycmd and Ghidra and lists which capabilities each unlocks
 - **BLE device analysis** — service/characteristic UUID discovery from decompiled source, L2CAP dynamic channel parsing for non-GATT devices, BLE data flow tracing (characteristic to UI mapping), HCI snoop log import for runtime correlation
-- **Protocol analysis** — SipAnalyzer for SIP-over-WebSocket signaling, WebRTC session reconstruction from SDP/ICE, protojson field name inference (Deep Field Resolver with endpoint context and APK source)
-- **Cross-endpoint correlation** — value tracing across endpoints and streams to resolve protojson field names and discover data dependencies
+- **Protocol analysis**: field names for protojson, guessed from the values. A library for SIP, WebRTC and WebSocket streams is there too, but no command uses it yet
+- **Cross-endpoint correlation** — value tracing across endpoints and streams to find data dependencies and the meaning of protojson fields
 - **Agent investigation system** — autonomous multi-round investigation with 14 Claude Code agents including APK Analyzer, Native Analyzer, Spec Writer, Spec Critic, API Expert, and Lead Investigator with autonomous coordinator mode
 - **SQLite endpoint catalog** — persistent storage with automatic deduplication and observation counting
-- **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson with ProtoFieldMapper for name recovery from decompiled APK source
+- **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson
 - **HTTP replay** — field-level JSON diff, pluggable auth provider, rate limiting, Polly retry + circuit breaker, dry-run mode
 - **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, hybrid or native), native-report, specification of a program
 - **Dynamic dashboard** — `prybar explore --db catalog.db --projects .prybar-projects` serves a live SPA with project selection, Native and Report tabs, Swagger UI, and next-steps recommendations. Without a capture database it shows project data only
@@ -140,7 +140,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Secrets management** — per-project `.env.prybar` file; never committed to git
 - **Semi-autonomous crawler**: follows the first link on each page, with configurable depth, blacklists, and TypeScript recipe execution
 - **Cookie analysis** — lifecycle tracking, rotation detection, expiry warnings across snapshots
-- **Diagrams** — Mermaid sequence, data flow, state machine, dependency graph, and confidence-annotated diagrams
+- **Diagrams**: Mermaid. `prybar apk` draws data flows, and the Diagram Generator agent writes sequence, state and dependency diagrams
 
 ---
 
@@ -260,7 +260,7 @@ prybar
 
 ## Architecture
 
-See **[docs/architecture.md](docs/architecture.md)** for the full dependency diagram and data flow.
+See **[docs/architecture.md](docs/architecture.md)** for the full dependency diagram, the data flow and the reasons behind the design.
 
 ---
 
@@ -289,6 +289,8 @@ pwsh scripts/build.ps1 -Target pack
 ```
 
 Artifacts are written to `artifacts/`.
+
+The **[developer guide](docs/developer-guide.md)** says where things are, how to add a command, an export or a tool, and which parts are not connected yet.
 
 ---
 

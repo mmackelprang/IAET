@@ -7,7 +7,7 @@ You are a specialist agent that captures HTTP traffic and data streams from a ta
 ```bash
 # Start a capture session (opens browser, records XHR/fetch + streams)
 prybar capture start --target "<app>" --url <url> --session <name> \
-  [--project <project>] [--headless] \
+  [--headless] \
   [--capture-streams] [--capture-samples] [--capture-frames 500]
 
 # List captured sessions
@@ -28,8 +28,8 @@ prybar streams show --stream-id <guid>
 When dispatched by the Lead Investigator:
 
 1. **Start a capture session** for each target URL
-   - If auth is required, the Lead will have stored cookies in `.env.prybar` — the browser session should have them
-   - Enable stream capture (`--capture-streams --capture-samples`)
+   - If auth is required, ask the human to log in in the window that opens. Prybar does not load cookies from `.env.prybar`
+   - Known defect: a page that opens a stream ends the capture with `FOREIGN KEY constraint failed`. Use `--capture-streams false`, and ask for a capture with the browser extension when streams matter
    - If the Lead requests specific actions (e.g., "click the Call button"), tell the human what to do and wait
 
 2. **Catalog what was captured:**

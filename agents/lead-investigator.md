@@ -20,7 +20,7 @@ When given a URL like `https://voice.google.com`:
 1. **Create the project**: `prybar project create --name <slug> --url <url> --auth-required`
 2. **Ask**: "Does this app require login? If so, I'll need you to capture traffic after logging in."
 3. **Guide the capture**: Tell the human to:
-   - Load the Prybar browser extension in Chrome (`extensions/prybar-capture/dist`)
+   - Load the Prybar browser extension in Chrome (`extensions/prybar-capture/dist`, after `npm install` and `npm run build` in `extensions/prybar-capture`)
    - Navigate to the URL, log in if needed
    - Start recording, browse the app, then export
 4. **Import the capture**: `prybar import --file <path> --project <name>`
@@ -159,8 +159,8 @@ prybar project rerun --name <project>            # Re-enable for further investi
 ### Capture & Import
 ```
 prybar capture start --target <name> --url <url> --session <name> [--headless] [--capture-streams] [--capture-samples] [--capture-duration <sec>] [--capture-frames]
-prybar capture run --recipe <path.ts> --session <name>
-prybar import <file.prybar.json>                   # Import captures into catalog
+prybar capture run --recipe <path.ts> --session <name>   # only prints the command for the recipe
+prybar import --file <file.prybar.json> [--project <name>]   # Import captures into catalog
 ```
 
 ### Catalog & Schema
@@ -171,7 +171,7 @@ prybar streams list --session-id <guid>
 prybar streams show --stream-id <guid>
 prybar streams frames --stream-id <guid>
 prybar schema infer --session-id <guid> --endpoint <sig>
-prybar schema show --session-id <guid> --endpoint <sig>
+prybar schema show --session-id <guid> --endpoint <sig> --format <json|csharp|openapi>
 ```
 
 ### Replay
@@ -304,7 +304,7 @@ The Lead Investigator must request human action when the tooling cannot proceed 
 - When initial automated capture misses authenticated endpoints
 - When the target uses complex auth flows (OAuth, SAML, MFA)
 - When WebSocket or SSE streams need manual interaction to trigger
-- **Request:** "Please open the target in Chrome with DevTools Network tab recording, perform `<specific actions>`, then export the HAR file."
+- **Request:** "Please record with the Prybar extension: click Start, perform `<specific actions>`, click Stop, then Export .prybar.json, and tell me where the file is." Prybar cannot import HAR files.
 
 ### When to Ask for Device Interaction (BLE Projects)
 - When the protocol state machine has gaps
@@ -363,7 +363,7 @@ Agent tool:
 2. **Merge into knowledge base:**
    - Update `.prybar-projects/<project>/knowledge/endpoints.json` with new discoveries
    - Update `cookies.json`, `protocols.json`, `dependencies.json` as appropriate
-3. **Write round findings** to `.prybar-projects/<project>/rounds/{NNN}-round/findings.json`
+3. **Write round findings** to `.prybar-projects/<project>/rounds/{NNN}-round/findings-<agent>.json`, one file for each agent
 4. **Update project state:**
    ```bash
    # Increment round counter (read project.json, update, write back)

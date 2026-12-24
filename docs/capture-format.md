@@ -74,9 +74,9 @@ Each element represents one completed HTTP exchange:
 
 ---
 
-## Streams Array (Phase 2)
+## Streams Array
 
-The `streams` array is reserved for Phase 2 data-stream capture. Consumers reading a v1.0 file SHOULD ignore unknown fields and MAY treat an absent or empty `streams` array as equivalent.
+The `streams` array is optional. Prybar imports it together with the requests. An absent and an empty array mean the same. Consumers should ignore fields that they do not know.
 
 Each element represents one data-stream channel:
 
@@ -114,4 +114,4 @@ Files from before the rename from IAET are named `*.iaet.json` and have `iaetVer
 
 ## Versioning
 
-If the format evolves, `prybarVersion` will be incremented. Prybar importers SHOULD warn (but not fail) when reading a file whose `prybarVersion` is newer than the importer supports. Future versions will be additive where possible.
+If the format evolves, `prybarVersion` will be incremented. The importer does not check it at present, so a newer file is read without a warning. Future versions will be additive where possible.

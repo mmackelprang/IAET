@@ -69,7 +69,7 @@ prybar --version
 | **Web capture (Playwright)** | Chromium | Latest | Browser automation for `prybar capture` | `npx playwright install chromium` |
 | **Web capture (Extension)** | Chrome | Latest | Manual capture via Prybar browser extension | Load `extensions/prybar-capture/dist` in Chrome |
 | **Android APK decompile** | **jadx** | 1.5+ | Decompile DEX → Java source | [github.com/skylot/jadx/releases](https://github.com/skylot/jadx/releases) or `brew install jadx` / `scoop install jadx` / `choco install jadx` |
-| **Android APK resources** | **apktool** | 2.9+ | Decode AndroidManifest.xml, resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
+| **Android APK resources** | **apktool** (optional) | 2.9+ | Only for your own use. Prybar does not run it; jadx decodes the manifest and resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
 | **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
@@ -89,7 +89,7 @@ Run `prybar doctor` at any time to see which of these tools Prybar can find and 
 
 > **"some methods could not be decompiled":** jadx reports this for most real apps. The rest of the source was written and analysis can continue; treat missing code as unknown, not absent.
 
-**Future analysis types (not yet implemented):**
+**More analysis types and their state:**
 
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
@@ -152,6 +152,8 @@ prybar project create --name my-target --url https://example.com --auth-required
 
 ### Step 2: Install the Browser Extension
 
+First build it: run `npm install` and `npm run build` in `extensions/prybar-capture`. Without that, `dist` is not complete and Chrome refuses it.
+
 1. Open Chrome and navigate to `chrome://extensions`
 2. Enable **Developer mode** (toggle in the top-right)
 3. Click **Load unpacked**
@@ -163,21 +165,21 @@ The Prybar Capture icon appears in the toolbar. Click it to open the popup.
 
 | Signal | Details |
 |--------|---------|
-| HTTP (fetch/XHR) | Full request/response headers and bodies, timing |
-| WebSocket | All frames (text and binary) with direction and timestamps |
+| HTTP (fetch/XHR) | Headers, timing, and bodies that are text. Of responses, only text, JSON and JavaScript are kept; for a form or a binary request body there is only a marker |
+| WebSocket | All frames with direction and timestamps. Of a binary frame, only the size |
 | WebRTC | SDP offers/answers, ICE candidates, connection state |
-| SSE | Event stream with event types and data payloads |
+| SSE | Data of events without a name of their own (`message`). Named events are missing |
 
 The extension captures up to 10,000 requests per session and up to 1,000 WebSocket frames per connection.
 
 ### Step 3: Capture Traffic
 
 1. Click the Prybar icon in Chrome
-2. Enter a **session name** (e.g., `homepage-2026-03-31`) and the **target application** name
-3. Click **Start Recording**
+2. Enter a **session name** (e.g., `homepage-2026-03-31`). The target application is stored as `unknown`
+3. Click **Start**
 4. Browse the target application normally — log in, navigate features, trigger API calls
-5. When done, click **Stop Recording**
-6. Click **Export** to download the `.prybar.json` file
+5. When done, click **Stop**
+6. Click **Export .prybar.json** to download the `.prybar.json` file
 
 ### Step 4: Import the Capture
 
@@ -199,7 +201,7 @@ Importing the same capture again is safe: requests and streams that are already 
 prybar import --listen --port 7474
 ```
 
-The extension's **Send to Prybar** button posts captures directly to this listener.
+The extension's **POST** button sends the capture directly to this listener. The address is already in the field above it.
 
 ### Step 5: Analyze and Generate Reports
 
@@ -227,7 +229,7 @@ prybar schema show --session-id <guid> --endpoint "GET /api/users" --format csha
 prybar schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
 ```
 
-Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), Prybar detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
+Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), Prybar detects this automatically. The Deep Field Resolver guesses field names from the values. Check them before you rely on them.
 
 An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Samples of different length do not settle it, because protojson leaves out unset fields at the end. Compare the samples instead: in protojson each position keeps its meaning, in a list it does not. `export openapi` writes all schema warnings as `x-prybar-warnings`, `export csharp` as comments, and `export client-prompt` and `export report` next to the type. Object keys that look like data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them, and a warning says how many there were. If their values have different types, the schema names no type. `export openapi` and `export csharp` also say how many query parameter or form field names they left out because these had no value or looked like captured data.
 
@@ -237,7 +239,7 @@ An array of values of one type, such as `["a","b","c"]`, can be protojson or an 
 prybar analyze correlate --project my-target --session-id <guid>
 ```
 
-This traces shared values across endpoints and streams (e.g., an ID returned by one endpoint appears as a parameter in another). Results are written to `knowledge/correlations.json` and used to improve protojson field name resolution.
+This traces shared values across endpoints and streams (e.g., an ID returned by one endpoint appears as a parameter in another). Results are written to `knowledge/correlations.json`. They are for you and the agents to read: no other command uses them.
 
 **Replay requests to test for changes:**
 
@@ -273,7 +275,7 @@ prybar export smart-client-prompt --project my-target
 prybar export smart-client-prompt --project my-target --language Python
 ```
 
-The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
+The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, dependencies, BLE profiles) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
 
 ### Step 6: View the Dashboard
 
@@ -283,13 +285,10 @@ The smart-client-prompt reads the project's knowledge directory (endpoints, prot
 prybar explore --db catalog.db --projects .prybar-projects
 ```
 
-This starts a local web server at `http://localhost:9200` with a thin SPA that provides:
+This starts a local web server with two parts:
 
-- Project selector with live data from the catalog database and `.prybar-projects/` directory
-- API endpoint table with methods, paths, and observation counts
-- Stream summary (WebSocket, SSE, WebRTC)
-- Embedded Swagger UI for generated OpenAPI specs
-- Next-steps recommendations based on coverage gaps
+- `http://localhost:9200/` lists the capture sessions. Each has its endpoints, requests, schemas and streams
+- `http://localhost:9200/dashboard` shows a project: diagrams, narrative, report, native code, knowledge files, the OpenAPI document in Swagger UI, the client prompt, and next steps. A tab appears when there is something to show. The next steps look at which files exist, not at how much of the API was covered
 
 Add `--port 8080` to change the listening port.
 
@@ -350,10 +349,10 @@ prybar apk analyze --project my-app
 
 This extracts:
 
-- **API endpoints** — Retrofit annotations (`@GET`, `@POST`, etc.), OkHttp builder patterns, URL string literals
+- **API endpoints** — Retrofit annotations (`@GET`, `@POST`, etc.) and URL string literals
 - **Auth patterns** — API key constants, Google API keys (`AIza...`), `addHeader("Authorization", ...)` patterns
 - **Manifest info** — package name, version, minSdk, targetSdk, declared permissions
-- **Exported components** — services, receivers, and providers accessible to other apps
+- **Exported components** — services and receivers accessible to other apps
 - **Network security config** — cleartext traffic policy, certificate pinning domains
 
 **With network data flow tracing:**
@@ -368,6 +367,8 @@ Analysis writes to `.prybar-projects/my-app/knowledge/`:
 - `endpoints.json` — API surface extracted from source
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
+- `auth.json` — where likely credentials are, without their values
+- `network-data-flows.json` — with `--trace-dataflow`
 
 If these files already exist, new results are merged into them. These rules apply:
 
@@ -400,17 +401,7 @@ prybar native search   --project my-app --query frequency          # exports, im
 prybar native function --project my-app --name Java_com_example_NativeBridge_setFrequency   # dossier + pseudocode
 ```
 
-### Step 4: ProtoFieldMapper (for protobuf/protojson APIs)
-
-If the APK uses Protocol Buffers (common in Google apps), the `apk analyze` step also runs the **ProtoFieldMapper**, which:
-
-1. Scans decompiled Java source for `.proto`-generated classes
-2. Extracts field names, numbers, and types from the generated code
-3. Maps these against protojson responses captured at runtime to replace positional array indices with meaningful field names
-
-The mapper results feed into the schema inference pipeline automatically.
-
-### Step 5: Combine with Network Capture (Optional)
+### Step 4: Combine with Network Capture (Optional)
 
 For a complete picture, capture live traffic and correlate with static findings:
 
@@ -419,9 +410,9 @@ prybar import --file runtime-capture.prybar.json --project my-app
 prybar analyze correlate --project my-app --session-id <guid>
 ```
 
-APK-only endpoints (in `knowledge/endpoints.json` but not in the catalog) are flagged as "unobserved — needs runtime capture."
+To see which endpoints of the app were never observed, compare `knowledge/endpoints.json` with `prybar catalog endpoints`. No command does this for you.
 
-### Step 6: View the Dashboard
+### Step 5: View the Dashboard
 
 ```bash
 prybar explore --db catalog.db --projects .prybar-projects
@@ -467,7 +458,6 @@ This scans decompiled Java source for:
 - **Service UUIDs** — `BluetoothGattService` references, UUID constants
 - **Characteristic UUIDs** — read/write/notify characteristics
 - **GATT profile documentation** — maps discovered UUIDs to known Bluetooth SIG profiles
-- **Command/response protocols** — byte array patterns in `writeCharacteristic` calls
 
 **With data flow tracing:**
 
@@ -479,7 +469,7 @@ The `--trace-dataflow` flag traces BLE characteristic values through callback ch
 
 ### Step 5: L2CAP Dynamic Channel Parsing
 
-Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. Prybar's L2CAP parser handles these non-GATT devices by extracting protocol frames from HCI snoop logs.
+Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. Prybar looks for protocol frames of such devices in HCI snoop logs. At present it only knows frames that begin with the byte `0xAB`; for other devices it finds none.
 
 This happens automatically during HCI log import (Step 6) when L2CAP dynamic channels are detected.
 
@@ -496,10 +486,8 @@ prybar apk ble --project my-device --hci-log btsnoop_hci.log
 ```
 
 This imports the HCI log and:
-- Correlates runtime GATT operations with statically discovered services/characteristics
-- Parses L2CAP dynamic channel frames for non-GATT data transfer
-- Identifies command/response patterns from actual byte sequences
-- Validates the BLE profile against real device communication
+- Lists the GATT operations of the log next to the services and characteristics from the code. It cannot say yet which operation belongs to which UUID, so they are reported as unmatched
+- Extracts L2CAP frames that begin with `0xAB`
 
 Results are written to `knowledge/bluetooth.json`.
 
@@ -623,7 +611,7 @@ prybar secrets set --project my-target --key CSRF_TOKEN --value "..."
 
 When coverage is sufficient, the Lead dispatches:
 
-1. **Diagram Generator** — Mermaid sequence, data flow, state machine, and dependency diagrams in `output/`
+1. **Diagram Generator** — Mermaid sequence, data flow, state machine, and dependency diagrams in `output/diagrams/`
 2. **Report Assembler** — all export formats in `output/`
 3. **Smart client prompt** — `prybar export smart-client-prompt --project <name>`
 
@@ -707,7 +695,7 @@ prybar export native-report --project sdr
 
 This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
 
-Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted, and neither is the **Native** tab of the Explorer.
+Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted. The **Native** tab of the Explorer hides the same values as the report.
 
 ### Step 4: Look Closer
 
@@ -951,12 +939,14 @@ Everything about your program stays in `.prybar-projects/shop-fill/`, which git 
 
 ### Installing
 
+First build it: run `npm install` and `npm run build` in `extensions/prybar-capture`. Without that, `dist` is not complete and Chrome refuses it.
+
 1. Navigate to `chrome://extensions` in Chrome
 2. Enable **Developer mode**
 3. Click **Load unpacked**
 4. Select `extensions/prybar-capture/dist`
 
-To rebuild after making changes:
+Run the same two commands again after you changed something:
 
 ```bash
 cd extensions/prybar-capture
@@ -968,11 +958,11 @@ npm run build
 
 | Type | Implementation | Notes |
 |------|---------------|-------|
-| HTTP fetch | `window.fetch` wrapper in inject.ts | Full headers and body |
-| HTTP XHR | `XMLHttpRequest` wrapper in inject.ts | Full headers and body |
-| WebSocket | `WebSocket` wrapper in inject.ts | Text and binary frames; binary encoded as base64 |
+| HTTP fetch | `window.fetch` wrapper in inject.ts | Headers, and bodies that are text |
+| HTTP XHR | `XMLHttpRequest` wrapper in inject.ts | Headers, and bodies that are text |
+| WebSocket | `WebSocket` wrapper in inject.ts | Text frames, and the size of binary frames |
 | WebRTC | `RTCPeerConnection` wrapper in inject.ts | SDP offers/answers, ICE candidates |
-| SSE | `EventSource` wrapper in inject.ts | Event type and data per event |
+| SSE | `EventSource` wrapper in inject.ts | Data of `message` events. Named events are missing |
 
 **Limits:**
 - Maximum 10,000 requests per session
@@ -981,11 +971,11 @@ npm run build
 ### Exporting Captures
 
 **Export as file:**
-- Click **Export** in the popup — saves a `.prybar.json` file to your downloads folder
+- Click **Export .prybar.json** in the popup — saves a `.prybar.json` file to your downloads folder
 
 **Send directly to Prybar:**
 - Start the import listener: `prybar import --listen --port 7474`
-- Click **Send to Prybar** in the popup — the capture is imported immediately
+- Click **POST** in the popup — the capture is imported immediately
 
 ### The .prybar.json Format
 
@@ -1020,14 +1010,12 @@ prybar explore --db catalog.db --projects .prybar-projects
 prybar explore --db catalog.db --projects .prybar-projects --port 8080
 ```
 
-Opens a local web server at `http://localhost:9200` (default) with:
+Opens a local web server. `http://localhost:9200/` (default port) lists the capture sessions with their endpoints and streams. The dashboard of a project is at `http://localhost:9200/dashboard`:
 
 - **Project selector** — choose any project from the `.prybar-projects/` directory
-- **Endpoint table** — methods, paths, observation counts, schema status
-- **Stream summary** — WebSocket, SSE, WebRTC connections
+- **Diagrams**, **Narrative**, **Knowledge**, **Prompt**: the files of the project
 - **Swagger UI** — embedded OpenAPI spec browser for generated `api.yaml`
-- **Next Steps** — prioritized recommendations for improving coverage
-- **BLE profile** — service/characteristic inventory (for android projects)
+- **Next Steps** — commands to run next, from the files that are there or missing
 - **Report**: the document from `prybar export native-report`
 - **Native**: application files, and for each analyzed file its limitations, exports, imports by library, and searchable functions with pseudocode (shown when the project has native findings)
 
@@ -1099,8 +1087,10 @@ prybar capture start    --target <name> --url <url> --session <name>
                       [--capture-duration <sec>]
                       [--capture-frames <n>]       # max frames per stream (default: 1000)
 
-prybar capture run      --recipe <path.ts> --session <name>
+prybar capture run      --recipe <path.ts> --session <name>   # prints the command for the recipe; run it yourself
 ```
+
+> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE.
 
 ### `prybar import`
 
@@ -1136,10 +1126,8 @@ prybar schema show   --session-id <guid> --endpoint "GET /api/path"
                    --format <json|csharp|openapi>
 ```
 
-Prybar automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from:
-- Value-type heuristics (timestamps, IDs, URLs, etc.)
-- Cross-endpoint correlation (shared values across responses)
-- ProtoFieldMapper (`.proto` field names from decompiled APK source)
+Prybar automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from
+their values: timestamps, IDs, URLs and similar forms. The names are guesses.
 
 ### `prybar replay`
 
@@ -1197,11 +1185,13 @@ Default language is C#. Supported values include C#, Python, Kotlin, TypeScript,
 prybar analyze correlate  --project <name>  --session-id <guid>
 ```
 
-Traces values across endpoints and streams to resolve protojson field names and discover data dependencies. Writes `knowledge/correlations.json`.
+Traces values across endpoints and streams to find data dependencies and what a protojson field can mean. Writes `knowledge/correlations.json`, which no other command reads.
 
 There is one entry for each source position, consumer and context. `matches` counts how often a shared value was found there. `value` is one example for each source position; it is `null` in entries that share the position but not the example.
 
 ### `prybar crawl`
+
+Visits pages and writes a report. Nothing of a crawl goes into the catalog.
 
 ```bash
 prybar crawl --url <url>
@@ -1240,9 +1230,9 @@ prybar apk ble       --project <name>
 **`apk ble`** writes `bluetooth.json` to `.prybar-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID, or one in a file that never mentions GATT, a service or a characteristic. Diagrams and `export smart-client-prompt` do not count these as BLE. If there is nothing better, `export smart-client-prompt` prints how many it left out
 - GATT profile mapping (Bluetooth SIG standard profiles)
-- BLE data flow traces (characteristic → callback → UI mapping)
-- L2CAP dynamic channel protocol frames (from HCI log)
-- Command/response byte patterns
+- L2CAP frames that begin with `0xAB`, and the GATT operations of the log (with `--hci-log`)
+
+With `--trace-dataflow` it also writes `ble-data-flows.json`: characteristic → callback → UI.
 
 Because results are merged, wrong UUIDs from an earlier Prybar version stay in `bluetooth.json`. Delete them by hand, or delete the file and run `apk ble` again.
 
@@ -1429,7 +1419,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
     rounds/
       001-round/
         plan.json              <- Lead Investigator's round plan
-        findings.json          <- merged specialist findings
+        findings-<agent>.json  <- findings of one specialist. `prybar round status` counts these
     knowledge/
       endpoints.json           <- accumulated endpoint inventory
       cookies.json             <- cookie lifecycle summary
@@ -1453,13 +1443,13 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       client.cs                <- typed C# client
       client-prompt.md         <- prompt from one session (export client-prompt)
       smart-client-prompt.md   <- prompt from project knowledge (export smart-client-prompt)
-      diagrams/                <- Mermaid diagrams (PNG + source)
+      diagrams/                <- Mermaid diagrams (.mmd)
       dashboard.html           <- single-project static dashboard
     apk/                       <- android projects only
       app.apk
       mapping.txt
       decompiled/              <- jadx Java output
-      resources/               <- apktool resource output
+      resources/               <- manifest and resources, decoded by jadx
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
       app-binaries/            <- copies of the files analyzed with --app
@@ -1494,13 +1484,14 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
 }
 ```
 
-Status is auto-detected from project contents when running `prybar project status`. Possible values: `created`, `investigating`, `complete`, `archived`.
+Status is auto-detected from project contents when running `prybar project status`. Possible values: `new`, `investigating`, `complete`, `archived`.
 
 ### Secrets Management
 
 Secrets are stored in `.prybar-projects/<name>/.env.prybar` as `KEY=value` pairs, one per line. Prybar's `secrets` commands manage this file.
 
-- The file is added to `.gitignore` automatically when a project is created
+- The file is added to `.gitignore` automatically
+- **Nothing else is added.** `catalog.db`, `captures/`, `knowledge/` and `spec/` hold raw data and what you said. When your folder is a git repository, add `.prybar-projects/` and `catalog.db` to `.gitignore` yourself
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
 - A line break or a space at the end of a value is stored as `KEY=json:"..."`. Files from earlier versions load as before
 - Stored values are removed from all exports, see below. So storing a secret is the way to hide one that Prybar does not recognize
@@ -1576,45 +1567,9 @@ Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects 
 
 ### Protocol Analysis
 
-The `Prybar.ProtocolAnalysis` library provides deep analysis of captured streams:
+`prybar streams show` and `prybar streams frames` print what was captured, and the Protocol Analyzer agent reads it. The library `Prybar.ProtocolAnalysis` can take SIP, SDP, WebRTC and WebSocket streams apart, but no command uses it yet.
 
-- **SipAnalyzer** — parses SIP-over-WebSocket signaling (INVITE, ACK, BYE, PRACK), extracts call metadata, codec negotiation, and SDP session descriptions
-- **WebRTC Session Reconstructor** — reconstructs full WebRTC sessions from SDP offers/answers and ICE candidates, identifies media tracks, DTLS parameters, and TURN/STUN server usage
-- **WebSocket Analyzer** — frame classification, binary protocol detection, message pattern analysis
-- **SDP Parser** — extracts media descriptions, codecs, ICE candidates, DTLS fingerprints
-- **State Machine Builder** — infers protocol state machines from observed message sequences
-
-Add support for new wire formats by implementing `IProtocolListener` and registering it in DI:
-
-```csharp
-public interface IProtocolListener
-{
-    string ProtocolName { get; }
-    StreamProtocol Protocol { get; }
-    bool CanAttach(ICdpSession cdpSession);
-    Task AttachAsync(ICdpSession cdpSession, IStreamCatalog catalog, CancellationToken ct);
-    Task DetachAsync(CancellationToken ct);
-}
-```
-
----
-
-## Writing Target Adapters
-
-`IApiAdapter` lets you attach target-specific enrichment to the generic capture pipeline:
-
-```csharp
-public interface IApiAdapter
-{
-    bool CanHandle(CapturedRequest request);
-    EndpointDescriptor Describe(CapturedRequest request);
-}
-```
-
-- `CanHandle` — return `true` if this adapter recognizes the request (e.g., by host or path prefix)
-- `Describe` — return an `EndpointDescriptor` enriched with operation name, parameter metadata, or auth type gleaned from domain knowledge of that target
-
-Register adapters in DI alongside the core services. The catalog calls `Describe` when a matching adapter is present, storing the richer descriptor alongside the raw request.
+How to extend Prybar, and which parts are not connected yet: [developer guide](developer-guide.md).
 
 ---
 

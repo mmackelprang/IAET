@@ -13,13 +13,9 @@ prybar crawl --url <url> --target "<app>" --session <name> \
   [--headless] [--blacklist "/logout"] [--blacklist "/delete*"] \
   [--exclude-selector ".cookie-banner"] \
   [--output crawl-report.json]
-
-# List sessions (to find crawl session)
-prybar catalog sessions
-
-# List endpoints triggered during crawl
-prybar catalog endpoints --session-id <guid>
 ```
+
+A crawl saves nothing in the catalog. Its result is the report only.
 
 ## Your Job
 

@@ -2,6 +2,8 @@
 
 ## Assembly Dependency Diagram
 
+An arrow goes from a library to the one that uses it.
+
 ```mermaid
 graph TD
     Core["Prybar.Core
@@ -45,10 +47,11 @@ RecursiveProtojsonAnalyzer"]
     ProtocolAnalysis["Prybar.ProtocolAnalysis
 WebSocket · SDP · SIP
 WebRTC session reconstruction
-HLS/DASH · state machines"]
+HLS/DASH · state machines
+not used by a command yet"]
     Agents["Prybar.Agents
-Lead Investigator protocol
-13 specialist agents"]
+rounds of an investigation
+not used by a command yet"]
     Projects["Prybar.Projects
 .prybar-projects/ store
 auto-status detection"]
@@ -61,38 +64,44 @@ Sequence · DataFlow · StateMachine
 DependencyGraph · ConfidenceAnnotator"]
     Cli["Prybar.Cli (dotnet global tool)"]
 
-    Core --> Capture
-    Core --> Catalog
-    Core --> Schema
-    Core --> Replay
-    Core --> Export
-    Core --> Crawler
+    Core --> Agents
+    Projects --> Agents
+    Secrets --> Agents
     Core --> Android
-    Core --> Native
-    Native --> Cli
-    Native --> Export
-    Native --> Explorer
-    Core --> Specification
-    Native --> Specification
-    Export --> Specification
-    Specification --> Cli
-    Core --> JsAnalysis
-    Core --> ProtocolAnalysis
+    JsAnalysis --> Android
+    Core --> Capture
+    Crawler --> Capture
+    Core --> Catalog
+    Core --> Cookies
+    Capture --> Cookies
+    Core --> Crawler
+    Catalog --> Crawler
     Core --> Diagrams
-    Projects --> Cli
-    Secrets --> Cli
-    Agents --> Cli
-    Cookies --> Cli
-    Catalog --> Export
-    Schema --> Export
+    Android --> Diagrams
+    Core --> Explorer
     Catalog --> Explorer
     Schema --> Explorer
     Replay --> Explorer
     Export --> Explorer
-    JsAnalysis --> Cli
-    ProtocolAnalysis --> Cli
-    Android --> Cli
-    Diagrams --> Cli
+    Native --> Explorer
+    Projects --> Explorer
+    Secrets --> Explorer
+    Core --> Export
+    Catalog --> Export
+    Schema --> Export
+    Native --> Export
+    Core --> JsAnalysis
+    Core --> Native
+    JsAnalysis --> Native
+    Core --> Projects
+    Core --> ProtocolAnalysis
+    Core --> Replay
+    Core --> Schema
+    JsAnalysis --> Schema
+    Core --> Secrets
+    Core --> Specification
+    Native --> Specification
+    Export --> Specification
     Capture --> Cli
     Catalog --> Cli
     Schema --> Cli
@@ -100,6 +109,14 @@ DependencyGraph · ConfidenceAnnotator"]
     Export --> Cli
     Crawler --> Cli
     Explorer --> Cli
+    Projects --> Cli
+    Secrets --> Cli
+    Agents --> Cli
+    Cookies --> Cli
+    Diagrams --> Cli
+    Android --> Cli
+    Native --> Cli
+    Specification --> Cli
 ```
 
 ## Data Flow
@@ -137,9 +154,6 @@ zword / Ghidra engines + cache"]
     JsAnalysis["Prybar.JsAnalysis
 CrossEndpointCorrelator
 value tracing across endpoints"]
-    Protocol["Prybar.ProtocolAnalysis
-SipAnalyzer · WebRtcSessionReconstructor
-WebSocketAnalyzer"]
     Replay["Prybar.Replay → ReplayResult"]
     Export["Prybar.Export → OpenAPI / Postman / HAR
 narrative / smart-client-prompt"]
@@ -164,7 +178,7 @@ correlations · dependencies"]
 static HTML or dynamic SPA
 (prybar dashboard / prybar explore)"]
     Diagrams["Prybar.Diagrams
-sequence · data flow · state machine"]
+data flow (prybar apk)"]
 
     Browser --> Cdp
     Browser --> Extension
@@ -178,7 +192,6 @@ sequence · data flow · state machine"]
     UpsertGroup --> SQLite
     SQLite --> Schema
     SQLite --> JsAnalysis
-    SQLite --> Protocol
     SQLite --> Replay
     SQLite --> Export
     ApkAnalysis --> Knowledge
@@ -188,7 +201,6 @@ sequence · data flow · state machine"]
     Unknowns --> Dashboard
     Knowledge -->|one .NET program| Spec
     JsAnalysis --> Knowledge
-    Protocol --> Knowledge
     Knowledge --> Export
     Knowledge --> Dashboard
     Export --> Dashboard
@@ -198,7 +210,9 @@ sequence · data flow · state machine"]
 ## Design Decisions
 
 ### Dependency inversion via Prybar.Core
-All concrete assemblies depend on `Prybar.Core`, never on each other. This keeps `Prybar.Capture` and `Prybar.Catalog` independently testable and swappable. The CLI is the only composition root.
+Every library depends on `Prybar.Core` and gets services of others through its interfaces. Some also use another library directly, as the diagram shows: `Prybar.Export` builds on the catalog, the schemas and the native findings, and `Prybar.Specification` on the export for its redaction. There are no cycles. The CLI is the only composition root. `ExplorerApp` builds its own web host.
+
+Some parts are built and tested, but no command uses them yet. The [developer guide](developer-guide.md#built-but-not-connected) lists them.
 
 ### EF Core over raw SQLite
 EF Core was chosen for migration management and LINQ query composition. The tradeoff is a larger binary; the benefit is that schema evolution (adding columns, indexes) is tracked in source-controlled migration files with zero manual SQL.
@@ -222,7 +236,7 @@ Redaction must not change what a document says about the API. Only values change
 Playwright (Chromium via CDP) was chosen over raw proxy interception because it can capture traffic from single-page applications that make XHR/fetch calls inside complex authentication flows without requiring SSL certificate trust overrides on the host machine.
 
 ### Deep Field Resolver for protojson
-Google APIs return protojson (positional JSON arrays with no field names). The Deep Field Resolver combines three strategies to infer field names: value-type heuristics, cross-endpoint correlation (shared values across responses), and ProtoFieldMapper (matching against `.proto` field names extracted from decompiled APK source).
+Google APIs return protojson (positional JSON arrays with no field names). The Deep Field Resolver infers field names from the values. The code can also use the path of the endpoint, and field names that `ProtoFieldMapper` finds in decompiled source, but no command passes these yet. `prybar analyze correlate` compares values across endpoints on its own.
 
 ### L2CAP parsing for non-GATT BLE
 Many BLE devices use L2CAP dynamic channels instead of GATT for high-throughput data transfer. The L2CAP protocol extractor parses connection-oriented channel frames from HCI snoop logs, enabling analysis of devices that do not expose standard GATT services.

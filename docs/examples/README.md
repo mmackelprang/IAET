@@ -21,7 +21,9 @@ A hypothetical BLE device investigation showing:
 
 ```bash
 # Copy an example as a starting point
+mkdir -p .prybar-projects
 cp -r docs/examples/sample-web-project .prybar-projects/my-investigation
+# Then set "name" in its project.json to the name of the folder, here my-investigation
 
 # Or create a real project
 prybar project create --name my-target --url https://example.com

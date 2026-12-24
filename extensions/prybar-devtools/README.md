@@ -22,7 +22,7 @@ npm run build
 
 1. Open Chrome → `chrome://extensions`
 2. Enable **Developer mode**
-3. Click **Load unpacked** → select the `dist/` folder (after running `npm run build`) or the `extensions/prybar-devtools/` folder directly (Vite copies `manifest.json` automatically)
+3. Click **Load unpacked** → select the `dist/` folder (after running `npm run build`)
 4. Open DevTools (F12) → **Prybar** tab
 
 ## Usage
@@ -39,11 +39,4 @@ npm run build
 
 ```bash
 prybar import --file capture.prybar.json
-```
-
-Or stream to a running listener:
-
-```bash
-prybar import --listen --port 7474 &
-# Then in the extension, use POST export
 ```

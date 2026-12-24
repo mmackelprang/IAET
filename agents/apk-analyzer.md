@@ -14,7 +14,7 @@ prybar apk analyze --project <project>
 ```
 
 The analyze command writes these files to `<project>/knowledge/`:
-- `endpoints.json` — API URLs extracted from Java source (Retrofit annotations, OkHttp, string literals)
+- `endpoints.json` — API URLs extracted from Java source (Retrofit annotations, string literals)
 - `permissions.json` — Package metadata, declared permissions, exported components
 - `network-security.json` — Cert pinning, cleartext traffic policy
 
