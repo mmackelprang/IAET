@@ -93,7 +93,10 @@ public sealed class CaptureSessionStreamIntegrationTests
 
         var session = new PlaywrightCaptureSession(new CaptureOptions { TargetApplication = "TestApp", Streams = streams }, catalog, [sse, webSocket]);
         await using (session.ConfigureAwait(true))
+        {
             await session.StopAsync();
+            await session.StopAsync();
+        }
 
         saved.Select(s => s.Url).Should().Equal("https://example.com/events", "wss://example.com/ws");
         saved.Should().OnlyContain(s => s.SessionId == session.SessionId);

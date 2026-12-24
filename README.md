@@ -117,7 +117,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 ## Features
 
 - **Browser extension** — captures HTTP (fetch/XHR), WebSocket (text frames, and the size of binary ones), WebRTC (SDP/ICE), and SSE from any Chrome tab without a proxy
-- **Playwright-based capture** — CDP session recording with stream monitoring (WebSocket messages; addresses of SSE, HLS, DASH and gRPC-Web streams)
+- **Playwright-based capture** — CDP session recording with stream monitoring (addresses of WebSocket, SSE, HLS, DASH and gRPC-Web streams, and WebSocket messages with `--capture-samples`)
 - **Android APK analysis** — jadx decompilation, endpoint extraction, auth pattern detection, manifest permissions, network security config (cert pinning), network data flow tracing (Cronet support)
 - **Native binary analysis** — ELF/PE/Mach-O identification, ELF import/export tables, JNI bridge decoding (`Java_*` → `class.method`), URL and BLE UUID literals, library fingerprints (OpenSSL, protobuf, Flutter, ...), PE/Mach-O import and export tables through zword, functions and pseudocode through an optional zword or Ghidra engine, with a content-addressed cache
 - **Application inventory**: `prybar native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron, Android or other and gives each to the right analyzer: types, P/Invoke calls, HTTP calls and C# source of .NET files, and addresses and HTTP calls in the JavaScript of Electron applications. It names the analyzer of each file, or the reason why none read it

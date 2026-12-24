@@ -1092,7 +1092,7 @@ prybar capture start    --target <name> --url <url> --session <name>
 prybar capture run      --recipe <path.ts> --session <name>   # prints the command for the recipe; run it yourself
 ```
 
-`capture start` and `investigate` record WebSocket messages, and the address of SSE, HLS/DASH and gRPC-Web streams. They do not record WebRTC, because Chromium does not offer it to them. Use the browser extension for WebRTC and for the events of SSE.
+`capture start` and `investigate` record the address of WebSocket, SSE, HLS/DASH and gRPC-Web streams, and how many messages a WebSocket had. The messages themselves are stored only by `capture start` with `--capture-samples`. They do not record WebRTC, because Chromium does not offer it to them. Use the browser extension for WebRTC and for the events of SSE.
 
 ### `prybar import`
 
