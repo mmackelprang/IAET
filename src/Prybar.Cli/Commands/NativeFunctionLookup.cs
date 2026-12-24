@@ -212,7 +212,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         Line(string.Empty);
 
         // A stored copy is capped, so the text zword just returned is preferred when there is one.
-        sb.AppendLine(TerminalText.Escape(pseudocode is null ? null : hide("source", pseudocode), keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `prybar native analyze --decompile`)");
+        sb.AppendLine(TerminalText.Escape(pseudocode is null ? null : hide("code", pseudocode), keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `prybar native analyze --decompile`)");
         Line(string.Empty);
 
         var status = answer?.Pseudocode is not null ? answer.PseudocodeStatus : stored?.Status;

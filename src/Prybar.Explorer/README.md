@@ -1,7 +1,5 @@
 # Prybar.Explorer
 
-**Phase 6 — Local Swagger-like Web UI**
-
 `Prybar.Explorer` hosts a local ASP.NET Core web application that reads from the Prybar SQLite catalog and lets you browse, inspect, and interact with captured API data directly in a browser — no external tooling required.
 
 ## Features
@@ -43,7 +41,13 @@ Then open `http://localhost:9200` in your browser.
 | GET | `/api/sessions/{id}/streams` | Streams for a session |
 | POST | `/api/replay/{requestId}` | Replay a captured request |
 | GET | `/api/sessions/{id}/export/{format}` | Export (report/html/openapi/postman/csharp/har) |
-
+| GET | `/api/projects` | List projects (`?includeArchived=true` for all) |
+| GET | `/api/projects/{name}` | One project |
+| GET | `/api/projects/{name}/files` | Names of its knowledge, output and diagram files |
+| GET | `/api/projects/{name}/knowledge/{file}` | One knowledge file |
+| GET | `/api/projects/{name}/output/{file}` | One output file |
+| GET | `/api/projects/{name}/diagrams/{file}` | One diagram |
+| POST | `/api/projects/{name}/status` | Change the status of a project |
 | GET | `/api/projects/{name}/native` | Application files, open questions and the list of analyzed files |
 | GET | `/api/projects/{name}/native/binary?path=` | One file, with its functions but without pseudocode |
 | GET | `/api/projects/{name}/native/function?path=&address=` | One function with pseudocode |

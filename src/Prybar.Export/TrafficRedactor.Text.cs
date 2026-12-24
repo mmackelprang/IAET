@@ -216,14 +216,15 @@ public sealed partial class TrafficRedactor
             }
             if (IsHidden(value))
             {
-                redacted = Hide(value, Mark);
+                var name = IsSecretField(element, value) ? element : IsSecretField(elementName, value) ? elementName : regions.TryPeek(out var region) ? region.Name : "";
+                redacted = Hide(value, Mark, SecretNames.IsConnection(name));
             }
             else
             {
                 redacted = RedactAny(value, null, depth + 1);
             }
             result.Append(raw, 0, start)
-                .Append(redacted == value ? content : isCharacterData ? redacted : Encode(redacted))
+                .Append(redacted == value ? content : isCharacterData ? redacted : Encode(redacted, content, value))
                 .Append(raw, start + content.Length, raw.Length - start - content.Length);
         }
 
@@ -292,11 +293,12 @@ public sealed partial class TrafficRedactor
                 else if (isXml)
                 {
                     open.Add(element);
+                    var around = regions.Count;
                     if (SecretNames.Of(element) is NameKind.Secret or NameKind.Cookie)
                     {
                         Enter(element, SecretNames.Of(element));
                     }
-                    else if (attributes.Find(a => a.Name.ToUpperInvariant() is "NAME" or "KEY" or "ID" or "PROPERTY" or "FIELD") is { } named && !IsSchema(name))
+                    else if (attributes.Find(a => a.Name.ToUpperInvariant() is "NAME" or "KEY" or "ID" or "PROPERTY" or "FIELD" or "SETTING") is { } named && !IsSchema(name))
                     {
                         Enter(named.Value, SecretNames.Of(named.Value, isParameter: true));
                     }
@@ -306,6 +308,8 @@ public sealed partial class TrafficRedactor
                         Enter(valueName, SecretNames.Of(valueName, isParameter: true));
                         before = null;
                     }
+                    if (regions.Count == around)
+                        Enter(element, SecretNames.Of(element) == NameKind.Described ? NameKind.Described : NameKind.Ordinary);
                 }
                 else if (SecretNames.Of(element) == NameKind.Secret)
                 {
@@ -322,18 +326,19 @@ public sealed partial class TrafficRedactor
 
         var field = attributes.Exists(a => a.Name.Equals("type", StringComparison.OrdinalIgnoreCase) && a.Value.Equals("password", StringComparison.OrdinalIgnoreCase))
             ? "password"
-            : Named("name", "id", "property", "key", "http-equiv", "itemprop");
+            : Named("name", "id", "property", "key", "setting", "http-equiv", "itemprop");
         var copied = start;
         foreach (var attribute in attributes)
         {
-            var isValue = attribute.Name.Equals("value", StringComparison.OrdinalIgnoreCase) || attribute.Name.Equals("content", StringComparison.OrdinalIgnoreCase);
-            var redacted = (isValue && field is not null && IsSecretField(field, attribute.Value, isParameter: true)) || IsSecretField(LocalName(attribute.Name), attribute.Value)
+            var isOfField = field is not null && SecretNames.IsValueField(attribute.Name) && IsSecretField(field, attribute.Value, isParameter: true);
+            var redacted = isOfField || IsSecretField(LocalName(attribute.Name), attribute.Value)
                 || (SecretNames.IsSession(element) && SecretNames.IsId(attribute.Name) && SecretValues.IsSecret(NameKind.Unsure, attribute.Value))
-                ? Hide(attribute.Value, Mark)
+                ? Hide(attribute.Value, Mark, SecretNames.IsConnection(isOfField ? field! : LocalName(attribute.Name)))
                 : RedactAny(attribute.Value, attribute.Name.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "text/javascript" : null, depth + 1);
             if (redacted == attribute.Value)
                 continue;
-            result.Append(text, copied, attribute.Start - copied).Append(attribute.Quote == '\0' ? $"\"{Encode(redacted)}\"" : Encode(redacted));
+            result.Append(text, copied, attribute.Start - copied).Append(attribute.Quote == '\0' ? "\"" : "")
+                .Append(Encode(redacted, text[attribute.Start..attribute.End], attribute.Value)).Append(attribute.Quote == '\0' ? "\"" : "");
             copied = attribute.End;
         }
         result.Append(text, copied, end - copied);
@@ -413,8 +418,26 @@ public sealed partial class TrafficRedactor
 
     private static string LocalName(string name) => name[(name.LastIndexOf(':') + 1)..];
 
-    private static string Encode(string text) => new StringBuilder(text)
-        .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&#39;").ToString();
+    /// <summary>Writes a changed text for the place that it was read from. A line break that was written as <c>&amp;#xA;</c> does not become a real one.</summary>
+    /// <param name="redacted">The changed text.</param>
+    /// <param name="raw">What was in the document.</param>
+    /// <param name="value">The text that <paramref name="raw"/> stands for.</param>
+    private string Encode(string redacted, string raw, string value)
+    {
+        var isOneLine = !raw.AsSpan().ContainsAny('\r', '\n');
+        // With both kinds of line breaks, nothing says which are left.
+        if (_isForSettings && !isOneLine && (raw.AsSpan().Count('\n') != value.AsSpan().Count('\n') || raw.AsSpan().Count('\r') != value.AsSpan().Count('\r')))
+            return SecretRedactor.MarkLines(raw, Mark);
+        var result = new StringBuilder(isOneLine ? InOneLine(redacted) : redacted)
+            .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&#39;");
+        return (isOneLine ? result.Replace("\r", "&#xD;").Replace("\n", "&#xA;") : result).ToString();
+    }
+
+    /// <summary>For a place where line breaks are written as escapes: one mark is enough for a secret with several lines.</summary>
+    private string InOneLine(string redacted) => _isForSettings ? MarksInLines().Replace(redacted, Mark) : redacted;
+
+    [GeneratedRegex(@"\[REDACTED\](?>\n\[REDACTED\])+", Options)]
+    private static partial Regex MarksInLines();
 
     // ── Plain text and scripts ───────────────────────────────────────────────
 
@@ -424,11 +447,12 @@ public sealed partial class TrafficRedactor
     /// </summary>
     private string RedactPlain(string text, int depth, bool isScript = false)
     {
-        text = ReplaceKnown(text);
+        text = SecretRedactor.RedactSql(ReplaceKnown(text));
         var result = new StringBuilder(text.Length);
         var copied = 0;
         (string Name, int Until) pair = ("", 0);
         var scan = new Scan();
+        var quotes = new ValueEnds.Quotes();
 
         for (var match = Candidate().Match(text); match.Success;)
         {
@@ -459,6 +483,8 @@ public sealed partial class TrafficRedactor
                         || (isQuoted && start < pair.Until && SecretNames.IsValueField(name) && IsSecretField(pair.Name, value, isParameter: true));
                     if (isHidden)
                     {
+                        if (!isQuoted && !match.Groups["cell"].Success)
+                            end = ValueEnds.WithNextSecret(text, start, end, quotes);
                         Learn(text[start..end]);
                         // The number of a script stays a number, and "name": 1 in a text can be a part of JSON.
                         result.Append(text, copied, start - copied).Append(isQuoted ? Mark : isScript ? $"0/*{Mark}*/" : match.Groups["close"].Success && value.All(char.IsAsciiDigit) ? $"\"{Mark}\"" : Mark);
@@ -521,6 +547,7 @@ public sealed partial class TrafficRedactor
             return !Call().IsMatch(value);
         // The rest is prose, where a word such as "wrong" can follow. A secret has a digit, or is alone on its line.
         return SecretValues.IsUnusualWord(value)
+            || (separator == ":" && SecretNames.Of(name) == NameKind.Secret && ValueEnds.IsBeforeName(text, end))
             || (separator.StartsWith(':') && ((end == text.Length || text[end] is '\r' or '\n') && (SecretNames.IsPhrase(name) || SecretNames.Of(name) == NameKind.Cookie || !value.Contains(' ', StringComparison.Ordinal))));
     }
 
@@ -551,6 +578,9 @@ public sealed partial class TrafficRedactor
                 cellEnd--;
             return cellEnd > start ? (start, cellEnd) : null;
         }
+
+        if (SecretRedactor.SqlTextAt(text, start) is { } sql)
+            return sql.End > sql.Start ? sql : null;
 
         var slashes = 0;
         while (start + slashes < text.Length && text[start + slashes] == '\\')
@@ -607,7 +637,7 @@ public sealed partial class TrafficRedactor
     /// <summary>Whether a sign ends a value, and is not a part of a password.</summary>
     private static bool EndsValue(string text, int at) =>
         at + 1 == text.Length || char.IsWhiteSpace(text[at + 1]) || text[at + 1] is ',' or ';' or ')' or '}' or ']'
-        || NextName().IsMatch(text.AsSpan(at, Math.Min(64, text.Length - at)));
+        || ValueEnds.IsBeforeName(text, at);
 
     /// <summary>
     /// The end of a value after a quote with a number of backslashes in front. A quote inside the value has more:
@@ -643,8 +673,8 @@ public sealed partial class TrafficRedactor
         | (?<cell>\|[ \t]{0,20}[*`]{0,3}(?<name>[A-Za-z][A-Za-z0-9_.\- ]{0,60}?)[*`]{0,3}[ \t]{0,20}(?=\|))\|
         | (?<!\\)(?<literal>["'`])(?=[^"'`\\\r\n]{0,200}\\)
         | (?<line>^[ \t>*`+\-]{0,40})?(?<![\w$\-])(?<name>[A-Za-z_$][\w.\-$]{0,80}(?:\[[\w\-]{0,40}\])?)
-          (?: \\{0,8}["'][ \t]{0,3}(?<separator>,)[ \t]{0,3}(?=\\{0,8}["'])
-            | \\{0,8}(?:(?<close>")|["'`*]{0,3}|u002[27])(?<separator>\s{0,5}(?:=>|:=|:|=(?!=))\s{0,5}|[ ](?:is|was)[ ])[*`]{0,3} )
+          (?: \\{0,8}["'`][ \t]{0,3}(?<separator>,)[ \t]{0,3}(?=\\{0,8}["'`])
+            | \\{0,8}(?:(?<close>")|["'`*]{0,3}|u002[27])(?<separator>\s{0,5}[ \t]{0,40}(?:=>|:=|:|=(?!=))\s{0,5}[ \t]{0,40}|[ ](?:is|was)[ ])[*`]{0,3} )
         """, Options | RegexOptions.IgnorePatternWhitespace | RegexOptions.Multiline)]
     private static partial Regex Candidate();
 
@@ -659,9 +689,6 @@ public sealed partial class TrafficRedactor
 
     [GeneratedRegex(@"^[ \t]*\|?[ \t]*:?-{2,}", Options)]
     private static partial Regex TableLine();
-
-    [GeneratedRegex(@"^[&,;)}\]][""']?[A-Za-z_][A-Za-z0-9_.\-\[\]]{0,40}[""']?[=:]", Options)]
-    private static partial Regex NextName();
 
     [GeneratedRegex(@";\s{0,20}boundary=""?(?<value>[^"";\s]{1,200})", Options | RegexOptions.IgnoreCase)]
     private static partial Regex Boundary();

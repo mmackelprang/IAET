@@ -46,6 +46,7 @@ public sealed class ExportMessageTests : IDisposable
         }
 
         (isToConsole ? error : output).ToString().Should().Contain("1 place shows that a credential was hidden.");
+        output.ToString().Contains("A value that looks like an address can be hidden too.", StringComparison.Ordinal).Should().Be(!isToConsole);
         (isToConsole ? output : error).ToString().Should().NotContain("credential was hidden", "a report on the console stays a document").And.NotContain("fakeToken1");
     }
 }

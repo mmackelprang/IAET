@@ -69,12 +69,12 @@ prybar --version
 | **Web capture (Playwright)** | Chromium | Latest | Browser automation for `prybar capture` | `npx playwright install chromium` |
 | **Web capture (Extension)** | Chrome | Latest | Manual capture via Prybar browser extension | Load `extensions/prybar-capture/dist` in Chrome |
 | **Android APK decompile** | **jadx** | 1.5+ | Decompile DEX → Java source | [github.com/skylot/jadx/releases](https://github.com/skylot/jadx/releases) or `brew install jadx` / `scoop install jadx` / `choco install jadx` |
-| **Android APK resources** | **apktool** | 2.9+ | Decode AndroidManifest.xml, resources | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
+| **Android APK resources** | **apktool** (optional) | 2.9+ | jadx decodes the manifest and resources already. Prybar does not run apktool, but reads its output first when you put it in `apk/resources/` | [apktool.org](https://apktool.org) or `brew install apktool` / `choco install apktool` |
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
 | **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
 | **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `prybar native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR` (needs JDK 21+). Static ELF/strings analysis works without it |
-| **.NET source** | **ilspycmd** (optional, third-party, the command line of ILSpy) | 9.1.0 (tested) | C# source and HTTP calls of .NET files, and unpacking single-file .NET programs, for `prybar native analyze --app` | `dotnet tool install --global ilspycmd`; or set `PRYBAR_ILSPY_PATH`. Types, P/Invoke calls and texts are read without it |
+| **.NET source** | **ilspycmd** (optional, third-party, the command line of ILSpy) | 9.1.0 (tested) | C# source and HTTP calls of .NET files, and unpacking single-file .NET programs, for `prybar native analyze` with `--app` or `--program`. A specification (`prybar spec`) has no rules without it | `dotnet tool install --global ilspycmd`; or set `PRYBAR_ILSPY_PATH`. Types, P/Invoke calls and texts are read without it |
 | **Electron applications** | none | | `prybar native analyze --app` reads `app.asar` and `resources/app` itself | Nothing to install |
 
 Run `prybar doctor` at any time to see which of these tools Prybar can find and which capabilities each unlocks (`--json` for scripts).
@@ -89,11 +89,11 @@ Run `prybar doctor` at any time to see which of these tools Prybar can find and 
 
 > **"some methods could not be decompiled":** jadx reports this for most real apps. The rest of the source was written and analysis can continue; treat missing code as unknown, not absent.
 
-**Future analysis types (not yet implemented):**
+**More analysis types and their state:**
 
 | Analysis Type | Tools Needed | Status |
 |---------------|-------------|--------|
-| .NET EXE/DLL | ilspycmd (optional) | **Available**: `prybar native analyze --app` (see [Use Case 5](#use-case-5-documenting-a-windows-application)) |
+| .NET EXE/DLL | ilspycmd (optional) | **Available**: `prybar native analyze --app` (see [Use Case 5](#use-case-5-documenting-a-windows-application)), and a specification of one program with `prybar spec` (see [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program)) |
 | Windows native (PE) | zword or Ghidra (optional) | **Available**: `prybar native analyze --app` or `--binary` (see [Use Case 5](#use-case-5-documenting-a-windows-application)). Import and export tables need zword |
 | Linux / Android native (ELF, `lib/*.so`) | zword or Ghidra (optional) | **Available** — `prybar native analyze` (see Use Case 2, Step 3b) |
 | iOS IPA | class-dump, otool (requires Mac) | Planned |
@@ -152,6 +152,8 @@ prybar project create --name my-target --url https://example.com --auth-required
 
 ### Step 2: Install the Browser Extension
 
+First build it: run `npm install` and `npm run build` in `extensions/prybar-capture`. Without that, `dist` is not complete and Chrome refuses it.
+
 1. Open Chrome and navigate to `chrome://extensions`
 2. Enable **Developer mode** (toggle in the top-right)
 3. Click **Load unpacked**
@@ -163,21 +165,21 @@ The Prybar Capture icon appears in the toolbar. Click it to open the popup.
 
 | Signal | Details |
 |--------|---------|
-| HTTP (fetch/XHR) | Full request/response headers and bodies, timing |
-| WebSocket | All frames (text and binary) with direction and timestamps |
+| HTTP (fetch/XHR) | Headers, timing, and bodies that are text. Of responses, only text, JSON and JavaScript are kept; for a form or a binary request body there is only a marker |
+| WebSocket | All frames with direction and timestamps. Of a binary frame, only the size |
 | WebRTC | SDP offers/answers, ICE candidates, connection state |
-| SSE | Event stream with event types and data payloads |
+| SSE | Data of events without a name of their own (`message`). Named events are missing |
 
 The extension captures up to 10,000 requests per session and up to 1,000 WebSocket frames per connection.
 
 ### Step 3: Capture Traffic
 
 1. Click the Prybar icon in Chrome
-2. Enter a **session name** (e.g., `homepage-2026-03-31`) and the **target application** name
-3. Click **Start Recording**
+2. Enter a **session name** (e.g., `homepage-2026-03-31`). The target application is stored as `unknown`
+3. Click **Start**
 4. Browse the target application normally — log in, navigate features, trigger API calls
-5. When done, click **Stop Recording**
-6. Click **Export** to download the `.prybar.json` file
+5. When done, click **Stop**
+6. Click **Export .prybar.json** to download the `.prybar.json` file
 
 ### Step 4: Import the Capture
 
@@ -199,7 +201,7 @@ Importing the same capture again is safe: requests and streams that are already 
 prybar import --listen --port 7474
 ```
 
-The extension's **Send to Prybar** button posts captures directly to this listener.
+The extension's **POST** button sends the capture directly to this listener. The address is already in the field above it.
 
 ### Step 5: Analyze and Generate Reports
 
@@ -227,7 +229,7 @@ prybar schema show --session-id <guid> --endpoint "GET /api/users" --format csha
 prybar schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
 ```
 
-Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), Prybar detects this automatically. The Deep Field Resolver infers field names using value-type heuristics, cross-endpoint correlation, and (for Android projects) ProtoFieldMapper matching against `.proto` field names extracted from decompiled APK source.
+Note: If responses use **protojson** format (positional JSON arrays — common in Google APIs), Prybar detects this automatically. The Deep Field Resolver guesses field names from the values. Check them before you rely on them.
 
 An array of values of one type, such as `["a","b","c"]`, can be protojson or an ordinary list. If the captured samples do not tell, the schema holds for both and has a warning. Samples of different length do not settle it, because protojson leaves out unset fields at the end. Compare the samples instead: in protojson each position keeps its meaning, in a list it does not. `export openapi` writes all schema warnings as `x-prybar-warnings`, `export csharp` as comments, and `export client-prompt` and `export report` next to the type. Object keys that look like data, such as phone numbers, email addresses and ids, are not written: the schema has `additionalProperties` for them, and a warning says how many there were. If their values have different types, the schema names no type. `export openapi` and `export csharp` also say how many query parameter or form field names they left out because these had no value or looked like captured data.
 
@@ -237,15 +239,17 @@ An array of values of one type, such as `["a","b","c"]`, can be protojson or an 
 prybar analyze correlate --project my-target --session-id <guid>
 ```
 
-This traces shared values across endpoints and streams (e.g., an ID returned by one endpoint appears as a parameter in another). Results are written to `knowledge/correlations.json` and used to improve protojson field name resolution.
+This traces shared values across endpoints and streams (e.g., an ID returned by one endpoint appears as a parameter in another). Results are written to `knowledge/correlations.json`. They are for you and the agents to read: no other command uses them.
 
 **Replay requests to test for changes:**
 
 ```bash
 prybar replay run --request-id <guid>
-prybar replay run --request-id <guid> --dry-run
+prybar replay run --request-id <guid> --dry-run   # sends nothing
 prybar replay batch --session-id <guid>
 ```
+
+No command prints the ID of a request. The page of an endpoint in `prybar explore` has a **Replay** button that needs none, and `http://localhost:9200/api/sessions/<session-id>/endpoints/<signature>/requests` lists the requests with their IDs.
 
 **Export session data:**
 
@@ -273,7 +277,7 @@ prybar export smart-client-prompt --project my-target
 prybar export smart-client-prompt --project my-target --language Python
 ```
 
-The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, BLE profiles, correlations) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
+The smart-client-prompt reads the project's knowledge directory (endpoints, protocols, dependencies, BLE profiles) and produces an adaptive prompt tailored to the target. For web projects it focuses on HTTP client generation; for BLE projects it focuses on device communication; for hybrid projects it covers both. The `--language` flag controls the target language (default: C#). It writes `output/smart-client-prompt.md`, next to the `client-prompt.md` of `export client-prompt`. The dashboard shows the smart prompt when both exist. Findings from native code are added when there are any.
 
 ### Step 6: View the Dashboard
 
@@ -283,13 +287,10 @@ The smart-client-prompt reads the project's knowledge directory (endpoints, prot
 prybar explore --db catalog.db --projects .prybar-projects
 ```
 
-This starts a local web server at `http://localhost:9200` with a thin SPA that provides:
+This starts a local web server with two parts:
 
-- Project selector with live data from the catalog database and `.prybar-projects/` directory
-- API endpoint table with methods, paths, and observation counts
-- Stream summary (WebSocket, SSE, WebRTC)
-- Embedded Swagger UI for generated OpenAPI specs
-- Next-steps recommendations based on coverage gaps
+- `http://localhost:9200/` lists the capture sessions. Each has its endpoints, requests, schemas and streams
+- `http://localhost:9200/dashboard` shows a project: diagrams, narrative, report, native code, knowledge files, the OpenAPI document in Swagger UI, the client prompt, and next steps. A tab appears when there is something to show. The next steps look at which files exist, not at how much of the API was covered
 
 Add `--port 8080` to change the listening port.
 
@@ -350,10 +351,10 @@ prybar apk analyze --project my-app
 
 This extracts:
 
-- **API endpoints** — Retrofit annotations (`@GET`, `@POST`, etc.), OkHttp builder patterns, URL string literals
+- **API endpoints** — Retrofit annotations (`@GET`, `@POST`, etc.) and URL string literals
 - **Auth patterns** — API key constants, Google API keys (`AIza...`), `addHeader("Authorization", ...)` patterns
 - **Manifest info** — package name, version, minSdk, targetSdk, declared permissions
-- **Exported components** — services, receivers, and providers accessible to other apps
+- **Exported components** — services and receivers accessible to other apps
 - **Network security config** — cleartext traffic policy, certificate pinning domains
 
 **With network data flow tracing:**
@@ -368,6 +369,8 @@ Analysis writes to `.prybar-projects/my-app/knowledge/`:
 - `endpoints.json` — API surface extracted from source
 - `permissions.json` — manifest metadata and permissions
 - `network-security.json` — TLS policy and certificate pinning
+- `auth.json` — where likely credentials are, without their values
+- `network-data-flows.json` — with `--trace-dataflow`
 
 If these files already exist, new results are merged into them. These rules apply:
 
@@ -400,17 +403,7 @@ prybar native search   --project my-app --query frequency          # exports, im
 prybar native function --project my-app --name Java_com_example_NativeBridge_setFrequency   # dossier + pseudocode
 ```
 
-### Step 4: ProtoFieldMapper (for protobuf/protojson APIs)
-
-If the APK uses Protocol Buffers (common in Google apps), the `apk analyze` step also runs the **ProtoFieldMapper**, which:
-
-1. Scans decompiled Java source for `.proto`-generated classes
-2. Extracts field names, numbers, and types from the generated code
-3. Maps these against protojson responses captured at runtime to replace positional array indices with meaningful field names
-
-The mapper results feed into the schema inference pipeline automatically.
-
-### Step 5: Combine with Network Capture (Optional)
+### Step 4: Combine with Network Capture (Optional)
 
 For a complete picture, capture live traffic and correlate with static findings:
 
@@ -419,9 +412,9 @@ prybar import --file runtime-capture.prybar.json --project my-app
 prybar analyze correlate --project my-app --session-id <guid>
 ```
 
-APK-only endpoints (in `knowledge/endpoints.json` but not in the catalog) are flagged as "unobserved — needs runtime capture."
+To see which endpoints of the app were never observed, compare `knowledge/endpoints.json` with `prybar catalog endpoints`. No command does this for you.
 
-### Step 6: View the Dashboard
+### Step 5: View the Dashboard
 
 ```bash
 prybar explore --db catalog.db --projects .prybar-projects
@@ -467,7 +460,6 @@ This scans decompiled Java source for:
 - **Service UUIDs** — `BluetoothGattService` references, UUID constants
 - **Characteristic UUIDs** — read/write/notify characteristics
 - **GATT profile documentation** — maps discovered UUIDs to known Bluetooth SIG profiles
-- **Command/response protocols** — byte array patterns in `writeCharacteristic` calls
 
 **With data flow tracing:**
 
@@ -479,7 +471,7 @@ The `--trace-dataflow` flag traces BLE characteristic values through callback ch
 
 ### Step 5: L2CAP Dynamic Channel Parsing
 
-Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. Prybar's L2CAP parser handles these non-GATT devices by extracting protocol frames from HCI snoop logs.
+Many BLE devices (especially audio, firmware update, and high-throughput sensor devices) use L2CAP connection-oriented channels instead of GATT for data transfer. Prybar looks for protocol frames of such devices in HCI snoop logs. At present it only knows frames that begin with the byte `0xAB`; for other devices it finds none.
 
 This happens automatically during HCI log import (Step 6) when L2CAP dynamic channels are detected.
 
@@ -496,10 +488,8 @@ prybar apk ble --project my-device --hci-log btsnoop_hci.log
 ```
 
 This imports the HCI log and:
-- Correlates runtime GATT operations with statically discovered services/characteristics
-- Parses L2CAP dynamic channel frames for non-GATT data transfer
-- Identifies command/response patterns from actual byte sequences
-- Validates the BLE profile against real device communication
+- Lists the GATT operations of the log next to the services and characteristics from the code. It cannot say yet which operation belongs to which UUID, so they are reported as unmatched
+- Extracts L2CAP frames that begin with `0xAB`
 
 Results are written to `knowledge/bluetooth.json`.
 
@@ -536,6 +526,8 @@ Prybar includes a team of specialist Claude Code sub-agents coordinated by a **L
 | Schema Analyzer | `agents/schema-analyzer.md` | Dependency graphs, auth chains, rate limit detection |
 | APK Analyzer | `agents/apk-analyzer.md` | Android decompilation, BLE service discovery, data flow tracing |
 | Native Analyzer | `agents/native-analyzer.md` | Native libraries/executables: JNI bridge, library fingerprints, zword/Ghidra functions and pseudocode |
+| Spec Writer | `agents/spec-writer.md` | Writes the specification of one program from its facts and evidence |
+| Spec Critic | `agents/spec-critic.md` | Looks for statements in it that the evidence does not support, and for what is missing |
 | API Expert | `agents/api-expert.md` | Reviews findings as an API designer; predicts missing endpoints from CRUD/pagination/batch patterns |
 | Diagram Generator | `agents/diagram-generator.md` | Mermaid sequence, data flow, state machine, and dependency diagrams |
 | Report Assembler | `agents/report-assembler.md` | Final export — OpenAPI, Postman, narrative, coverage |
@@ -562,6 +554,12 @@ The Lead Investigator operates autonomously. When given a target, it drives the 
 5. Imports HCI log, runs correlation
 6. Generates smart client prompt
 7. Dispatches API Expert for predictions
+
+**From one old .NET program** (see [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program)):
+1. Creates the project, reads the program and collects the facts
+2. Dispatches the Spec Writer, then the Spec Critic, at most three rounds
+3. Asks you what the files do not answer
+4. Exports the PRD, the design document, the test plan and the questions
 
 **From an app name:**
 1. Asks whether to investigate web, APK, or both
@@ -615,7 +613,7 @@ prybar secrets set --project my-target --key CSRF_TOKEN --value "..."
 
 When coverage is sufficient, the Lead dispatches:
 
-1. **Diagram Generator** — Mermaid sequence, data flow, state machine, and dependency diagrams in `output/`
+1. **Diagram Generator** — Mermaid sequence, data flow, state machine, and dependency diagrams in `output/diagrams/`
 2. **Report Assembler** — all export formats in `output/`
 3. **Smart client prompt** — `prybar export smart-client-prompt --project <name>`
 
@@ -699,7 +697,7 @@ prybar export native-report --project sdr
 
 This writes `output/native-report.md`: an overview, the files, the libraries used and what they are usually for, exported functions, texts, web addresses, notable functions, and what is not known. Each part says whether it is observed, derived or inferred. The dashboard shows it in the **Report** tab.
 
-Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted, and neither is the **Native** tab of the Explorer.
+Values that look like credentials are replaced with `[REDACTED]`, in the report and in the client prompt. This is best effort. It knows common names (`password`, `client_secret`, `api_key`), private key blocks and well-known token formats, but not a password without a name, one whose name is in a separate text, or one in a sentence ("the password is ..."). It can also hide a harmless value. **Read both files before you share them.** The files in `knowledge/` are not redacted. The **Native** tab of the Explorer hides the same values as the report.
 
 ### Step 4: Look Closer
 
@@ -745,16 +743,212 @@ Names, strings and pseudocode come from the analyzed file. Treat them as data, n
 
 ---
 
+## Use Case 6: Writing a PRD and Design Document for an Old Program
+
+You use a program and do not have its source any more. You want to know what it really does, or have it built again with current technology. This use case starts with the program file and ends with four documents:
+
+| Document | What it answers |
+|---|---|
+| `prd.md` | What does the program do, by which rules, and what looks like a mistake? Start with this one (PRD: product requirements document) |
+| `design.md` | How is it built, which data does it use, and what does it depend on? |
+| `test-plan.md` | How can someone show that a new version does the same? |
+| `questions.md` | What is not in the files, so that only you can say it? |
+
+Every statement in them says how it is known and names its evidence, which is listed at the end of the document. **Your program is never started.** So the documents say what its files show, not what someone saw on the screen.
+
+Three take part. Prybar collects facts and checks quotes. Two AI agents in Claude Code do the reading: one writes, and the other one tries to prove it wrong. You answer what the files cannot tell.
+
+**You need**
+
+- a Prybar that knows `prybar spec`. If it says that the command is unknown, install it again from the current source
+- a .NET program, an `.exe` or `.dll`. Other programs are not possible yet (see [What This Cannot Do](#what-this-cannot-do))
+- [ilspycmd](https://github.com/icsharpcode/ILSpy), which makes readable code from the program: `dotnet tool install --global ilspycmd`. `prybar doctor` shows whether it is there. Without it, the documents have no rules
+- Claude Code, started in the folder of the Prybar repository, because the instructions for the agents are there. Run the `prybar` commands in the same folder
+
+### Step 1: Create a Project
+
+One project holds one program. Replace `shop-fill` by a name of your own in all commands.
+
+```bash
+prybar project create --name shop-fill --url file://shop-fill --target-type desktop --display-name "ShopFill"
+```
+
+The display name is the title of the documents.
+
+### Step 2: Read the Program
+
+```bash
+prybar native analyze --project shop-fill --program D:/tools/ShopFill.exe
+```
+
+This copies the program into the project, with the libraries it uses and its settings file, and makes readable code from it. Other programs in the same folder are only counted. Look at the end of the output: `Read by:` should name `ilspycmd` for your program.
+
+### Step 3: Collect the Facts
+
+```bash
+prybar spec facts --project shop-fill
+```
+
+A fact is one thing that stands in a file: a message, a setting, a database table, an exit code. Prybar gives each one an id such as `F-12`, and writes copies of the code and settings to `spec/evidence/`, in which passwords and similar values are hidden. The output counts the facts and says what was left out.
+
+Prybar also reads what the program file says about its own build: the path of the PDB file on the computer that built it, the processor, whether the build was optimized, and the product, company, copyright and description. The path often names the project, which is a hint at what the program was made for. A company, copyright or product can be what a template of Visual Studio writes; `prybar spec` says so where it looks like that. The program is not started for this.
+
+### Step 4: Let the Agents Write
+
+Tell Claude Code:
+
+> Write the specification of the project shop-fill. Follow "Starting from one old program" in agents/lead-investigator.md.
+
+The writer (`agents/spec-writer.md`) reads the facts and the code, and drafts the features, rules, design, tests and questions. The critic (`agents/spec-critic.md`) did not write any of it. It follows the program by itself, and looks for statements that are wrong and for behavior that is missing. This goes back and forth until the critic has nothing left to say, at most three times. Then you are told what is still open.
+
+To see one statement with the lines of the program that it rests on, name its id:
+
+```bash
+prybar spec show REQ-3 --project shop-fill
+```
+
+You can look at any time whether the specification fits its evidence:
+
+```bash
+prybar spec check --project shop-fill
+```
+
+It shows that every quote is really in the files, and that every statement names its evidence. It **cannot** show that a statement is right. An error has to be corrected by the writer. A warning can be right; with `--all`, it names every fact that no statement uses, and not only the first ten of each kind.
+
+### Step 5: Answer the Questions
+
+```bash
+prybar spec questions --project shop-fill
+```
+
+```
+2 open questions, most important first:
+
+QUE-1 (importance 1): Second order of a customer
+  ShopFill leaves out a second order for the same customer. Is that right?
+  Why it matters: If it is not right, orders have been left out until now.
+  Proposed answer: It should be possible.
+```
+
+Answer in your own words, in any language:
+
+```bash
+prybar spec answer QUE-1 "No. A customer can order twice on one day." --project shop-fill
+```
+
+- You need not answer all of them, and "I do not know" is a useful answer too: the documents then list the question as answered with "not known". What stays open is listed as well.
+- A proposed answer is a guess. It counts only when you give it as your answer.
+- To change an answer, give it again. The earlier one is shown and replaced. `prybar spec questions --project shop-fill --all` shows your answers.
+- For a longer answer, or one with signs such as `"`, `$`, `%` or `` ` ``, which a command line can change, write a text file (UTF-8, as Notepad saves it) and name it:
+
+```bash
+prybar spec answer QUE-2 --file D:/notes/answer.txt --project shop-fill
+```
+
+**Do not write a password into an answer.** Your words are stored in `spec/answers.json` exactly as you typed them, and nothing is hidden in that file. The documents hide what they recognize as a credential, which is not everything. Prybar warns you when it recognizes one, and also when a word such as "password" is followed by something with letters and digits, which it does not hide; then give the answer again without it, which replaces the first. Write "the password that the shop gave me".
+
+### Step 6: Write and Read the Documents
+
+```bash
+prybar export spec --project shop-fill
+```
+
+The documents are in `.prybar-projects/shop-fill/output/`. They are text files with the ending `.md` (Markdown). Every text editor opens them, such as Notepad. Visual Studio Code shows them with headings and tables: open the file and press Ctrl+Shift+V. Prybar refuses to write them while `spec check` has errors. With `--draft` it writes them anyway, and each one says at the top that it is not checked.
+
+Do not edit the documents, because the next export writes them again. Say it with a command instead. There are two, and the difference matters:
+
+**The description is wrong: `correct`.** The program does something else than the document says. Your text takes the place of the old one:
+
+```bash
+prybar spec correct REQ-2 "The customer must exist. When one is missing, I add it and start the program again." --project shop-fill
+```
+
+It works for features (`FEA-`), rules (`REQ-`), design entries (`DES-`) and tests (`TST-`).
+
+**The description is right, and you say what a new version should do: `decide`.** It works for rules (`REQ-`):
+
+```bash
+prybar spec decide REQ-1 keep --project shop-fill
+prybar spec decide REQ-3 change "A customer can have many orders." --project shop-fill
+prybar spec decide REQ-9 drop "I have never used this." --project shop-fill
+prybar spec decide REQ-9 undecided --project shop-fill    # takes the decision back
+```
+
+With `change`, write what you want instead; without it, nothing is stored. Until you decide, a rule is listed as undecided, and the tests describe what the program does today.
+
+Run `prybar export spec` again afterwards. It can show warnings, such as facts that no statement uses. They do not stop it. The documents show your words as a quotation, "confirmed by you", next to what the agent had written. When your answers change what the agents concluded, tell Claude Code: "I answered questions in the project shop-fill. Bring the specification up to date."
+
+**Before you share a document, read it.** Passwords with a known name or form are hidden, others are not, and neither are names of people, servers and customers. Look at the path under "The program file" in `design.md` too: Prybar replaces the name of a user after `\Users\`, `\Documents and Settings\` and `/home/` by `(user)`, also where the same name comes again as a folder or as the file, but any other folder can have the name of a person or a customer. When you find a value that should not be there, store it with `prybar secrets set --project shop-fill --key OLD_PASSWORD --value "<the value>"` (the key is a name of your choice), and run steps 3 and 6 again. Facts whose lines hold the value are gone then. If step 3 names statements that rest on them, do step 4 before step 6.
+
+### After a New Build of the Program
+
+When the file at the same place was replaced by a new build, run the same commands as before:
+
+```bash
+prybar native analyze --project shop-fill --program D:/tools/ShopFill.exe
+prybar spec facts --project shop-fill
+```
+
+What did not change keeps its id, and your answers stay. The output says what is different:
+
+- **The code that changed, is new or is gone,** by the names of its parts, such as `Program.Load`. Prybar compares the readable code of both builds. Comments, spaces and line breaks do not count.
+- **Statements and tests that may no longer be true,** because the code behind them changed. They stay in the documents with this remark, and `prybar spec check` warns about each one, until an agent compared it with the code and sent it again. What you say does not end this.
+- **Statements that are perhaps not true any more,** because the code behind them calls something that changed. This is only a hint for the agent. `prybar spec check` does not repeat it.
+- **New facts,** with their ids. Something new can make an old statement false, too.
+- **Statements whose evidence is gone** (the first 40; `prybar spec check --project shop-fill` shows all of them).
+- **What you said and have to look at again:** answers, decisions and corrections, because something behind them changed.
+
+Then tell Claude Code to bring the specification up to date (step 4), answer (step 5) and export (step 6). **Keep this order.** Until the agent compared a statement with the changed code, it can be false. You can decide about it or correct it all the same, and your words are stored. But a decision says what you want and does not make the statement true, and nobody compared a correction with the changed code yet: the remark stays until the agent has worked. The agent cannot change your correction. When the code says something else, it asks you a question about it. The documents in `output/` describe the earlier build until you export again.
+
+`prybar spec questions --project shop-fill` shows your earlier words and why you are asked again. **When they are still right, give them again:** the same answer, correction or decision confirms it for the new build. A decision is asked again when the statement that you decided about has another text now, and it shows the earlier one. A correction is never replaced by an agent. When yours is not right any more, correct it again. A question that you answered can be about something that the new build does not do any more. An agent can then take the question back or ask another one. The old question and your answer stay in `questions.md` under "Earlier questions".
+
+When you run `prybar spec facts` again for the same program, it shows once more what the last new build changed in the code.
+
+When the program file is the same and only Prybar was updated, the output says that Prybar reads the program differently now. That is no change of your program.
+
+**Another computer, or another version of ilspycmd,** can write the code of the same program a little differently. Prybar then finds most facts again. Quotes that an agent chose may not be found any more, and need another round with the agents. After a new build, use the same version of ilspycmd as before, or more parts of the code look changed than really are.
+
+If `spec facts` stops because the code of an assembly is missing, ilspycmd did not run this time. Run `prybar doctor`, then step 2 and 3 again. Only when the code can really not be read any more, go on without it:
+
+```bash
+prybar spec facts --project shop-fill --accept-missing
+```
+
+All facts from that code are then given up for good. Step 4 follows: the writer has to look at each statement that lost its evidence. `prybar spec check --project shop-fill` shows all of them, and Prybar writes no checked documents until none is left.
+
+**Another version that you want to compare,** or a similar program in another folder, gets a project of its own. Do steps 1 to 4 for it, and tell Claude Code to use the same words for the same questions as in the first project. Then copy the answers that fit:
+
+```bash
+prybar spec answer --from shop-fill --project shop-fill-2
+```
+
+This copies the answers to questions with exactly the same text, and replaces none. Questions with an id or a hidden value in them are not copied, because they can mean something else there. The answers were given about another program, so read the list that is printed.
+
+### What This Cannot Do
+
+- **Only .NET programs** for now. For others, see [Use Case 5](#use-case-5-documenting-a-windows-application).
+- **Methods that are called through reflection,** by a name that is put together while the program runs, are not recognized as called.
+- **Messages in resources** of the program are not found. The documents then lack what the program shows.
+- **What is not in the files:** the code of database procedures, the real structure of the database, sample data and example runs. `questions.md` lists what would help.
+- **A password without a known name or form** is not hidden, for example one in the middle of a sentence.
+- **The agents can be wrong,** also after three rounds. The tests are the best proof: run them with the old program first, on a copy of the data.
+
+Everything about your program stays in `.prybar-projects/shop-fill/`, which git ignores. Claude Code sends what the agents read to the AI service that you use it with.
+
+---
+
 ## Browser Extension
 
 ### Installing
+
+First build it: run `npm install` and `npm run build` in `extensions/prybar-capture`. Without that, `dist` is not complete and Chrome refuses it.
 
 1. Navigate to `chrome://extensions` in Chrome
 2. Enable **Developer mode**
 3. Click **Load unpacked**
 4. Select `extensions/prybar-capture/dist`
 
-To rebuild after making changes:
+Run the same two commands again after you changed something:
 
 ```bash
 cd extensions/prybar-capture
@@ -766,11 +960,11 @@ npm run build
 
 | Type | Implementation | Notes |
 |------|---------------|-------|
-| HTTP fetch | `window.fetch` wrapper in inject.ts | Full headers and body |
-| HTTP XHR | `XMLHttpRequest` wrapper in inject.ts | Full headers and body |
-| WebSocket | `WebSocket` wrapper in inject.ts | Text and binary frames; binary encoded as base64 |
+| HTTP fetch | `window.fetch` wrapper in inject.ts | Headers, and bodies that are text |
+| HTTP XHR | `XMLHttpRequest` wrapper in inject.ts | Headers, and bodies that are text |
+| WebSocket | `WebSocket` wrapper in inject.ts | Text frames, and the size of binary frames |
 | WebRTC | `RTCPeerConnection` wrapper in inject.ts | SDP offers/answers, ICE candidates |
-| SSE | `EventSource` wrapper in inject.ts | Event type and data per event |
+| SSE | `EventSource` wrapper in inject.ts | Data of `message` events. Named events are missing |
 
 **Limits:**
 - Maximum 10,000 requests per session
@@ -779,11 +973,11 @@ npm run build
 ### Exporting Captures
 
 **Export as file:**
-- Click **Export** in the popup — saves a `.prybar.json` file to your downloads folder
+- Click **Export .prybar.json** in the popup — saves a `.prybar.json` file to your downloads folder
 
 **Send directly to Prybar:**
 - Start the import listener: `prybar import --listen --port 7474`
-- Click **Send to Prybar** in the popup — the capture is imported immediately
+- Click **POST** in the popup — the capture is imported immediately
 
 ### The .prybar.json Format
 
@@ -818,14 +1012,12 @@ prybar explore --db catalog.db --projects .prybar-projects
 prybar explore --db catalog.db --projects .prybar-projects --port 8080
 ```
 
-Opens a local web server at `http://localhost:9200` (default) with:
+Opens a local web server. `http://localhost:9200/` (default port) lists the capture sessions with their endpoints and streams. The dashboard of a project is at `http://localhost:9200/dashboard`:
 
 - **Project selector** — choose any project from the `.prybar-projects/` directory
-- **Endpoint table** — methods, paths, observation counts, schema status
-- **Stream summary** — WebSocket, SSE, WebRTC connections
+- **Diagrams**, **Narrative**, **Knowledge**, **Prompt**: the files of the project
 - **Swagger UI** — embedded OpenAPI spec browser for generated `api.yaml`
-- **Next Steps** — prioritized recommendations for improving coverage
-- **BLE profile** — service/characteristic inventory (for android projects)
+- **Next Steps** — commands to run next, from the files that are there or missing
 - **Report**: the document from `prybar export native-report`
 - **Native**: application files, and for each analyzed file its limitations, exports, imports by library, and searchable functions with pseudocode (shown when the project has native findings)
 
@@ -897,8 +1089,10 @@ prybar capture start    --target <name> --url <url> --session <name>
                       [--capture-duration <sec>]
                       [--capture-frames <n>]       # max frames per stream (default: 1000)
 
-prybar capture run      --recipe <path.ts> --session <name>
+prybar capture run      --recipe <path.ts> --session <name>   # prints the command for the recipe; run it yourself
 ```
+
+> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE. `prybar investigate` has the same defect and no such option: import a capture from the extension instead.
 
 ### `prybar import`
 
@@ -934,10 +1128,8 @@ prybar schema show   --session-id <guid> --endpoint "GET /api/path"
                    --format <json|csharp|openapi>
 ```
 
-Prybar automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from:
-- Value-type heuristics (timestamps, IDs, URLs, etc.)
-- Cross-endpoint correlation (shared values across responses)
-- ProtoFieldMapper (`.proto` field names from decompiled APK source)
+Prybar automatically detects **protojson** responses and uses the Deep Field Resolver to infer field names from
+their values: timestamps, IDs, URLs and similar forms. The names are guesses.
 
 ### `prybar replay`
 
@@ -977,6 +1169,8 @@ Reads the project's knowledge directory and generates an adaptive prompt for LLM
 - **Hybrid projects** — both HTTP and BLE client generation
 - **Projects with native findings**: exports, imports, texts and pseudocode, marked as untrusted data. This part is at most 40,000 characters, starts with the limitations, and lists known omissions. Functions without pseudocode appear by name. Hiding credentials is best effort, so read the prompt before you share it. A project with only native findings works too
 
+**Specification of one program:** `prybar export spec --project <name>` writes four documents. See [`prybar spec`](#prybar-spec).
+
 **Report about native code:**
 
 ```bash
@@ -993,11 +1187,13 @@ Default language is C#. Supported values include C#, Python, Kotlin, TypeScript,
 prybar analyze correlate  --project <name>  --session-id <guid>
 ```
 
-Traces values across endpoints and streams to resolve protojson field names and discover data dependencies. Writes `knowledge/correlations.json`.
+Traces values across endpoints and streams to find data dependencies and what a protojson field can mean. Writes `knowledge/correlations.json`, which no other command reads.
 
 There is one entry for each source position, consumer and context. `matches` counts how often a shared value was found there. `value` is one example for each source position; it is `null` in entries that share the position but not the example.
 
 ### `prybar crawl`
+
+Visits pages and writes a report. Nothing of a crawl goes into the catalog.
 
 ```bash
 prybar crawl --url <url>
@@ -1036,16 +1232,16 @@ prybar apk ble       --project <name>
 **`apk ble`** writes `bluetooth.json` to `.prybar-projects/<name>/knowledge/` containing:
 - Discovered service and characteristic UUIDs, with a `confidence`. `low` marks a number in BLE code that nothing calls a UUID, or one in a file that never mentions GATT, a service or a characteristic. Diagrams and `export smart-client-prompt` do not count these as BLE. If there is nothing better, `export smart-client-prompt` prints how many it left out
 - GATT profile mapping (Bluetooth SIG standard profiles)
-- BLE data flow traces (characteristic → callback → UI mapping)
-- L2CAP dynamic channel protocol frames (from HCI log)
-- Command/response byte patterns
+- L2CAP frames that begin with `0xAB`, and the GATT operations of the log (with `--hci-log`)
+
+With `--trace-dataflow` it also writes `ble-data-flows.json`: characteristic → callback → UI.
 
 Because results are merged, wrong UUIDs from an earlier Prybar version stay in `bluetooth.json`. Delete them by hand, or delete the file and run `apk ble` again.
 
 ### `prybar native`
 
 ```bash
-prybar native analyze  --project <name> [--binary <path>]... [--app <folder>] [--max-files <n>] [--accept-missing]
+prybar native analyze  --project <name> [--binary <path>]... [--app <folder>] [--program <file>] [--max-files <n>] [--accept-missing]
                      [--engine auto|zword|ghidra|none] [--zword-path <path>] [--zword-timeout <minutes>]
                      [--ilspy-path <path>] [--ilspy-timeout <minutes>] [--max-packed <n>]
                      [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
@@ -1060,6 +1256,19 @@ prybar native function --project <name> --name <function|0xaddress> [--binary <f
 
 A run removes the results and the C# source of files that are gone or changed. If the folder holds no files, none that can be read, or fewer than half of the files that were analyzed before, the run stops with exit code 1 and changes nothing: a network drive that is not connected looks the same. Pass `--accept-missing` when the files are really gone. Files in a folder that cannot be read keep their earlier results, with a remark.
 
+`--program <file>` analyzes one .NET program in a folder that can hold many unrelated ones, for example a shared `bin\Debug`:
+
+```bash
+prybar native analyze --project shopfill --program D:/tools/ShopFill.exe
+```
+
+- Prybar reads the program and follows its references to assemblies next to it, through any number of levels. A file counts only when the name in its metadata, and its key if the reference names one, are the right ones. When the program and its libraries refer to two assemblies with the same name, such as two versions with different keys, only the one that fits the file next to the program is followed, and the other one is not named as missing. The files with which it starts (the native starter, `.runtimeconfig.json` and `.deps.json`) are listed and not analyzed. All other files in the folder are counted (`otherFiles` in the inventory) and not read.
+- For the native `.exe` that starts a current .NET program, the `.dll` with the same name is the program. Other native programs are refused; use `--app` or `--binary` for them.
+- The settings file (`ShopFill.exe.config`, or `appsettings.json` when there is no such file and `ShopFill.runtimeconfig.json` exists) is copied to `native/settings/`, up to 4 MB. The copy can hold passwords. No export contains it, and old copies stay until you delete them. When both files exist, only the first is copied, and an open question names the other.
+- References for which there is no file become an open question. Parts of .NET itself are left out. Native libraries, translations, files in subfolders, and assemblies that the program loads by a name at run time are not found.
+- A project holds one program. If it has results of another program or of a whole folder, the run stops and changes nothing. Use a project of its own, or `--accept-missing` to replace the results. `--app` stops in the same way in a project that holds one program. The same program is the file with the same name in the same folder, also as a new build, or in another folder with the same content. A file with the same name but other content in another folder is another program. The protection against missing files counts for all of them.
+- `--program` cannot be combined with `--app` or `--binary`. The other options work as with `--app`.
+
 Each `--binary` file has one copy and one entry in the project:
 
 - The same source path replaces its own entry, for example after a rebuild. Prybar says when the bytes changed.
@@ -1070,7 +1279,7 @@ If a run finds no functions or tables (`--engine none`, a missing or a failing e
 
 Results are saved while a run goes on. If a run is stopped or still going on, also one over single files or an APK, the report, the prompt, the exports and the dashboard say that it is not finished. They say how many files were not reached and how many of those have results of an earlier run. The remark goes away when a later run has analyzed these files.
 
-Several runs can work on one project at the same time. They take turns when they save their results. When a save fails, for example because another program has a file open, Prybar prints a warning, keeps the results and tries again with the next save. The last save waits up to 30 seconds; if it fails too, the run ends with exit code 1 and names the file and the cause. Only one `--app` run can work on a project at a time; a second one stops at once.
+Several runs can work on one project at the same time. They take turns when they save their results. When a save fails, for example because another program has a file open, Prybar prints a warning, keeps the results and tries again with the next save. The last save waits up to 30 seconds; if it fails too, the run ends with exit code 1 and names the file and the cause. Only one `--app` or `--program` run can work on a project at a time; a second one stops at once.
 
 If no section or segment of a file is marked as code and it has no entry point, as in a DLL with only resources, a limitation says so. Prybar does not look for code inside resources or data. That such a file yields no functions is not an error and records no question; an engine that breaks down on it is still reported.
 
@@ -1088,9 +1297,41 @@ Paths on your computer, such as the one of zword, are printed on the console but
 
 Zword is located via `--zword-path`, `PRYBAR_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. For the name of a .NET type, `function` names its C# source file. `search` looks only at stored data and names each binary whose data is incomplete. Both hide credentials as an export does, and say when they hid something; the stored files are not changed. In code, a text counts as a credential when it is assigned to, compared with or passed next to a name such as `password` or `apiKey`. Texts that only describe one, such as `passwordLabel = "Password:"`, stay.
 
-Ilspycmd is located via `--ilspy-path`, `PRYBAR_ILSPY_PATH` (file or folder) or PATH, and only `--app` uses it. An `--ilspy-path` that does not exist is an error with exit code 1; the files are still read without source. `--ilspy-timeout` (default 10 minutes) limits each command. Prybar tells ilspycmd not to look for updates, so it does not contact a server. A version that refuses this option runs without it. It can write at most 1 GB or 100,000 files. The source stays in `native/source/<file>/`, and later runs over the same bytes use it again; `--no-cache` makes it again. So does a higher `--max-packed` for a packed program with more libraries. The source of files that changed or are gone is deleted when a run finishes. An assembly that refers to another one by a path is not given to ILSpy. If you kill Prybar instead of stopping it with Ctrl+C, a running ilspycmd goes on until it is done; the next run deletes what it wrote.
+Ilspycmd is located via `--ilspy-path`, `PRYBAR_ILSPY_PATH` (file or folder) or PATH, and `--app` and `--program` use it. An `--ilspy-path` that does not exist is an error with exit code 1; the files are still read without source. `--ilspy-timeout` (default 10 minutes) limits each command. Prybar tells ilspycmd not to look for updates, so it does not contact a server. A version that refuses this option runs without it. It can write at most 1 GB or 100,000 files. The source stays in `native/source/<file>/`, and later runs over the same bytes use it again; `--no-cache` makes it again. That is also the way to better source when a limitation says that ILSpy did not look at the other files. So does a higher `--max-packed` for a packed program with more libraries. The source of files that changed or are gone is deleted when a run finishes. An assembly that refers to another one by a path is not given to ILSpy. If you kill Prybar instead of stopping it with Ctrl+C, a running ilspycmd goes on until it is done; the next run deletes what it wrote.
 
 Ghidra is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH and runs read-only in a scratch project that is deleted afterwards. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
+
+### `prybar spec`
+
+The specification of one .NET program. [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program) shows the way from the program to the documents.
+
+```bash
+prybar spec facts     --project <name> [--accept-missing]
+prybar spec apply     --project <name> --file <draft.json> [--update] [--ids]
+prybar spec show      [<id> ...] --project <name> [--facts | --entries]
+prybar spec check     --project <name> [--all]
+prybar spec questions --project <name> [--all]
+prybar spec answer    <QUE-id> "<text>" --project <name>      # or --file <path> instead of the text; or only --from <other project>
+prybar spec correct   <id> "<text>" --project <name>          # or --file <path> instead of the text
+prybar spec decide    <REQ-id> <keep|change|drop|undecided> ["<reason>"] --project <name>   # or --file <path> instead of the reason
+prybar export spec    --project <name> [--draft]
+```
+
+| Command | What it does |
+|---|---|
+| `spec facts` | Reads facts from the results of `native analyze --program` into `spec/spec.json`, and writes redacted copies of the source and settings to `spec/evidence/`. A fact that was found before keeps its id. It stops, and changes nothing, when an assembly had C# source before and has none now; `--accept-missing` goes on and gives up the facts from its code. After a new build it compares the code with that of the build before, and names the types and members that changed, are new or are gone, the new facts, the entries and tests that may no longer be true or that lost evidence, and the answers, corrections and decisions to ask the owner about again. Entries on code that only calls a changed method are named as "perhaps". A second run for the same program shows the changes of the last new build again |
+| `spec apply` | Takes in the draft of an agent. All problems are listed at once, and a draft with any problem changes nothing. An entry that the draft leaves out is retired, except when you said something about it. The text of an entry that you answered, corrected or decided about cannot change. There is one exception: when the code behind a decision changed or a fact behind it is gone, the draft can change the text; your decision stays, and you are asked again. The format is in `agents/spec-writer.md`. With `--update`, facts and entries that the draft does not name stay as they are, and its list `remove` names ids to retire; what you said something about cannot be removed. The output names each entry and fact that changed, with what was changed or dropped, and says when only the order of the entries changed. `--ids` shows all other lists in full, also that of the new ids, and not only the first 40 of each |
+| `spec show` | Prints facts and entries, each entry with the lines of the program that it rests on and what you said about it. With ids, only these; with `--facts` or `--entries`, only one of the two. Credentials are hidden, and nothing is changed |
+| `spec check` | Compares the specification with the copies in `spec/evidence/` and changes nothing. Exits with 1 when there is an error. After a new build it warns about each entry whose code changed and that nobody sent again since then. `--all` names every fact that no entry uses |
+| `spec questions` | Shows the open questions, most important first, and the decisions and corrections to look at again after a new build. It says when the agent has to compare texts with the changed code first. `--all` also shows the answered ones |
+| `spec answer` | Stores your answer. An earlier one is replaced and shown. `--from` copies the answers of another project to questions with the same text and replaces none |
+| `spec correct` | Stores what is right instead of the text of a feature, requirement, design entry or test |
+| `spec decide` | Stores what a new version does with a requirement. `change` needs the text of what you want instead. `undecided` takes the decision back. The same answer, correction or decision again confirms it for a new build |
+| `export spec` | Writes `prd.md`, `design.md`, `test-plan.md` and `questions.md` to `output/`. Refused while `spec check` finds errors; with `--draft` each document says at the top that it has errors |
+
+`answer`, `correct` and `decide` write only `spec/answers.json`, and no other command writes there. The words are stored exactly as given, also a credential in them. When something in them looks like one, Prybar warns you: only what it recognizes is hidden in the output and the documents, the rest is shown as typed, and the same command with another text replaces your words. A text needs quotation marks. For one that a command line could change, use `--file` with a text file in UTF-8. Prybar prints what it stored.
+
+Runs on one project take turns. A damaged file is reported with its path and never overwritten.
 
 ### `prybar doctor`
 
@@ -1180,7 +1421,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
     rounds/
       001-round/
         plan.json              <- Lead Investigator's round plan
-        findings.json          <- merged specialist findings
+        findings-<agent>.json  <- findings of one specialist. `prybar round status` counts these
     knowledge/
       endpoints.json           <- accumulated endpoint inventory
       cookies.json             <- cookie lifecycle summary
@@ -1198,24 +1439,30 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
       narrative.md             <- investigation narrative
       report.md                <- Markdown report
       native-report.md         <- report about native code
+      prd.md, design.md, test-plan.md, questions.md   <- specification of one program (export spec)
       api.yaml                 <- OpenAPI 3.1 spec
       collection.json          <- Postman collection
       client.cs                <- typed C# client
       client-prompt.md         <- prompt from one session (export client-prompt)
       smart-client-prompt.md   <- prompt from project knowledge (export smart-client-prompt)
-      diagrams/                <- Mermaid diagrams (PNG + source)
+      diagrams/                <- Mermaid diagrams (.mmd)
       dashboard.html           <- single-project static dashboard
     apk/                       <- android projects only
       app.apk
       mapping.txt
       decompiled/              <- jadx Java output
-      resources/               <- apktool resource output
+      resources/               <- optional: your own apktool output, read before the resources from jadx (decompiled/resources/)
     native/                    <- projects with native code
       binaries/                <- copies of explicitly passed --binary files
       app-binaries/            <- copies of the files analyzed with --app
       source/                  <- C# source of .NET files, made by ilspycmd
       work/cache/              <- content-addressed cache of zword and Ghidra results
       work/zword-store/        <- zword's own data, one folder per zword version
+    spec/                      <- specification of one program
+      spec.json                <- facts, features, requirements, design, tests, questions; written by Prybar
+      answers.json             <- your answers, corrections and decisions, exactly as given; NOT redacted
+      evidence/                <- copies of source and settings with credentials hidden
+    spec-draft.json            <- last draft of the Spec Writer
     investigation.log          <- append-only agent activity log
 ```
 
@@ -1239,20 +1486,21 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
 }
 ```
 
-Status is auto-detected from project contents when running `prybar project status`. Possible values: `created`, `investigating`, `complete`, `archived`.
+Status is auto-detected from project contents when running `prybar project status`. Possible values: `new`, `investigating`, `complete`, `archived`.
 
 ### Secrets Management
 
 Secrets are stored in `.prybar-projects/<name>/.env.prybar` as `KEY=value` pairs, one per line. Prybar's `secrets` commands manage this file.
 
-- The file is added to `.gitignore` automatically when a project is created
+- The file is added to `.gitignore` automatically
+- **Nothing else is added.** `catalog.db`, `captures/`, `knowledge/` and `spec/` hold raw data and what you said. When your folder is a git repository, add `.prybar-projects/` and `catalog.db` to `.gitignore` yourself
 - Agent prompts explicitly forbid including secret values in findings or knowledge files
 - A line break or a space at the end of a value is stored as `KEY=json:"..."`. Files from earlier versions load as before
 - Stored values are removed from all exports, see below. So storing a secret is the way to hide one that Prybar does not recognize
 
 ### What Is Hidden and What Is Not
 
-Everything that leaves Prybar passes through one redaction: all `prybar export` formats, both client prompts, `prybar dashboard`, and the pages and API of `prybar explore`. The files on your disk are not changed. **`catalog.db`, `.prybar.json` files, `captures/` and `knowledge/` hold the raw data**, because replay needs the real values. Do not share them.
+Everything that leaves Prybar passes through one redaction: all `prybar export` formats, both client prompts, `prybar dashboard`, and the pages and API of `prybar explore`. The files on your disk are not changed. **`catalog.db`, `.prybar.json` files, `captures/`, `knowledge/` and `native/` hold the raw data**, because replay needs the real values, and `spec/answers.json` holds your words exactly as you typed them. Do not share them.
 
 This lowers the risk that a file gives away a secret. It does not replace reading the file: Prybar recognizes names and forms, and does not understand what a text says.
 
@@ -1284,7 +1532,9 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 
 - personal data, such as names, phone numbers, email addresses and messages
 - a secret without a telling name or form, for example an opaque token in an array of values that has no name anywhere in the session, or a header such as `X-Access`. Store it with `prybar secrets set`
-- a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts
+- a password in a sentence or in two cells of an HTML table, and one that a script puts together from parts. In C# code and in SQL, each part of `password = "a" + "b"` is hidden. With a variable between them, as in `SetPassword("a" + name + "b")`, the parts that are passed to a method stay
+- in SQL, a password outside the usual forms. Hidden are `PASSWORD = '...'`, `N'...'` and `(N'...')`, `DECLARE @pwd nvarchar(50) = '...'`, `IDENTIFIED BY '...'`, `ALTER USER ann PASSWORD '...'`, `PASSWORD('...')` in capitals, `WHERE Password IN ('...')`, the password in `OPENROWSET('...', 'server';'user';'...')`, the passwords of `sp_addlogin`, `sp_password`, `sp_addlinkedsrvlogin` and the procedures for application roles, and the texts under a `Password` column in `INSERT INTO t (..., Password) VALUES (...)`, also with `OUTPUT`. Not hidden are an `INSERT` without the names of its columns or with `SELECT`, a number without quotes, a procedure of the program itself such as `EXEC AddUser 'ann', '...'`, a comparison such as `Password LIKE '...'`, and a statement that code puts together from several texts
+- a password that looks like the address of a server, such as `db.example.com:1433`, where the name of the setting says that it is a server or a connection
 - a second copy of a secret that does not look random. A GUID (often a session id), short groups such as `A1b2-C3d4-E5f6`, letters only, or a value that begins with `/` are hidden next to their name, but stay visible in other places. The same goes for the password inside `Authorization: Basic`, and for parts of other `Authorization` values. Store such a value with `prybar secrets set`
 - a one-time code under the plain name `code` in JSON, and one of 4 digits in a form. A number of up to 3 digits under `pin` stays too, because boards have pins
 - in best-effort text: a Markdown table or CSV file with a "Password" column, YAML lists, `curl -u name:password`, and "the session id is `x`"
@@ -1296,7 +1546,7 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 - in `.env.prybar` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `prybar secrets set` for a secret that begins like that
 - what other commands print in the terminal (`prybar streams`, `prybar schema`, `prybar replay`), and log files in `logs/`
 
-A harmless value can be hidden too. **Read a file before you share it.**
+A harmless value can be hidden too, such as one that looks like an address. **Read a file before you share it.**
 
 ### Capture Archival
 
@@ -1311,7 +1561,7 @@ Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects 
 | Protocol | Value | Browser Extension | Playwright Capture |
 |----------|-------|-------------------|-------------------|
 | WebSocket | `WebSocket` | Yes | Yes |
-| Server-Sent Events | `ServerSentEvents` | Yes | Yes |
+| Server-Sent Events | `ServerSentEvents` | Yes (`message` events) | Address only, no events |
 | WebRTC | `WebRtc` | Yes (SDP/ICE) | Yes |
 | HLS media segments | `HlsStream` | No | Yes |
 | MPEG-DASH segments | `DashStream` | No | Yes |
@@ -1319,45 +1569,9 @@ Prybar captures and catalogs non-HTTP data channels as `CapturedStream` objects 
 
 ### Protocol Analysis
 
-The `Prybar.ProtocolAnalysis` library provides deep analysis of captured streams:
+`prybar streams show` and `prybar streams frames` print what was captured, and the Protocol Analyzer agent reads it. The library `Prybar.ProtocolAnalysis` can take SIP, SDP, WebRTC and WebSocket streams apart, but no command uses it yet.
 
-- **SipAnalyzer** — parses SIP-over-WebSocket signaling (INVITE, ACK, BYE, PRACK), extracts call metadata, codec negotiation, and SDP session descriptions
-- **WebRTC Session Reconstructor** — reconstructs full WebRTC sessions from SDP offers/answers and ICE candidates, identifies media tracks, DTLS parameters, and TURN/STUN server usage
-- **WebSocket Analyzer** — frame classification, binary protocol detection, message pattern analysis
-- **SDP Parser** — extracts media descriptions, codecs, ICE candidates, DTLS fingerprints
-- **State Machine Builder** — infers protocol state machines from observed message sequences
-
-Add support for new wire formats by implementing `IProtocolListener` and registering it in DI:
-
-```csharp
-public interface IProtocolListener
-{
-    string ProtocolName { get; }
-    StreamProtocol Protocol { get; }
-    bool CanAttach(ICdpSession cdpSession);
-    Task AttachAsync(ICdpSession cdpSession, IStreamCatalog catalog, CancellationToken ct);
-    Task DetachAsync(CancellationToken ct);
-}
-```
-
----
-
-## Writing Target Adapters
-
-`IApiAdapter` lets you attach target-specific enrichment to the generic capture pipeline:
-
-```csharp
-public interface IApiAdapter
-{
-    bool CanHandle(CapturedRequest request);
-    EndpointDescriptor Describe(CapturedRequest request);
-}
-```
-
-- `CanHandle` — return `true` if this adapter recognizes the request (e.g., by host or path prefix)
-- `Describe` — return an `EndpointDescriptor` enriched with operation name, parameter metadata, or auth type gleaned from domain knowledge of that target
-
-Register adapters in DI alongside the core services. The catalog calls `Describe` when a matching adapter is present, storing the richer descriptor alongside the raw request.
+How to extend Prybar, and which parts are not connected yet: [developer guide](developer-guide.md).
 
 ---
 

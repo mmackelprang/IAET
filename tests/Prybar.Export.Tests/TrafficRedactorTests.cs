@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Prybar.Core.Models;
+using Prybar.Tests.Probes;
 
 namespace Prybar.Export.Tests;
 
@@ -256,4 +257,148 @@ public sealed class TrafficRedactorTests
         ResponseBody = response,
         DurationMs = 1,
     };
+
+    /// <summary>Everything between the value of one name and the value of the next one.</summary>
+    public static TheoryData<string> Pairs => new(
+        from separator in (string[])[";", ",", "&", "; ", " ; ", ";\t", " ", "\n", "\r\n  ", ";\n", "|", "/", ")"]
+        from sign in (string[])["=", " = ", " =", "= ", "\t=\t", "          = ", " =          ", " : ", ": "]
+        select $"Password=hunter2abc{separator}ApiKey{sign}zebra99x");
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    [InlineData("Password= ApiKey = zebra99x")]
+    [InlineData("Password= ApiKey= zebra99x")]
+    [InlineData("Password=\nApiKey = zebra99x")]
+    [InlineData("Password=\nApiKey: zebra99x")]
+    [InlineData("Password=\r\nApiKey = \"zebra99x and hunter\"")]
+    [InlineData("Password= Secret = ApiKey = zebra99x")]
+    [InlineData("Password=hunter2abc;Api Key = zebra99x")]
+    [InlineData("Password=hunter2abc;Access Key=zebra99x")]
+    [InlineData("Password=hunter;zebra ApiKey = zebra99x")]
+    [InlineData("Password=hunter;zebra")]
+    [InlineData("Password=hunter,zebra&hunter")]
+    [InlineData("Password=hunter;zebra;Server=db")]
+    [InlineData("Password=hunter;zebra;Server = db")]
+    [InlineData("Token=hunter2abc;User ID = sa;Password = zebra99x")]
+    [InlineData("Password: hunter;zebra,my thing = 5")]
+    [InlineData("Password:hunter;zebra;my thing : 5")]
+    [InlineData("Token= Password      =      true;Access Key:zebra99x")]
+    [InlineData("Token: hunter|zebra;ClientSecret\t=\t5")]
+    [InlineData("Token: hunter;Mode = 5")]
+    [InlineData("Secret = 5|Api Key = zebra99x")]
+    [InlineData("Password= Access Key: zebra99x")]
+    [InlineData("Password= ApiKey=\"zebra 9x")]
+    [InlineData("Token = 5|Access Key=\"zebra 9x\"")]
+    public void A_value_without_quotes_does_not_take_the_next_name_with_it(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var redactor = new TrafficRedactor();
+        var literal = text.Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal).Replace("\t", "\\t", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var outputs = new Dictionary<string, string>
+        {
+            ["text"] = redactor.RedactText(text),
+            ["log"] = redactor.RedactText($"12:00:01 INFO connected with {text}\n12:00:02 INFO done"),
+            ["body"] = redactor.RedactBody(text)!,
+            ["string"] = redactor.RedactFound("string", text),
+            ["XML comment"] = redactor.RedactFound("settings", $"<configuration>\n<!-- {text} -->\n</configuration>"),
+            ["XML value"] = redactor.RedactFound("settings", $"<configuration>\n<add key=\"a\" value=\"{text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("\"", "&quot;", StringComparison.Ordinal)}\" />\n</configuration>"),
+            ["C# comment"] = redactor.RedactFound("source", $"/* {text} */ class A {{ }}"),
+            ["C# text"] = redactor.RedactFound("source", $"var a = \"{literal}\";"),
+            ["C# verbatim"] = redactor.RedactFound("source", $"var a = @\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\";"),
+            ["pseudocode"] = redactor.RedactFound("code", $"f(\"{literal}\");"),
+        };
+        outputs.Where(o => o.Value.Contains("hunter", StringComparison.Ordinal) || o.Value.Contains("zebra", StringComparison.Ordinal)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Password=hunter2abc;Server = db", "Password=[REDACTED];Server = db")]
+    [InlineData("Password=hunter2abc;ApiKey = zebra99x;Mode = a", "Password=[REDACTED];ApiKey = [REDACTED];Mode = a")]
+    [InlineData("Password=hunter2abc;Initial Catalog = Shop", "Password=[REDACTED];Initial Catalog = Shop")]
+    [InlineData("Password = ab;Server\t=\tdb", "Password = [REDACTED];Server\t=\tdb")]
+    [InlineData("Password=hunter2abc Mode = 5", "Password=[REDACTED] Mode = 5")]
+    [InlineData("Password=hunter2abc,Rows\t=\t5", "Password=[REDACTED],Rows\t=\t5")]
+    public void The_pair_after_a_secret_stays(string text, string expected)
+    {
+        new TrafficRedactor().RedactText(text).Should().Be(expected);
+        new TrafficRedactor().RedactFound("string", text).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("{\"PasswordThrough\": {\"Value\": \"kq55Zr8vPw\"}}", true)]
+    [InlineData("{\"passwordNote\": {\"a\": [{\"b\": \"kq55Zr8vPw\"}]}}", true)]
+    [InlineData("{\"passwordNote\": {\"key\": \"kq55Zr8vPw\"}}", true)]
+    [InlineData("<c><PasswordThrough><Value>kq55Zr8vPw</Value></PasswordThrough></c>", true)]
+    [InlineData("<c><PasswordThrough><x><y>kq55Zr8vPw</y></x></PasswordThrough></c>", true)]
+    [InlineData("{\"PasswordThrough\": {\"Value\": \"a word\", \"Count\": 5}}", false)]
+    [InlineData("{\"passwordError\": {\"text\": \"Too short\", \"date\": \"2026-12-23\"}}", false)]
+    public void A_value_inside_the_description_of_a_secret_is_hidden_when_it_looks_random(string text, bool isHidden)
+    {
+        foreach (var redacted in (string[])[new TrafficRedactor().RedactBody(text)!, new TrafficRedactor().RedactFound("settings", text)])
+        {
+            redacted.Contains("kq55Zr8vPw", StringComparison.Ordinal).Should().BeFalse();
+            (redacted != text).Should().Be(isHidden);
+        }
+    }
+
+    [Theory]
+    [InlineData("Password=a;b = ")]
+    [InlineData("Password=a;")]
+    [InlineData(";a b c d")]
+    [InlineData("Password= ApiKey = ")]
+    [InlineData("Password= ")]
+    [InlineData("ApiKey                                         ")]
+    [InlineData("Password=a;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("Password=\n")]
+    [InlineData("a=b;c,")]
+    public void Pairs_without_an_end_take_linear_time(string part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        LinearTime.Check(part, text => new TrafficRedactor().RedactText(text));
+        LinearTime.Check(part, text => new TrafficRedactor().RedactFound("string", text));
+        LinearTime.Check(part, text => new TrafficRedactor().RedactText("Password=" + text));
+    }
+
+    [Theory]
+    [InlineData("password=Shop&Pass2024 user=ann")]
+    [InlineData("password=Shop;Pass2024 user=ann")]
+    [InlineData("password=Shop,mySecret user = ann")]
+    [InlineData("password=Shop;MyPin12 user: ann")]
+    [InlineData("password=Shop&Pass2024 last user=ann")]
+    [InlineData("password=Shop&Pass2024 = ann")]
+    [InlineData("password=Shop&Pass2024Session id=ann")]
+    [InlineData("password=Shop&Pass2024Session - id=ann")]
+    [InlineData("password=Shop&mySecretSession id=ann")]
+    [InlineData("password=Shop&Pass2024Server.OfTheVeryLongPassword.Word: ann")]
+    [InlineData("password=Shop;MyPin12 : ann")]
+    public void The_rest_of_a_password_is_no_name(string text)
+    {
+        foreach (var redacted in (string[])[new TrafficRedactor().RedactText(text), new TrafficRedactor().RedactFound("string", text), new TrafficRedactor().RedactFound("settings", $"<c><!-- {text} --></c>")])
+            redacted.Should().NotContain("Shop").And.NotContain("Pass2024").And.NotContain("mySecret").And.NotContain("MyPin12");
+    }
+
+    [Theory]
+    [InlineData("""r.h="Authorization: Token token="+t,r.password="hunter2abc" """)]
+    [InlineData("""r.h='Authorization: Token token='+t,r.password='hunter2abc' """)]
+    [InlineData("""r.h=`Authorization: Token token=`+t,r.password=`hunter2abc` """)]
+    [InlineData("""r.h="Authorization: Token token="+t,r.password='hunter2abc' """)]
+    [InlineData("""r.n="it's",r.h="Authorization: Token token="+t,r.password="hunter2abc" """)]
+    [InlineData("""r.n='5" disk',r.h="Authorization: Token token="+t,r.password="hunter2abc" """)]
+    [InlineData("""x="r.h=\"Authorization: Token token=\"+t,r.password=\"hunter2abc\"" """)]
+    [InlineData("""x='r.h=\'Authorization: Token token=\'+t,r.password=\'hunter2abc\'' """)]
+    [InlineData("r.h=@\"a\nAuthorization: Token token=\"+t,r.password=\"hunter2abc\"")]
+    [InlineData("""log("Password= ApiKey="+k),r.password="hunter2abc" """)]
+    [InlineData("""log("Password= ApiKey="+k),d.append(`password`,`hunter2abc`)""")]
+    public void A_quote_that_closes_a_text_is_not_the_start_of_a_value(string text) =>
+        new TrafficRedactor().RedactText(text).Should().NotContain("hunter2abc");
+
+    [Theory]
+    [InlineData("Password= ApiKey=\"zebra 9x\" ")]
+    [InlineData("\"Password= ApiKey=x\", ")]
+    [InlineData("'\"")]
+    public void Quotes_take_linear_time(string part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        LinearTime.Check(part, text => new TrafficRedactor().RedactText(text));
+        LinearTime.Check(part, text => new TrafficRedactor().RedactFound("string", text));
+    }
 }

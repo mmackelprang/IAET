@@ -52,17 +52,24 @@ public sealed partial class TrafficRedactor
     /// <summary>Whether this instance collects secrets, and its results are thrown away.</summary>
     private readonly bool _isLearning;
 
+    /// <summary>Whether this instance reads the settings file of a program: see <see cref="RedactSettings"/>.</summary>
+    private readonly bool _isForSettings;
+
+    private readonly Lazy<TrafficRedactor> _forSettings;
+
     /// <param name="storedSecrets">Names and values of secrets that are removed wherever they are.</param>
     public TrafficRedactor(IEnumerable<KeyValuePair<string, string>>? storedSecrets = null)
         : this([.. storedSecrets ?? []], [], isLearning: false)
     {
     }
 
-    private TrafficRedactor(IReadOnlyCollection<KeyValuePair<string, string>> stored, HashSet<string> learned, bool isLearning)
+    private TrafficRedactor(IReadOnlyCollection<KeyValuePair<string, string>> stored, HashSet<string> learned, bool isLearning, bool isForSettings = false)
     {
         _stored = stored;
         _learned = learned;
         _isLearning = isLearning;
+        _isForSettings = isForSettings;
+        _forSettings = new Lazy<TrafficRedactor>(() => new TrafficRedactor(stored, learned, isLearning: false, isForSettings: true));
         _known = new Lazy<KnownSecrets>(() => isLearning ? KnownSecrets.None : new KnownSecrets(stored, learned));
         _members = new Lazy<KnownSecrets>(() => new KnownSecrets([], stored.Select(s => s.Value).Concat(learned)
             .Where(v => !KnownSecrets.IsCommon(v))
@@ -263,7 +270,7 @@ public sealed partial class TrafficRedactor
         return Path.GetExtension(fileName).ToUpperInvariant() switch
         {
             ".JSON" or ".HAR" => RedactBody(content, "application/json"),
-            ".CS" => RedactCode(content),
+            ".CS" => RedactCode(content, isCSharp: true),
             ".HTML" => RedactBody(content, "text/html"),
             _ => RedactText(content),
         };
@@ -305,7 +312,7 @@ public sealed partial class TrafficRedactor
 
     private string? RedactOptional(string? value) => value is null ? null : RedactAny(value, null, 1);
 
-    private string RedactCode(string code) => SecretRedactor.RedactCode(ReplaceKnown(code));
+    private string RedactCode(string code, bool isCSharp) => SecretRedactor.RedactCode(ReplaceKnown(code), isCSharp);
 
     private byte[] RedactBytes(byte[] payload)
     {
@@ -326,6 +333,8 @@ public sealed partial class TrafficRedactor
     /// <summary>Decides once what a text is, and hands it to one reader.</summary>
     private string RedactAny(string text, string? contentType, int depth)
     {
+        if (_isForSettings && RedactConnection(text) is { } connection)
+            return connection;
         // Too short for a known form, and without a sign that could stand between a name and a value.
         if (text.Length < 12 && contentType is null && text.AsSpan().IndexOfAny(Signs) < 0 && !IsBinary(text))
             return ReplaceKnown(text);
@@ -426,10 +435,15 @@ public sealed partial class TrafficRedactor
     private string ReplaceKnown(string text, string? mark = null) =>
         _known.Value.Replace(text, name => mark ?? (name.Length == 0 ? Mark : $"[REDACTED:{name}]"));
 
-    private string Hide(string value, string mark)
+    /// <param name="value">The secret.</param>
+    /// <param name="mark">What is written in its place.</param>
+    /// <param name="isConnection">Whether its name says that it is a connection string.</param>
+    private string Hide(string value, string mark, bool isConnection = false)
     {
         Learn(value);
-        return mark;
+        if (!_isForSettings)
+            return mark;
+        return (isConnection ? RedactConnectionValue(value) : null) ?? SecretRedactor.MarkLines(value, mark);
     }
 
     /// <summary>Remembers a secret in the form that it has here and without URL escapes.</summary>

@@ -205,11 +205,55 @@ public sealed class NativeGeneratorTests
 
     [Theory]
     [InlineData("plain_name@4", "`plain_name@4`")]
-    [InlineData("a|b", "a\\|b")]
+    [InlineData("a|b", "`a|b`")]
+    [InlineData("List<int> | <b>", "`List<int> | <b>`")]
     [InlineData("a`b<i>", "a\\`b\\<i\\>")]
     [InlineData(" ", "(empty)")]
     [InlineData("line\nnext\u0007", "`line next[U+0007]`")]
     public void Names_become_code_or_escaped_text(string name, string expected) => NativeFacts.Code(name).Should().Be(expected);
+
+    /// <summary>A backslash is only written where the sign would do something: many people read these files in a text editor.</summary>
+    [Theory]
+    [InlineData(@"Line skipped: # fees of spring", @"Line skipped: # fees of spring")]
+    [InlineData(@"C:\Labels\labels.txt", @"C:\Labels\labels.txt")]
+    [InlineData(@"\\server\share", @"\\\server\share")]
+    [InlineData(@"a \* b \", @"a \\\* b \\")]
+    [InlineData(@"# a", @"\# a")]
+    [InlineData(@"1. # a", @"1. \# a")]
+    [InlineData(@"a # #", @"a \# \#")]
+    [InlineData(@"2 * 3 and a * b", @"2 \* 3 and a * b")]
+    [InlineData(@"*a* and shop_Orders and _b_", @"\*a\* and shop_Orders and \_b\_")]
+    [InlineData(@"a < 5, R & D, AT&T, wait!", @"a < 5, R & D, AT&T, wait\!")]
+    [InlineData(@"<b> </b> <!-- <? a<", @"\<b\> \</b\> \<!-- \<? a\<")]
+    [InlineData(@"&lt; &#60; &#x3c; a&", @"\&lt; \&#60; \&#x3c; a\&")]
+    [InlineData(@"a ![b](c) d", @"a \!\[b\](c) d")]
+    [InlineData(@"a > b, x@y.z, https://a.b, www.a.b", @"a \> b, x\@y.z, https\://a.b, www\.a.b")]
+    public void Only_signs_with_an_effect_are_escaped(string text, string expected) => NativeFacts.Prose(text).Should().Be(expected);
+
+    /// <summary>A pipe ends a cell also inside of a code span, unless a backslash is before it, which is then not shown.</summary>
+    [Theory]
+    [InlineData("plain_name@4", "`plain_name@4`")]
+    [InlineData("a|b||<c>", "`a\\|b\\|\\|<c>`")]
+    [InlineData("C:\\x", "`C:\\x`")]
+    // With a backslash of its own before the pipe, or a backtick, a code span cannot show it.
+    [InlineData("a\\|b", "a\\\\\\|b")]
+    [InlineData("a`|b", "a\\`\\|b")]
+    public void A_table_cell_keeps_the_code_format_too(string name, string expected) => NativeFacts.CodeInTable(name).Should().Be(expected);
+
+    [Fact]
+    public void A_pipe_in_a_name_does_not_make_another_cell()
+    {
+        var knowledge = new NativeKnowledge
+        {
+            Binaries = [Binary(functions: [Function("a|b", "x", "one | two words")])],
+            Inventory = AppInventoryScanner.Build("C:/x", 1, [File("a|b.dll", AppFileKind.Native, main: true)]),
+        };
+
+        var rows = NativeReportGenerator.Generate("shop", knowledge).Split('\n').Where(l => l.StartsWith('|')).ToList();
+
+        rows.Should().Contain(r => r.Contains("`a\\|b.dll`", StringComparison.Ordinal)).And.Contain(r => r.Contains("| `a\\|b` |", StringComparison.Ordinal) && r.Contains("`one \\| two words`", StringComparison.Ordinal));
+        rows.Should().OnlyContain(r => !Regex.IsMatch(r, @"`[^`|]*(?<!\\)\|[^`|]*[^ `|]`"));
+    }
 
     [Fact]
     public void Prompt_fences_cannot_be_closed_by_pseudocode()

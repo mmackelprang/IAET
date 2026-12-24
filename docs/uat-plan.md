@@ -4,6 +4,8 @@
 **Date:** 2026-03-27
 **Targets:** GV (gv.com), Spotify (open.spotify.com), Google Maps (maps.google.com), Facebook (facebook.com)
 
+> **A record of March 2026, not updated.** Bugs that are called open here can be fixed by now, and later features (Android, native code, specifications) are missing. For the current state see the [user guide](user-guide.md) and the tests.
+
 ---
 
 ## AI-First Workflow

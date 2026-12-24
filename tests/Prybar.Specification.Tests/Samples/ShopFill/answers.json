@@ -1,0 +1,18 @@
+{
+  "answers": [
+    { "id": "QUE-1", "text": "I start it every morning with the file that the shop sends by mail.", "at": "2026-12-01T08:00:00+00:00", "facts": [] },
+    { "id": "QUE-3", "text": "No. I noticed only days later that a file was not read.", "at": "2026-12-01T08:05:00+00:00", "facts": ["F-42"] },
+    { "id": "QUE-6", "text": "Yes, we changed MaxRows once.", "at": "2026-11-02T08:00:00+00:00", "facts": ["F-13", "F-15", "F-900"] }
+  ],
+  "decisions": [
+    { "id": "REQ-1", "decision": "keep", "why": null, "at": "2026-12-01T08:10:00+00:00" },
+    { "id": "REQ-3", "decision": "change", "why": "A customer can have many orders. Leave out a line only when the same line was read before.", "at": "2026-12-01T08:11:00+00:00" },
+    { "id": "REQ-9", "decision": "keep", "why": "I need the help every time.", "at": "2026-12-01T08:12:00+00:00" },
+    { "id": "REQ-12", "decision": "change", "why": "Say how many lines were not read, and end with exit code 1.", "at": "2026-12-01T08:13:00+00:00" },
+    { "id": "REQ-13", "decision": "drop", "why": "I have never seen this file.", "at": "2026-12-01T08:14:00+00:00" }
+  ],
+  "corrections": [
+    { "id": "REQ-2", "text": "The customer must exist. When one is missing, I add it and start ShopFill again with the rest of the file.", "at": "2026-12-01T08:20:00+00:00", "facts": ["F-56", "F-28", "F-22"] },
+    { "id": "TST-6", "text": "Use a database with only two orders. The list shows both, and \"Done.2!\" is the last text of the list.", "at": "2026-12-01T08:21:00+00:00", "facts": ["F-62"] }
+  ]
+}

@@ -140,6 +140,42 @@ public sealed class CliRunnerTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_without_projects_is_named_and_so_is_one_above_that_has_some()
+    {
+        var root = Directory.CreateTempSubdirectory("prybar-none-").FullName;
+        try
+        {
+            var here = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "src", "tool")).FullName, ".prybar-projects");
+            MissingProject.DescribeNone(here).Should().Be($"No projects found. This may be the wrong folder: Prybar looked only in {here}.");
+
+            var project = Directory.CreateDirectory(Path.Combine(root, "src", ".prybar-projects", "shop")).FullName;
+            MissingProject.DescribeNone(here).Should().NotContain("There are projects", "a folder alone is no project");
+            File.WriteAllText(Path.Combine(project, "project.json"), "{}");
+            MissingProject.DescribeNone(here).Should().EndWith($"There are projects in {Path.Combine(root, "src")}: change to that folder and run the command again.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_missing_project_names_the_folder_and_where_the_project_is()
+    {
+        var above = Directory.CreateDirectory(Path.Combine(_dir.FullName, "work"));
+        var here = Directory.CreateDirectory(Path.Combine(above.FullName, "src", "app"));
+        var folder = Path.Combine(here.FullName, ".prybar-projects");
+        MissingProject.Describe(Path.Combine(folder, "shop"), "shop").Should().Be($"Project 'shop' not found. This may be the wrong folder: Prybar looked only in {folder}.");
+
+        var project = Directory.CreateDirectory(Path.Combine(above.FullName, ".iaet-projects", "shop"));
+        await File.WriteAllTextAsync(Path.Combine(project.FullName, "project.json"), "{}");
+        MissingProject.Describe(Path.Combine(folder, "shop"), "shop").Should().EndWith($" There is a project with this name in {above.FullName}: change to that folder and run the command again.");
+
+        var (_, error) = await RunAsync("project", "status", "--name", "nosuch");
+        error.IndexOf("wrong folder", StringComparison.Ordinal).Should().BePositive().And.BeLessThan(error.IndexOf("project create", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Unexpected_errors_keep_their_stack_trace()
     {
         var root = new RootCommand();

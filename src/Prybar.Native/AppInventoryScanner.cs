@@ -69,12 +69,8 @@ public static partial class AppInventoryScanner
                 ct.ThrowIfCancellationRequested();
                 // The full name is not used for this, because the system changes some names in it, such as "nul" and "a.".
                 var path = prefix + entry.Name;
-                if (IsDeviceName(entry.Name))
-                    files.Add(Unreadable(path, "has the name of a Windows device, not opened"));
-                else if (OperatingSystem.IsWindows() && (entry.Name[^1] is '.' or ' '))
-                    files.Add(Unreadable(path, "its name ends with a dot or space, so Windows would open another file; not opened"));
-                else if (IsLink(entry))
-                    files.Add(Unreadable(path, DescribeLink(root, entry)));
+                if (WhyNotOpened(root, entry) is { } reason)
+                    files.Add(Unreadable(path, reason));
                 else if (entry is FileInfo file)
                     files.Add(Describe(path, file));
                 else if (entry.FullName.Equals(exclude, PathComparison) || entry.Name is StoredNames.ProjectsFolder or StoredNames.FormerProjectsFolder)
@@ -88,12 +84,29 @@ public static partial class AppInventoryScanner
         return Order(files);
     }
 
+    /// <summary>Describes some files of one folder, in the order of their names in the list.</summary>
+    public static IReadOnlyList<AppFile> Describe(string folder, IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        var root = Path.GetFullPath(folder);
+        return names.Select(name =>
+        {
+            var file = new FileInfo(Path.Combine(root, name));
+            return WhyNotOpened(root, file) is { } reason ? Unreadable(name, reason) : Describe(name, file);
+        }).ToList();
+    }
+
+    private static string? WhyNotOpened(string root, FileSystemInfo entry) =>
+        IsDeviceName(entry.Name) ? "has the name of a Windows device, not opened"
+        : OperatingSystem.IsWindows() && (entry.Name[^1] is '.' or ' ') ? "its name ends with a dot or space, so Windows would open another file; not opened"
+        : IsLink(entry) ? DescribeLink(root, entry) : null;
+
     /// <summary>Start of the reason of files that <c>--max-files</c> left out.</summary>
     public const string OverLimit = "over the limit of ";
 
     private const string PackageFile = "/package.json";
 
-    /// <summary>True for the kinds that <c>prybar native analyze --app</c> reads itself.</summary>
+    /// <summary>True for the kinds that <c>prybar native analyze</c> reads itself in an application.</summary>
     public static bool CanBeAnalyzed(AppFileKind kind) =>
         kind is AppFileKind.Native or AppFileKind.DotNet or AppFileKind.ElectronArchive or AppFileKind.ElectronFolder;
 
@@ -110,7 +123,7 @@ public static partial class AppInventoryScanner
         var names = earlierNames ?? new Dictionary<string, string>();
         var taken = files.Select(f => names.GetValueOrDefault(f.Path)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var chosen = files.Where(IsOpen).GroupBy(f => f.Kind)
-            .SelectMany(g => g.OrderBy(f => f.Kind == AppFileKind.DotNet && DotNet.DotNetAnalyzer.IsFrameworkName(f.Path) ? 1 : 0).Take(maxFiles))
+            .SelectMany(g => g.OrderBy(f => f.Kind == AppFileKind.DotNet && !f.IsMain && DotNet.DotNetAnalyzer.IsFrameworkName(f.Path) ? 1 : 0).Take(maxFiles))
             .Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         var result = files.Select(file =>
         {

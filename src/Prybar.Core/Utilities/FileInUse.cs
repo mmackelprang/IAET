@@ -33,6 +33,29 @@ public static class FileInUse
         }
     }
 
+    /// <summary>
+    /// Holds a file open as a lock for one run at a time, and waits for another run that has it. The lock ends with the
+    /// process. The file itself stays: on Linux, deleting it would let two runs lock two different files.
+    /// </summary>
+    /// <param name="path">The file to hold open; its folder must exist.</param>
+    /// <param name="patience">How long to wait. After that the error is one for which <see cref="Is"/> is true.</param>
+    /// <param name="ct">Cancels the wait.</param>
+    public static async Task<IDisposable> LockAsync(string path, TimeSpan patience, CancellationToken ct = default)
+    {
+        var started = TimeProvider.System.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex) when (Is(ex) && TimeProvider.System.GetElapsedTime(started) < patience)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>Windows reports "access denied" for replacing an open file, so this looks for the cause.</summary>
     internal static bool IsOpenElsewhere(string path)
     {

@@ -8,7 +8,7 @@ Generates documentation and API artifacts from captured Prybar session data.
 
 `Prybar.Export` aggregates HTTP requests, endpoint groups, WebSocket/SSE streams, and
 inferred JSON schemas from a capture session into an `ExportContext`, then renders
-that context to one of six output formats. `LoadAsync` hides credentials with
+that context to one of eight output formats. `LoadAsync` hides credentials with
 `TrafficRedactor` after it has inferred the schemas, so generators only see redacted data. What is found and
 what is not: `docs/user-guide.md`, "What Is Hidden and What Is Not".
 
@@ -51,6 +51,8 @@ that returns a string.
 | `PostmanGenerator` | Request collection | Postman v2.1.0 JSON |
 | `CSharpClientGenerator` | Typed HTTP client | C# source |
 | `HarGenerator` | HTTP archive | HAR 1.2 JSON |
+| `InvestigationNarrativeGenerator` | Story of the investigation | Markdown |
+| `ClientPromptGenerator` | Prompt for an AI that writes a client | Markdown |
 
 Two more work from a project's native findings (`NativeKnowledge`) and need no session. They escape names and
 texts, because those come from the analyzed files.
@@ -59,6 +61,22 @@ texts, because those come from the analyzed files.
 |---|---|---|
 | `NativeReportGenerator` | Report about an application or its native files | Markdown |
 | `NativePromptSection` | Native part of the smart client prompt, limited in size | Markdown |
+
+`CoverageReportGenerator`, `HumanActionItemsGenerator` and `SecretsAuditGenerator` exist, but no command uses them.
+
+The four documents of `prybar export spec` are written by `Prybar.Specification`.
+
+---
+
+## Redaction
+
+| Type | For |
+|---|---|
+| `TrafficRedactor` | Captured traffic, settings files and native findings: decides the format of a text and gives it to one reader |
+| `SecretRedactor` | Free text and code, connection strings and SQL |
+| `SecretNames`, `SecretValues`, `KnownForms` | Which names hold a secret, which values look random, and the forms of known tokens |
+
+It is best effort. A new way out of Prybar needs one of them and a test. Why it works this way: `docs/architecture.md`, "Redaction at the output, not in the catalog".
 
 ---
 
@@ -97,6 +115,11 @@ prybar export csharp --session-id <guid> --output client.cs
 
 # HAR 1.2 HTTP archive
 prybar export har --session-id <guid> --output session.har
+
+# Narrative, and a prompt for an AI that writes a client
+prybar export narrative --session-id <guid>
+prybar export client-prompt --session-id <guid>
+prybar export smart-client-prompt --project <name>
 
 # Report about native code (project knowledge, no session)
 prybar export native-report --project <name>   # redaction is best effort: read it before you share it

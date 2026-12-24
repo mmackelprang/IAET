@@ -120,6 +120,8 @@ public sealed partial class KnownSecrets
             position = start + _values[found].Length;
             var (from, to) = decoded is null ? (start, position) : (decoded.Starts[start], decoded.Starts[position]);
             (result ??= new StringBuilder()).Append(text, copied, from - copied).Append(mark(_names[found]));
+            // The lines after it keep their numbers.
+            result.Append('\n', text.AsSpan(from, to - from).Count('\n'));
             copied = to;
         }
         return result is null ? text : result.Append(text, copied, text.Length - copied).ToString();
@@ -202,6 +204,12 @@ public sealed partial class KnownSecrets
         yield return value;
         if (IsCommon(value))
             yield break;
+        if (value.Contains('\n', StringComparison.Ordinal))
+        {
+            var lines = value.Replace("\r\n", "\n", StringComparison.Ordinal);
+            yield return lines;
+            yield return lines.Replace("\n", "\r\n", StringComparison.Ordinal);
+        }
         if (value.Contains(' ', StringComparison.Ordinal))
             yield return value.Replace(' ', '+');
 

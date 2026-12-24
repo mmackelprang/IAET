@@ -90,7 +90,7 @@ public sealed class MyCustomListener : IProtocolListener
 }
 ```
 
-Register your custom listener in DI and resolve it alongside the built-in ones when creating the session.
+Add your listener to the lists in `CaptureCommand` and `InvestigateCommand` (`Prybar.Cli`). Registering it in DI has no effect.
 
 ## RequestSanitizer
 

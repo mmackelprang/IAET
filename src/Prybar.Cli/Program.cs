@@ -34,9 +34,10 @@ Log.Logger = new LoggerConfiguration()
     .CreateLogger();
 
 // Watching appsettings.json means watching the whole working directory, which holds .prybar-projects. The many renames
-// of a zword store there can crash the watcher and with it the process. The option goes first, so that it cannot be
-// taken for the value of the last argument.
-var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false", .. args])
+// of a zword store there can crash the watcher and with it the process.
+// The arguments are no settings, and no command takes one that it does not know: "-a=b" would end the program here with a
+// stack trace, and an answer of an owner such as "contentRoot=x" would change it.
+var host = Host.CreateDefaultBuilder(["--hostBuilder:reloadConfigOnChange=false"])
     .UseSerilog()
     .ConfigureServices((context, services) =>
     {
@@ -90,6 +91,7 @@ var rootCommand = new RootCommand("Prybar - opens up applications and documents 
     ApkCommand.Create(host.Services),
     AnalyzeCommand.Create(host.Services),
     NativeCommand.Create(host.Services),
+    SpecCommand.Create(host.Services),
     DoctorCommand.Create(host.Services),
 };
 

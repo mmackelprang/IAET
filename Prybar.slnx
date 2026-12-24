@@ -18,6 +18,7 @@
     <Project Path="src/Prybar.Diagrams/Prybar.Diagrams.csproj" />
     <Project Path="src/Prybar.Android/Prybar.Android.csproj" />
     <Project Path="src/Prybar.Native/Prybar.Native.csproj" />
+    <Project Path="src/Prybar.Specification/Prybar.Specification.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Prybar.Capture.Tests/Prybar.Capture.Tests.csproj" />
@@ -38,5 +39,6 @@
     <Project Path="tests/Prybar.Diagrams.Tests/Prybar.Diagrams.Tests.csproj" />
     <Project Path="tests/Prybar.Android.Tests/Prybar.Android.Tests.csproj" />
     <Project Path="tests/Prybar.Native.Tests/Prybar.Native.Tests.csproj" />
+    <Project Path="tests/Prybar.Specification.Tests/Prybar.Specification.Tests.csproj" />
   </Folder>
 </Solution>

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CA1707;CA2007</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="FluentAssertions" Version="8.9.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="NSubstitute" Version="5.3.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Prybar.Specification\Prybar.Specification.csproj" />
+    <ProjectReference Include="..\..\src\Prybar.Core\Prybar.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\LinearTime.cs" Link="Shared\LinearTime.cs" />
+    <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
+    <!-- An invented program in the form in which ilspycmd writes it; read by the tests, not compiled -->
+    <Compile Remove="Samples\**" />
+    <Content Include="Samples\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Its example of a draft is applied to this program -->
+    <Content Include="..\..\agents\spec-writer.md" Link="Docs\spec-writer.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

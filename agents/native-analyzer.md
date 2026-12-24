@@ -14,6 +14,7 @@ prybar doctor
 prybar native analyze --project <project>
 prybar native analyze --project <project> --binary path/to/libfoo.so [--binary ...]
 prybar native analyze --project <project> --app <folder> [--max-files 25]   # whole desktop application: native, .NET and Electron files
+prybar native analyze --project <project> --program <file>   # one .NET program in a folder with unrelated ones: its own files only
 prybar native analyze --project <project> --decompile            # include pseudocode (needs zword or Ghidra)
 prybar native analyze --project <project> --engine zword|ghidra|none   # default auto: zword, else Ghidra, else static only
 prybar native analyze --project <project> --zword-path <path>    # when zword is not on PATH
@@ -21,6 +22,9 @@ prybar native analyze --project <project> --app <folder> --ilspy-path <path>   #
 prybar native analyze --project <project> --ghidra-path <dir>    # when GHIDRA_INSTALL_DIR is not set
 prybar native analyze --project <project> --no-ghidra            # never use Ghidra, not even as the fallback
 prybar native analyze --project <project> --engine ghidra --language ARM:LE:32:v8 --ghidra-timeout 60   # wrong processor guess / big binary
+
+# After --program: the facts for a specification (PRD, design document, test plan). The Lead goes on from there
+prybar spec facts --project <project>
 
 # Bounded search across exports, imports, JNI bindings, URLs, BLE UUIDs, function names and function-referenced strings
 prybar native search --project <project> --query <text> [--limit 50]
@@ -35,7 +39,7 @@ prybar export native-report --project <project>
 `native analyze` writes:
 - `knowledge/native-binaries.json` — per binary: format, architecture, ABI, needed libraries, imports, exports, JNI bindings (`Java_*` symbols decoded to `class.method`), URL literals, BLE UUIDs, library fingerprints (OpenSSL, protobuf, Flutter, ...), functions from zword or Ghidra (when available), plus `evidence`, `unknowns` and `limitations`. `kind` says what an entry is. Entries of kind `dotNet` have `assemblies` (target framework, references with versions), `types`, P/Invoke calls as `imports` with `declaredBy`, and `sourceFolder`. In .NET and Electron entries, `urls` have `httpMethod`, `sourceFile` and `lineNumber`
 - `native/source/<file>/` (with `--app` and ilspycmd): C# source of .NET files. In a packed program, `source/<library>/`; `unreadLibraries` in the results names what was not read (raise `--max-packed`). Never build it
-- If `--app` stops because files are missing, ask the user whether the drive is connected. Do not add `--accept-missing` yourself: it removes earlier results
+- If `--app` or `--program` stops because files are missing, ask the user whether the drive is connected. If it stops because the project holds another program or a whole folder, use a project of its own. Do not add `--accept-missing` yourself: it removes earlier results
 - `knowledge/app-inventory.json` (with `--app`): every file with its kind (`native`, `dotNet`, `electronArchive`, `electronFolder`, `android`, `java`, `script`, `other`, `unreadable`), which ones look like main programs, which analyzer read a file (`analyzedBy`) or why none did, and `isUnfinished` when the run was stopped
 - `knowledge/unknowns.json` — the residual-unknowns ledger (merged; hand-resolved entries are preserved)
 - `output/diagrams/jni-bridge.mmd` — Java ↔ native bridge diagram when JNI bindings exist
@@ -60,6 +64,8 @@ When dispatched by the Lead Investigator:
 6. **Keep the unknowns honest.** If a function could not be decompiled, no decompiler ran, or a value is only known at runtime, it stays in `knowledge/unknowns.json` with a suggested action. Never guess a byte layout and present it as fact.
 
 For a **desktop application**, start with `--app <folder>` instead of the Java side. Read `knowledge/app-inventory.json` first: main programs are a guess from the file layout, and files without `analyzedBy` hold code you have not seen. Say so in the report. For .NET files, start from the calls in `urls`, open the C# source at that file and line, and follow P/Invoke calls into the native libraries. For Electron files, Prybar looks only for addresses and calls, not for what the JavaScript does. An HTTP method there is an inference. For an `android` file, tell the Lead to run `prybar apk` in a project of its own. Then follow the main program's imports into the application's own libraries, and finish with `prybar export native-report`. Its redaction is best effort, so read the result for secrets. A second `--app` run replaces the first; use another project for another application.
+
+For **one .NET program that the owner wants to understand or rebuild**, use `--program <file>`, run `prybar spec facts`, and hand over to the Lead. The rules of the program are the work of the Spec Writer (`agents/spec-writer.md`), which reads only `spec/`. Report what was not read: assemblies that are missing, and whether ilspycmd wrote the source.
 
 ## Evidence Discipline
 

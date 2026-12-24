@@ -13,7 +13,7 @@ prybar schema show --session-id <guid> --endpoint "GET /api/users" --format json
 prybar schema show --session-id <guid> --endpoint "GET /api/users" --format csharp
 prybar schema show --session-id <guid> --endpoint "GET /api/users" --format openapi
 
-# Replay a request (dry-run to check if auth still works)
+# Show what a replay would send. A dry run sends nothing, so it says nothing about auth
 prybar replay run --request-id <guid> --dry-run
 
 # List endpoints
@@ -80,4 +80,4 @@ When dispatched by the Lead Investigator:
 
 - **NEVER include actual token values** in dependency descriptions — use descriptive names
 - Note non-JSON bodies as limitations, don't crash on them
-- If replay dry-run shows 401, flag that auth may have expired
+- If a replay (without `--dry-run`) shows 401, flag that auth may have expired. It sends a real request: ask the Lead before

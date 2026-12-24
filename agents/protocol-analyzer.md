@@ -15,7 +15,7 @@ prybar streams show --stream-id <guid>
 prybar streams frames --stream-id <guid>
 ```
 
-The Prybar protocol analysis library provides:
+Read the frames that these commands print yourself. The library `Prybar.ProtocolAnalysis` has classes for the same task, but no command uses them yet:
 ```csharp
 // Prybar.ProtocolAnalysis namespace
 WebSocketAnalyzer    // Message type classification, heartbeat detection

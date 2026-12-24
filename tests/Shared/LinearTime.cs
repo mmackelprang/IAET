@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using FluentAssertions;
 
-namespace Prybar.Export.Tests;
+namespace Prybar.Tests.Probes;
 
 /// <summary>
 /// Checks that work grows in step with the size of the text. A time limit alone also fails on a slow machine

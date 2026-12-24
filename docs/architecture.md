@@ -2,6 +2,8 @@
 
 ## Assembly Dependency Diagram
 
+An arrow goes from a library to the one that uses it.
+
 ```mermaid
 graph TD
     Core["Prybar.Core
@@ -34,6 +36,10 @@ data flow tracing (Cronet)"]
 ELF/PE/Mach-O detection · ELF reader
 strings · JNI decoder · library fingerprints
 zword / Ghidra engines + cache"]
+    Specification["Prybar.Specification
+facts · drafts · check
+answers of the owner
+PRD · design · test plan"]
     JsAnalysis["Prybar.JsAnalysis
 Bundle analysis · URL extraction
 CrossEndpointCorrelator
@@ -41,10 +47,11 @@ RecursiveProtojsonAnalyzer"]
     ProtocolAnalysis["Prybar.ProtocolAnalysis
 WebSocket · SDP · SIP
 WebRTC session reconstruction
-HLS/DASH · state machines"]
+HLS/DASH · state machines
+not used by a command yet"]
     Agents["Prybar.Agents
-Lead Investigator protocol
-11 specialist agents"]
+rounds of an investigation
+not used by a command yet"]
     Projects["Prybar.Projects
 .prybar-projects/ store
 auto-status detection"]
@@ -57,34 +64,45 @@ Sequence · DataFlow · StateMachine
 DependencyGraph · ConfidenceAnnotator"]
     Cli["Prybar.Cli (dotnet global tool)"]
 
-    Core --> Capture
-    Core --> Catalog
-    Core --> Schema
-    Core --> Replay
-    Core --> Export
-    Core --> Crawler
+    Core --> Agents
+    Projects --> Agents
+    Secrets --> Agents
     Core --> Android
-    Core --> Native
-    Native --> Cli
-    Native --> Export
-    Native --> Explorer
-    Core --> JsAnalysis
-    Core --> ProtocolAnalysis
+    JsAnalysis --> Android
+    Core --> Capture
+    Crawler --> Capture
+    Core --> Catalog
+    Core --> Cookies
+    Capture --> Cookies
+    Core --> Crawler
+    Catalog --> Crawler
     Core --> Diagrams
-    Projects --> Cli
-    Secrets --> Cli
-    Agents --> Cli
-    Cookies --> Cli
-    Catalog --> Export
-    Schema --> Export
+    Android --> Diagrams
+    Core --> Explorer
     Catalog --> Explorer
     Schema --> Explorer
     Replay --> Explorer
     Export --> Explorer
-    JsAnalysis --> Cli
-    ProtocolAnalysis --> Cli
-    Android --> Cli
-    Diagrams --> Cli
+    Native --> Explorer
+    Projects --> Explorer
+    Secrets --> Explorer
+    Core --> Export
+    Catalog --> Export
+    Schema --> Export
+    Native --> Export
+    Core --> JsAnalysis
+    Core --> Native
+    JsAnalysis --> Native
+    Core --> Projects
+    Core --> ProtocolAnalysis
+    Core --> Replay
+    Core --> Schema
+    JsAnalysis --> Schema
+    Core --> Secrets
+    Core --> Specification
+    Native --> Specification
+    Export --> Specification
+    Core --> Cli
     Capture --> Cli
     Catalog --> Cli
     Schema --> Cli
@@ -92,6 +110,14 @@ DependencyGraph · ConfidenceAnnotator"]
     Export --> Cli
     Crawler --> Cli
     Explorer --> Cli
+    Projects --> Cli
+    Secrets --> Cli
+    Agents --> Cli
+    Cookies --> Cli
+    Diagrams --> Cli
+    Android --> Cli
+    Native --> Cli
+    Specification --> Cli
 ```
 
 ## Data Flow
@@ -129,9 +155,6 @@ zword / Ghidra engines + cache"]
     JsAnalysis["Prybar.JsAnalysis
 CrossEndpointCorrelator
 value tracing across endpoints"]
-    Protocol["Prybar.ProtocolAnalysis
-SipAnalyzer · WebRtcSessionReconstructor
-WebSocketAnalyzer"]
     Replay["Prybar.Replay → ReplayResult"]
     Export["Prybar.Export → OpenAPI / Postman / HAR
 narrative / smart-client-prompt"]
@@ -143,6 +166,10 @@ data flow tracing (Cronet)"]
 lib/*.so → ELF symbols · strings
 JNI bridge · fingerprints
 zword or Ghidra: functions · pseudocode"]
+    Spec["Prybar.Specification
+spec/evidence · spec.json · answers.json
+output/prd.md · design.md
+test-plan.md · questions.md"]
     Unknowns["knowledge/unknowns.json
 residual-unknowns ledger"]
     Knowledge["knowledge/*.json
@@ -152,7 +179,7 @@ correlations · dependencies"]
 static HTML or dynamic SPA
 (prybar dashboard / prybar explore)"]
     Diagrams["Prybar.Diagrams
-sequence · data flow · state machine"]
+data flow (prybar apk)"]
 
     Browser --> Cdp
     Browser --> Extension
@@ -166,7 +193,6 @@ sequence · data flow · state machine"]
     UpsertGroup --> SQLite
     SQLite --> Schema
     SQLite --> JsAnalysis
-    SQLite --> Protocol
     SQLite --> Replay
     SQLite --> Export
     ApkAnalysis --> Knowledge
@@ -174,8 +200,8 @@ sequence · data flow · state machine"]
     NativeAnalysis --> Knowledge
     NativeAnalysis --> Unknowns
     Unknowns --> Dashboard
+    Knowledge -->|one .NET program| Spec
     JsAnalysis --> Knowledge
-    Protocol --> Knowledge
     Knowledge --> Export
     Knowledge --> Dashboard
     Export --> Dashboard
@@ -185,7 +211,9 @@ sequence · data flow · state machine"]
 ## Design Decisions
 
 ### Dependency inversion via Prybar.Core
-All concrete assemblies depend on `Prybar.Core`, never on each other. This keeps `Prybar.Capture` and `Prybar.Catalog` independently testable and swappable. The CLI is the only composition root.
+Every library depends on `Prybar.Core` and gets services of others through its interfaces. Some also use another library directly, as the diagram shows: `Prybar.Export` builds on the catalog, the schemas and the native findings, and `Prybar.Specification` on the export for its redaction. There are no cycles. Services are put together in two places: `Program.cs` for the commands, and `ExplorerApp` for the web host of `prybar explore`.
+
+Some parts are built and tested, but no command uses them yet. The [developer guide](developer-guide.md#built-but-not-connected) lists them.
 
 ### EF Core over raw SQLite
 EF Core was chosen for migration management and LINQ query composition. The tradeoff is a larger binary; the benefit is that schema evolution (adding columns, indexes) is tracked in source-controlled migration files with zero manual SQL.
@@ -209,7 +237,7 @@ Redaction must not change what a document says about the API. Only values change
 Playwright (Chromium via CDP) was chosen over raw proxy interception because it can capture traffic from single-page applications that make XHR/fetch calls inside complex authentication flows without requiring SSL certificate trust overrides on the host machine.
 
 ### Deep Field Resolver for protojson
-Google APIs return protojson (positional JSON arrays with no field names). The Deep Field Resolver combines three strategies to infer field names: value-type heuristics, cross-endpoint correlation (shared values across responses), and ProtoFieldMapper (matching against `.proto` field names extracted from decompiled APK source).
+Google APIs return protojson (positional JSON arrays with no field names). The Deep Field Resolver infers field names from the values. The code can also use the path of the endpoint, and field names that `ProtoFieldMapper` finds in decompiled source, but no command passes these yet. `prybar analyze correlate` compares values across endpoints on its own.
 
 ### L2CAP parsing for non-GATT BLE
 Many BLE devices use L2CAP dynamic channels instead of GATT for high-throughput data transfer. The L2CAP protocol extractor parses connection-oriented channel frames from HCI snoop logs, enabling analysis of devices that do not expose standard GATT services.
@@ -234,6 +262,16 @@ Tables are recorded as observations. Functions are derivations: high confidence 
 Names, texts and pseudocode come from the analyzed file, and its author can put anything there. The Native tab builds its page with text nodes and event listeners, never with HTML strings. `NativeReportGenerator` escapes Markdown and picks code fences longer than any run of backticks in the content. `NativePromptSection` keeps such text in fenced blocks and tells the reader to treat it as data. The knowledge file can be many megabytes, so the Explorer serves it in parts: overview, one file, one function. The Report tab renders Markdown, so DOMPurify keeps only the elements that the report uses and only links to its own sections.
 
 `SecretRedactor` hides common forms of credentials. It reads values with a scanner whose time grows linearly, because the text is hostile, and it is best effort by design.
+
+### The specification is data, the documents are output
+`Prybar.Specification` keeps what a program does in `spec/spec.json`: facts with a quote, and entries (features, requirements, design entries, tests, questions) that name the facts they rest on. The four documents are generated from it, so nobody edits them and nothing can be lost there. What the headers and attributes of the program file say about its build is read by `ProgramBuild`, which replaces the name of a user in the path of the PDB file before anything is stored. `FactsRun` reads the facts from redacted copies in `spec/evidence/` with Roslyn as a parser only. A fact keeps its id as long as its kind, subject and value are the same, whatever the file hash, line or decompiler version, so an answer of the owner stays valid after a new build. The same facts do not make every statement true: `CodeChanges` compares the copies of both builds member by member, and the entries with facts in changed code are warned about until they were looked at. `EvidenceSha256` in `spec.json` ties the file to its copies, and a run that was ended in between is put right by the next one.
+
+Agents in Claude Code do the reasoning. Prybar calls no AI service, and trusts no draft: `DraftRun` takes all of it or nothing, and looks for each quote in the copy. `SpecCheck` proves that quotes exist and that statements name their evidence. It does not judge what a quote means, and says so. That is the task of a second agent that did not write the draft (`agents/spec-critic.md`).
+
+The words of the owner are in `spec/answers.json`. Only `spec answer`, `correct` and `decide` write there, and they are stored exactly as given, because nobody can make them again. The documents call only these words "confirmed by you".
+
+### Files that another program has open
+`FileInUse` in `Prybar.Core` tells an error that can be over in a moment (a virus scanner, an editor, another run) from a damaged file or missing rights. It opens a file for reading and waits a moment for it, and it holds the lock files with which runs take turns, such as `spec/.lock`. A lock ends with its process, so a crash leaves none behind.
 
 ### Explorer access
 The Explorer has no login. It listens on localhost and rejects other host names, which stops DNS rebinding. It opens a capture database for reading first and shows project data only when the tables do not fit.

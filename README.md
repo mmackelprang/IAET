@@ -1,6 +1,6 @@
 # Prybar
 
-Prybar (formerly IAET) is a toolkit for discovering, capturing, analyzing, and documenting undocumented APIs from web applications, Android APKs, and BLE devices. It intercepts HTTP traffic via the Chrome DevTools Protocol or a browser extension, decompiles APKs to extract endpoints and BLE services, traces data flows through source code, and persists everything to a local SQLite catalog for analysis and export.
+Prybar (formerly IAET) is a toolkit for discovering, capturing, analyzing, and documenting undocumented APIs from web applications, Android APKs, and BLE devices, and for writing down what an old program does. It intercepts HTTP traffic via the Chrome DevTools Protocol or a browser extension, decompiles APKs to extract endpoints and BLE services, traces data flows through source code, and persists everything to a local SQLite catalog for analysis and export.
 
 Intended for educational and security research purposes only.
 
@@ -70,6 +70,7 @@ prybar doctor                                          # is zword / Ghidra / jad
 prybar native analyze --project my-device              # auto-discovers lib/<abi>/*.so from the decompiled APK
 prybar native analyze --project my-app --binary ./app.exe --decompile   # explicit binaries, with pseudocode
 prybar native analyze --project my-app --app "C:/Program Files/Vendor App" --decompile   # a whole application folder
+prybar native analyze --project my-app --program D:/tools/ShopFill.exe   # one .NET program in a folder with others
 prybar export native-report --project my-app           # a readable document about the application
 prybar native search  --project my-device --query frequency
 prybar native function --project my-device --name Java_com_vendor_radio_NativeBridge_setFrequency
@@ -85,6 +86,20 @@ With `--app`, other kinds of files go to their own analyzers: .NET files to **[i
 Prybar installs none of these tools, and the target binary is never run or changed.
 
 `prybar explore --projects .prybar-projects` shows the results in the Native tab. It needs no capture database. The [desktop walkthrough](docs/user-guide.md#use-case-5-documenting-a-windows-application) goes through all steps.
+
+### Specification of an old program (.NET)
+
+```bash
+prybar project create --name shop-fill --url file://shop-fill --target-type desktop
+prybar native analyze --project shop-fill --program D:/tools/ShopFill.exe
+prybar spec facts     --project shop-fill       # facts, each with a quote from the program
+# In Claude Code: "Write the specification of the project shop-fill"
+prybar spec questions --project shop-fill       # what only you can answer
+prybar spec answer QUE-1 "I start it every morning." --project shop-fill
+prybar export spec    --project shop-fill       # prd.md, design.md, test-plan.md, questions.md
+```
+
+For a program whose source is lost, and that you want to understand or build again. Two agents do the reading: one writes, the other tries to prove it wrong. Prybar checks that every quote exists, and never runs the program. See the [walkthrough](docs/user-guide.md#use-case-6-writing-a-prd-and-design-document-for-an-old-program).
 
 ### Agent-driven investigation
 
@@ -106,16 +121,17 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Android APK analysis** — jadx decompilation, endpoint extraction, auth pattern detection, manifest permissions, network security config (cert pinning), network data flow tracing (Cronet support)
 - **Native binary analysis** — ELF/PE/Mach-O identification, ELF import/export tables, JNI bridge decoding (`Java_*` → `class.method`), URL and BLE UUID literals, library fingerprints (OpenSSL, protobuf, Flutter, ...), PE/Mach-O import and export tables through zword, functions and pseudocode through an optional zword or Ghidra engine, with a content-addressed cache
 - **Application inventory**: `prybar native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron, Android or other and gives each to the right analyzer: types, P/Invoke calls, HTTP calls and C# source of .NET files, and addresses and HTTP calls in the JavaScript of Electron applications. It names the analyzer of each file, or the reason why none read it
+- **Specification of a program**: `prybar spec` and `prybar export spec` turn one .NET program into a PRD, a design document, a test plan and questions to its owner. Each statement names its evidence and says how certain it is, and answers of the owner are kept when the program changes
 - **Evidence contract** — findings carry `observation | derivation | inference | unknown`, provider, artifact SHA-256, location, confidence and limitations; open questions are tracked in `knowledge/unknowns.json`
 - **Environment check** — `prybar doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword, ilspycmd and Ghidra and lists which capabilities each unlocks
 - **BLE device analysis** — service/characteristic UUID discovery from decompiled source, L2CAP dynamic channel parsing for non-GATT devices, BLE data flow tracing (characteristic to UI mapping), HCI snoop log import for runtime correlation
-- **Protocol analysis** — SipAnalyzer for SIP-over-WebSocket signaling, WebRTC session reconstruction from SDP/ICE, protojson field name inference (Deep Field Resolver with endpoint context and APK source)
-- **Cross-endpoint correlation** — value tracing across endpoints and streams to resolve protojson field names and discover data dependencies
-- **Agent investigation system** — autonomous multi-round investigation with 12 specialist Claude Code agents including APK Analyzer, Native Analyzer, API Expert, and Lead Investigator with autonomous coordinator mode
+- **Protocol analysis**: field names for protojson, guessed from the values. A library for SIP, WebRTC and WebSocket streams is there too, but no command uses it yet
+- **Cross-endpoint correlation** — value tracing across endpoints and streams to find data dependencies and the meaning of protojson fields
+- **Agent investigation system** — autonomous multi-round investigation with 14 Claude Code agents including APK Analyzer, Native Analyzer, Spec Writer, Spec Critic, API Expert, and Lead Investigator with autonomous coordinator mode
 - **SQLite endpoint catalog** — persistent storage with automatic deduplication and observation counting
-- **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson with ProtoFieldMapper for name recovery from decompiled APK source
+- **Schema inference** — JSON Schema (draft-07), C# records, and OpenAPI 3.1 fragments; detects protojson
 - **HTTP replay** — field-level JSON diff, pluggable auth provider, rate limiting, Polly retry + circuit breaker, dry-run mode
-- **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, hybrid or native), native-report
+- **Export** — Markdown report, HTML, OpenAPI 3.1 YAML, Postman v2.1.0, typed C# client, HAR 1.2, narrative, AI client-generation prompt, adaptive smart-client-prompt (web, BLE, hybrid or native), native-report, specification of a program
 - **Dynamic dashboard** — `prybar explore --db catalog.db --projects .prybar-projects` serves a live SPA with project selection, Native and Report tabs, Swagger UI, and next-steps recommendations. Without a capture database it shows project data only
 - **Static dashboard** — `prybar dashboard` generates a self-contained HTML overview
 - **Research state management** — `prybar project complete` and `prybar project rerun` for marking investigation lifecycle; auto-detect project status from captures and knowledge
@@ -124,7 +140,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Secrets management** — per-project `.env.prybar` file; never committed to git
 - **Semi-autonomous crawler**: follows the first link on each page, with configurable depth, blacklists, and TypeScript recipe execution
 - **Cookie analysis** — lifecycle tracking, rotation detection, expiry warnings across snapshots
-- **Diagrams** — Mermaid sequence, data flow, state machine, dependency graph, and confidence-annotated diagrams
+- **Diagrams**: Mermaid. `prybar apk` draws data flows, and the Diagram Generator agent writes sequence, state and dependency diagrams
 
 ---
 
@@ -179,7 +195,9 @@ prybar
 │   ├── har                 --session-id <guid>  [--output <path>]  [--project <name>]
 │   ├── narrative           --session-id <guid>  [--output <path>]  [--project <name>]
 │   ├── client-prompt       --session-id <guid>  [--output <path>]  [--project <name>]
-│   └── smart-client-prompt --project <name>  [--language <lang>]
+│   ├── smart-client-prompt --project <name>  [--language <lang>]
+│   ├── native-report       --project <name>  [--output <path>]
+│   └── spec                --project <name>  [--draft]
 │
 ├── analyze
 │   └── correlate  --project <name>  --session-id <guid>
@@ -196,7 +214,7 @@ prybar
 │   └── ble        --project <name>  [--trace-dataflow]  [--hci-log <path>]
 │
 ├── native
-│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--max-files <n>]  [--accept-missing]
+│   ├── analyze   --project <name>  [--binary <path>]...  [--app <folder>]  [--program <file>]  [--max-files <n>]  [--accept-missing]
 │   │             [--engine auto|zword|ghidra|none]
 │   │             [--zword-path <path>]  [--zword-timeout <minutes>]  [--ghidra-path <dir>]
 │   │             [--ilspy-path <path>]  [--ilspy-timeout <minutes>]  [--max-packed <n>]
@@ -205,6 +223,17 @@ prybar
 │   ├── search    --project <name>  --query <text>  [--limit <n>]
 │   └── function  --project <name>  --name <fn|0xaddr>  [--binary <file>]
 │                 [--zword-path <path>]  [--zword-timeout <minutes>]
+│
+├── spec
+│   ├── facts      --project <name>  [--accept-missing]
+│   ├── apply      --project <name>  --file <draft.json>  [--update]  [--ids]
+│   ├── show       [<id> ...]  --project <name>  [--facts | --entries]
+│   ├── check      --project <name>  [--all]
+│   ├── questions  --project <name>  [--all]
+│   ├── answer     <QUE-id>  "<text>"|--file <path>  --project <name>
+│   │              |--from <other project>  --project <name>
+│   ├── correct    <id>  "<text>"|--file <path>  --project <name>
+│   └── decide     <REQ-id>  keep|change|drop|undecided  ["<reason>"|--file <path>]  --project <name>
 │
 ├── doctor     [--json]
 │
@@ -231,7 +260,7 @@ prybar
 
 ## Architecture
 
-See **[docs/architecture.md](docs/architecture.md)** for the full dependency diagram and data flow.
+See **[docs/architecture.md](docs/architecture.md)** for the full dependency diagram, the data flow and the reasons behind the design.
 
 ---
 
@@ -260,6 +289,8 @@ pwsh scripts/build.ps1 -Target pack
 ```
 
 Artifacts are written to `artifacts/`.
+
+The **[developer guide](docs/developer-guide.md)** says where things are, how to add a command, an export or a tool, and which parts are not connected yet.
 
 ---
 

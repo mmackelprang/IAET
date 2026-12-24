@@ -27,8 +27,8 @@ internal static partial class DotNetTypeSource
             ct.ThrowIfCancellationRequested();
             var found = sources is null ? [] : FilesOf(Plain(type.Name), sources);
             var start = $"{file}: {type.Name} is a .NET {type.Kind}, not a function. ";
-            lines.Add(start + (binary.SourceFolder is null ? "There is no C# source for it; run `prybar native analyze --app` with ilspycmd."
-                : sources is null ? "Its C# source is not in the project any more; run `prybar native analyze --app` again."
+            lines.Add(start + (binary.SourceFolder is null ? "There is no C# source for it; run `prybar native analyze` with --app or --program and ilspycmd."
+                : sources is null ? "Its C# source is not in the project any more; run the same `prybar native analyze` command again."
                 : found.Count == 0 ? $"Its C# source is in {binary.SourceFolder}, but the file was not found by its name; use `prybar native search`."
                 : $"Its C# source: {string.Join(", ", found.Select(f => Path.GetRelativePath(projectDirectory, f).Replace('\\', '/')))}"));
         }

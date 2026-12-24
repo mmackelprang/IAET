@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Net;
+using Prybar.Cli.Commands;
 using Prybar.Core.Abstractions;
 using Prybar.Core.Utilities;
 using Prybar.Crawler;
@@ -15,16 +16,31 @@ namespace Prybar.Cli;
 /// <summary>Runs a command line: checks the project it names, and turns expected errors into one line and exit code 1.</summary>
 internal static class CliRunner
 {
+    internal static InvocationConfiguration ConfigurationFor(ParseResult parsed)
+    {
+        var configuration = new InvocationConfiguration { EnableDefaultExceptionHandler = false };
+        if (parsed.CommandResult.Command is SelfStoppingCommand)
+            configuration.ProcessTerminationTimeout = Timeout.InfiniteTimeSpan;
+        return configuration;
+    }
+
     internal static async Task<int> RunAsync(RootCommand root, IReadOnlyList<string> args, IProjectStore projects, TextWriter error)
     {
-        var parsed = root.Parse(args);
+        // The owner of a program writes sentences here. "@home" is one, and not the name of a file with more arguments.
+        var parsed = root.Parse(args, args is ["spec", ..] ? new ParserConfiguration { ResponseFileTokenReplacer = null } : null);
         try
         {
             // Not for parse errors and --help, which have their own actions.
             if (parsed.Action == parsed.CommandResult.Command.Action)
                 CheckProject(parsed, projects);
 
-            return await parsed.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false }).ConfigureAwait(false);
+            if (SpecCommand.SplitWords(parsed) is { } split)
+                throw new CliException(split);
+            var exit = await parsed.InvokeAsync(ConfigurationFor(parsed)).ConfigureAwait(false);
+            if (SpecCommand.NotStored(parsed) is not { } notStored)
+                return exit;
+            await error.WriteLineAsync(notStored).ConfigureAwait(false);
+            return 1;
         }
         catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
         {
@@ -81,6 +97,6 @@ internal static class CliRunner
 
         var mayBeNew = group == "project" && command.Name == "create";
         if (!mayBeNew && !File.Exists(Path.Combine(projects.GetProjectDirectory(name), "project.json")))
-            throw new CliException($"Project '{name}' not found. Create it with: prybar project create --name {name} --url <target-url>");
+            throw new CliException($"{MissingProject.Describe(projects.GetProjectDirectory(name), name)} To create a new project here: prybar project create --name {name} --url <target-url>");
     }
 }

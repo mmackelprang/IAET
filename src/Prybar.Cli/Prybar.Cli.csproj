@@ -27,6 +27,7 @@
     <ProjectReference Include="..\Prybar.Diagrams\Prybar.Diagrams.csproj" />
     <ProjectReference Include="..\Prybar.Android\Prybar.Android.csproj" />
     <ProjectReference Include="..\Prybar.Native\Prybar.Native.csproj" />
+    <ProjectReference Include="..\Prybar.Specification\Prybar.Specification.csproj" />
   </ItemGroup>
 
   <!-- Embedded so that `prybar dashboard` works outside the repository -->

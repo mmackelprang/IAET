@@ -11,6 +11,7 @@ using Prybar.Export;
 using Prybar.Native;
 using Prybar.Native.DotNet;
 using Prybar.Projects;
+using Prybar.Tests.Probes;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Prybar.Cli.Tests;
@@ -130,6 +131,19 @@ public sealed class NativeAppCommandTests : IDisposable
         inventory.MaxFiles.Should().Be(1);
         inventory.Files.Single(f => f.AnalyzedAs is not null).Path.Should().Be("main");
         inventory.Files.Single(f => f.Path == "lib.so").NotAnalyzedReason.Should().Contain("limit of 1");
+    }
+
+    [Fact]
+    public async Task A_main_program_with_a_name_like_a_part_of_dotnet_is_not_over_the_limit()
+    {
+        await CreateProjectAsync();
+        Put("Microsoft.Shop.exe", TestAssembly.Create("Microsoft.Shop"));
+        Put("Orders.dll", TestAssembly.Create("Orders"));
+        Put("Microsoft.Extra.dll", TestAssembly.Create("Microsoft.Extra"));
+
+        (await RunNativeAsync("analyze", "--app", App, "--max-files", "1")).Should().Be(0);
+
+        (await LoadAsync())!.Inventory!.Files.Single(f => f.AnalyzedAs is not null).Path.Should().Be("Microsoft.Shop.exe");
     }
 
     [Fact]

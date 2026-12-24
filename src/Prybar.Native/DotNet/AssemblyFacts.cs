@@ -118,6 +118,70 @@ internal sealed class AssemblyFacts
         }
     }
 
+    /// <param name="Name">Its name in the metadata, which is the one that references use.</param>
+    /// <param name="Token">Its public key token; empty without a key.</param>
+    /// <param name="TargetFramework">Null when it does not say.</param>
+    /// <param name="References">Empty when they are damaged.</param>
+    internal sealed record AssemblyLinks(string Name, string Token, string? TargetFramework, IReadOnlyList<AssemblyLink> References);
+
+    internal sealed record AssemblyLink(string Name, Version Version, string Token);
+
+    /// <summary>What connects an assembly with others. Null for a file that is no .NET assembly or is damaged.</summary>
+    /// <exception cref="IOException">The file cannot be opened, so nothing is known about it.</exception>
+    /// <exception cref="UnauthorizedAccessException">As above.</exception>
+    public static AssemblyLinks? LinksOf(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        AssemblyLinks? links = null;
+        try
+        {
+            using var pe = new PEReader(stream);
+            if (!IsDotNet(pe))
+                return null;
+            var tables = new Tables(pe);
+            if (!tables.Reader.IsAssembly)
+                return null;
+            var assembly = tables.Reader.GetAssemblyDefinition();
+            links = new AssemblyLinks(tables.Name(assembly.Name), tables.TokenOf(assembly.PublicKey, isKey: true), null, []);
+            links = links with { TargetFramework = tables.TargetFramework(assembly) };
+            return links with
+            {
+                References = tables.Reader.AssemblyReferences.Take(MaxReferences).Select(tables.Reader.GetAssemblyReference)
+                    .Select(r => new AssemblyLink(tables.Name(r.Name), r.Version, tables.TokenOf(r.PublicKeyOrToken, r.Flags.HasFlag(AssemblyFlags.PublicKey)))).ToList(),
+            };
+        }
+#pragma warning disable CA1031 // What was read before the damage still counts.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return links;
+        }
+    }
+
+    /// <summary>The type with the method that starts the program. Null when there is none or it cannot be read.</summary>
+    public static string? EntryTypeOf(byte[] image)
+    {
+        try
+        {
+            using var pe = new PEReader(new MemoryStream(image, writable: false));
+            if (!pe.HasMetadata || pe.PEHeaders.CorHeader is not { } header || header.Flags.HasFlag(CorFlags.NativeEntryPoint))
+                return null;
+            var token = MetadataTokens.EntityHandle(header.EntryPointTokenOrRelativeVirtualAddress);
+            if (token.IsNil || token.Kind != HandleKind.MethodDefinition)
+                return null;
+            var tables = new Tables(pe);
+            var name = tables.TypeName(tables.Reader.GetMethodDefinition((MethodDefinitionHandle)token).GetDeclaringType());
+            // A name that was cut names no type.
+            return name.Contains("...", StringComparison.Ordinal) ? null : name;
+        }
+#pragma warning disable CA1031 // As above.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+#pragma warning restore CA1031
+        {
+            return null;
+        }
+    }
+
     private static bool IsDotNet(PEReader pe)
     {
         try
@@ -275,19 +339,16 @@ internal sealed class AssemblyFacts
 
         private const int MaxStoredReferences = 200;
 
-        private string? TargetFramework(AssemblyDefinition assembly)
+        public string? TargetFramework(AssemblyDefinition assembly)
         {
-            foreach (var handle in assembly.GetCustomAttributes().Take(10_000))
+            foreach (var (space, name, attribute, _) in LibraryAttributes(assembly))
             {
-                var attribute = Reader.GetCustomAttribute(handle);
-                if (attribute.Constructor.Kind != HandleKind.MemberReference
-                    || Reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent is not { Kind: HandleKind.TypeReference } parent
-                    || Reader.GetTypeReference((TypeReferenceHandle)parent) is var type && (Name(type.Name) != "TargetFrameworkAttribute" || Name(type.Namespace) != "System.Runtime.Versioning"))
+                if (name != "TargetFrameworkAttribute" || space != "System.Runtime.Versioning")
                     continue;
                 try
                 {
                     var value = Reader.GetBlobReader(attribute.Value);
-                    return value.Length < 1024 && value.ReadUInt16() == 1 && value.ReadSerializedString() is { Length: > 0 } name ? name : null;
+                    return value.Length < 1024 && value.ReadUInt16() == 1 && value.ReadSerializedString() is { Length: > 0 } framework ? framework : null;
                 }
                 catch (BadImageFormatException)
                 {
@@ -295,6 +356,22 @@ internal sealed class AssemblyFacts
                 }
             }
             return null;
+        }
+
+        /// <summary>The attributes of an assembly whose types are in a library, each with the signature of its constructor.</summary>
+        public IEnumerable<(string Space, string Name, CustomAttribute Attribute, BlobHandle Signature)> LibraryAttributes(AssemblyDefinition assembly)
+        {
+            foreach (var handle in assembly.GetCustomAttributes().Take(10_000))
+            {
+                var attribute = Reader.GetCustomAttribute(handle);
+                if (attribute.Constructor.Kind != HandleKind.MemberReference)
+                    continue;
+                var constructor = Reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor);
+                if (constructor.Parent is not { Kind: HandleKind.TypeReference } parent)
+                    continue;
+                var type = Reader.GetTypeReference((TypeReferenceHandle)parent);
+                yield return (Name(type.Namespace), Name(type.Name), attribute, constructor.Signature);
+            }
         }
 
         /// <summary>The last eight bytes of the hash of a public key, which is how references name it.</summary>

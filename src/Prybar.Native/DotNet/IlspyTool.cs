@@ -61,7 +61,7 @@ public sealed class IlspyToolProvider(Func<IIlspyRunner?>? findRunner = null, Fu
 
     public string Name => "ilspycmd";
 
-    public IReadOnlyList<string> Capabilities { get; } = ["native analyze --app (C# source of .NET files, unpacking single-file .NET programs)"];
+    public IReadOnlyList<string> Capabilities { get; } = ["native analyze --app and --program (C# source of .NET files, unpacking single-file .NET programs)"];
 
     public async Task<ToolHealth> CheckAsync(CancellationToken ct = default)
     {

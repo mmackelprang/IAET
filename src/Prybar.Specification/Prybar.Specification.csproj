@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="Prybar.Specification.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Only the syntax parser is used: nothing is compiled or loaded. The same version as in the tests of Prybar.Export -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Prybar.Core\Prybar.Core.csproj" />
+    <ProjectReference Include="..\Prybar.Native\Prybar.Native.csproj" />
+    <ProjectReference Include="..\Prybar.Export\Prybar.Export.csproj" />
+  </ItemGroup>
+</Project>

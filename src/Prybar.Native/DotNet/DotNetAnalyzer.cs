@@ -31,6 +31,9 @@ public sealed record DotNetOptions
     /// <summary>Where the file was copied from: ILSpy looks up types of other assemblies there.</summary>
     public string? ReferenceDirectory { get; init; }
 
+    /// <summary>Why there is no <see cref="ReferenceDirectory"/>, when there should be one; a sentence for the limitations.</summary>
+    public string? NoReferencesReason { get; init; }
+
     /// <summary>Keeps its answers, so one object serves all files of a run.</summary>
     internal ReferenceFolders Folders { get; init; } = new();
 }
@@ -61,6 +64,9 @@ public static partial class DotNetAnalyzer
 {
     public const string MetadataProvider = "dotnet-metadata";
     public const string IlspyProvider = "ilspycmd";
+    /// <summary>The start of the limitation that says why.</summary>
+    public const string NoSource = "The C# source was not made";
+
     internal const string CallProvider = "csharp-http-calls";
 
     /// <summary>Folder for decompiled source, relative to the project.</summary>
@@ -78,6 +84,9 @@ public static partial class DotNetAnalyzer
     }
 
     private static readonly string[] FrameworkNames = ["System.", "Microsoft.", "mscorlib", "netstandard.", "WindowsBase.", "PresentationCore.", "PresentationFramework", "UIAutomation"];
+
+    /// <summary>The full name of the type with which a .NET program starts, from its metadata. Null when it does not say or cannot be read.</summary>
+    public static string? EntryTypeOf(byte[] image) => AssemblyFacts.EntryTypeOf(image);
 
     public static async Task<NativeBinaryInfo> AnalyzeAsync(string path, string projectRelativePath, DotNetOptions options, CancellationToken ct = default)
     {
@@ -193,7 +202,6 @@ public static partial class DotNetAnalyzer
 
         private static string Describe(Exception error) => $"{error.GetType().Name}: {error.Message.TrimEnd('.')}";
 
-        private const string NoSource = "The C# source was not made";
         private const string NoBundle = "The .NET code packed inside was not read";
 
         public async Task<NativeBinaryInfo> AnalyzeFileAsync(byte[] image, CancellationToken ct)
@@ -206,7 +214,11 @@ public static partial class DotNetAnalyzer
             if (folder is null || !options.UseCache)
                 (folder, problem) = await MakeAsync(folder, isSafe ? null : UnsafeReference, DecompileFileAsync, ct).ConfigureAwait(false);
             if (folder is not null)
+            {
+                if (Path.Combine(InProject(folder), LimitationFile) is var stored && File.Exists(stored))
+                    _withoutReferences = await File.ReadAllTextAsync(stored, ct).ConfigureAwait(false);
                 await ReadSourceAsync(folder, InProject(folder), ct).ConfigureAwait(false);
+            }
             return Finish(folder, problem, NoSource);
         }
 
@@ -243,7 +255,7 @@ public static partial class DotNetAnalyzer
                 var what = isSafe ? $"ilspycmd could not decompile it when the program was unpacked (--no-cache tries again): {assembly.Problem}" : $"{UnsafeReference}, so its C# source was not made";
                 AddLimitation($"{assembly.Name}: {what}.");
                 if (contents.HasMain && assembly == contents.Assemblies[0])
-                    AddQuestion("dotnet-source", $"What does the .NET code of {assembly.Name} do? {NoSource}: {what}.", "Open the file in ILSpy, or run `prybar native analyze --app` again with --no-cache.");
+                    AddQuestion("dotnet-source", $"What does the .NET code of {assembly.Name} do? {NoSource}: {what}.", "Open the file in ILSpy, or run the same `prybar native analyze` command again with --no-cache.");
             }
             if (contents.PartsOfDotNet > 0)
                 AddLimitation($"{contents.PartsOfDotNet} files packed inside were not read, because they are parts of .NET itself or translations.");
@@ -266,8 +278,8 @@ public static partial class DotNetAnalyzer
             var list = $"{names.Count} {(names.Count == 1 ? "library" : "libraries")} packed inside {(names.Count == 1 ? "was" : "were")} not read ({reason}): {string.Join(", ", names.Take(Shown))}{(names.Count > Shown ? $" and {names.Count - Shown} more" : string.Empty)}";
             AddLimitation(list + ".");
             AddQuestion(names.Count == _unread.Count ? "dotnet-packed" : "dotnet-packed-more", $"What do these parts of {_name} do? {list}.",
-                enough > 0 ? $"Run `prybar native analyze --app` again with `--max-packed {enough}`."
-                    : options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run `prybar native analyze --app` again." : "Take these files out of the program with ILSpy, and analyze their folder with `prybar native analyze --app` in a project of its own.");
+                enough > 0 ? $"Run the same `prybar native analyze` command again with `--max-packed {enough}`."
+                    : options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run the same `prybar native analyze` command again." : "Take these files out of the program with ILSpy, and analyze their folder with `prybar native analyze --app` in a project of its own.");
         }
 
         private void AddQuestion(string id, string question, string action) => _unknowns.Add(new ResidualUnknown
@@ -401,22 +413,34 @@ public static partial class DotNetAnalyzer
             }
         }
 
-        private Task<string?> DecompileFileAsync(IlspyTool tool, string work, string target, CancellationToken ct)
+        private async Task<string?> DecompileFileAsync(IlspyTool tool, string work, string target, CancellationToken ct)
         {
             // ILSpy also looks next to the file, where the copies of other files are, so it gets a folder of its own.
             var own = Path.Combine(work, "input", _name);
             Directory.CreateDirectory(Path.GetDirectoryName(own)!);
             File.Copy(path, own);
             var references = options.ReferenceDirectory;
+            string? limitation = null;
             if (references is not null && !options.Folders.IsSafe(references))
             {
                 references = null;
-                _isWithoutReferences = true;
+                limitation = "ILSpy did not look at the other files of the application, because one of them refers to a file by a path or could not be checked. The source is less exact; when that file is replaced or gone, --no-cache makes the source again.";
             }
-            return DecompileAsync(tool, own, references, Path.Combine(work, "raw"), target, ct);
+            else if (references is null)
+            {
+                limitation = options.NoReferencesReason;
+            }
+            var problem = await DecompileAsync(tool, own, references, Path.Combine(work, "raw"), target, ct).ConfigureAwait(false);
+            if (problem is null && limitation is not null)
+                await File.WriteAllTextAsync(Path.Combine(target, LimitationFile), limitation, ct).ConfigureAwait(false);
+            return problem;
         }
 
-        private bool _isWithoutReferences;
+        /// <summary>Stands next to source that was made without the other files, because later runs use that source again.</summary>
+        private const string LimitationFile = "limitation.txt";
+
+        /// <summary>Says that the source in use was made without the other files, and why.</summary>
+        private string? _withoutReferences;
 
         /// <summary>Returns what went wrong, or null.</summary>
         private async Task<string?> DecompileAsync(IlspyTool tool, string assembly, string? references, string raw, string target, CancellationToken ct)
@@ -599,8 +623,8 @@ public static partial class DotNetAnalyzer
                 limits.Add($"{_unreadFiles} of {_sourceFiles} source files were too large to be searched for addresses.");
             if (unused > 0)
                 limits.Add($"{NumberOf(unused, "constant with a path is", "constants with paths are")} not among the addresses, because no use was recognized. The C# source has {(unused == 1 ? "it" : "them")}.");
-            if (_isWithoutReferences)
-                limits.Add("ILSpy did not look at the other files of the application, because one of them refers to a file by a path or could not be checked. The source is less exact.");
+            if (_withoutReferences is not null)
+                limits.Add(_withoutReferences);
             _limitations.AddRange(limits);
             _evidence.Add(NewEvidence(EvidenceKind.Derivation, IlspyProvider, $"ilspycmd {folder.Split('/')[3][ContentPrefix.Length..]}, {_sourceFiles} C# files",
                 _incompleteFiles > 0 ? ConfidenceLevel.Medium : ConfidenceLevel.High, limits));
@@ -652,7 +676,7 @@ public static partial class DotNetAnalyzer
                     Question = $"What does the .NET code of {_name} do? {what}: {Hide(problem!)}.",
                     Source = IlspyProvider,
                     Context = info.Path,
-                    SuggestedAction = options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run `prybar native analyze --app` again." : "Open the file in ILSpy, or run `prybar native analyze --app` again with a higher --ilspy-timeout.",
+                    SuggestedAction = options.Ilspy is null ? options.NextStep ?? $"{IlspyLocator.InstallHint}. Then run the same `prybar native analyze` command again." : "Open the file in ILSpy, or run the same `prybar native analyze` command again with a higher --ilspy-timeout.",
                 });
                 _evidence.Add(NewEvidence(EvidenceKind.Unknown, IlspyProvider, "C# source", ConfidenceLevel.Low, [Hide($"{what}: {problem}.")]));
             }

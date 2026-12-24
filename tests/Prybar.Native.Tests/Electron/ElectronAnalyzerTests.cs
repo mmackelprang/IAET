@@ -2,8 +2,8 @@ using System.Buffers.Binary;
 using System.Text;
 using FluentAssertions;
 using Prybar.Core.Models;
-using Prybar.Export.Tests;
 using Prybar.Native.Electron;
+using Prybar.Tests.Probes;
 
 namespace Prybar.Native.Tests.Electron;
 

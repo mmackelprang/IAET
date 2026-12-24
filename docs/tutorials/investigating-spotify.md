@@ -11,16 +11,17 @@ specification and a Markdown report.
 
 - .NET 10 SDK
 - A Spotify account (free or premium)
-- Chrome or Chromium installed
+- The Chromium of Playwright: `npx playwright install chromium`
 
 ---
 
 ## Step 1 — Install Prybar
 
+Prybar is installed from its source. In the folder of the repository:
+
 ```bash
-dotnet tool install -g prybar
+bash scripts/install.sh      # or: pwsh scripts/install.ps1
 prybar --version
-# 0.1.0
 ```
 
 ---
@@ -31,14 +32,16 @@ Open a capture session targeting the Spotify Web Player. Prybar will launch a
 Chromium instance with the Chrome DevTools Protocol (CDP) attached so that every
 HTTP request and WebSocket connection is intercepted and stored.
 
+> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE.
+>
+> Spotify opens a WebSocket, so this affects this tutorial. Step 5 needs a capture from the extension.
+
 ```bash
 prybar capture start \
   --target "Spotify" \
   --url https://open.spotify.com \
   --session spotify-2026-03-26 \
-  --capture-streams \
-  --capture-samples \
-  --capture-frames 500
+  --capture-streams false
 ```
 
 Expected output:
@@ -46,7 +49,6 @@ Expected output:
 ```
 Starting capture session 'spotify-2026-03-26' for Spotify...
 Browser will open. Perform actions, then press Enter to stop.
-Stream capture enabled (WebSocket, SSE, WebRTC, HLS/DASH, gRPC-Web).
 Recording... Session ID: a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
@@ -89,13 +91,13 @@ GET /v1/me                                         4        3/26/2026 14:05:12  
 GET /v1/me/player                                  18       3/26/2026 14:05:14     3/26/2026 14:09:45
 GET /v1/me/playlists                               2        3/26/2026 14:05:16     3/26/2026 14:06:02
 GET /v1/search                                     5        3/26/2026 14:06:30     3/26/2026 14:07:50
-GET /v1/tracks/{id}                                11       3/26/2026 14:05:20     3/26/2026 14:09:30
+GET /v1/tracks/4iV5W9uYEdYUVa79Axb7Rh               1       3/26/2026 14:05:20     3/26/2026 14:09:30
 PUT /v1/me/player/play                             3        3/26/2026 14:06:01     3/26/2026 14:08:55
 PUT /v1/me/player/pause                            2        3/26/2026 14:07:10     3/26/2026 14:09:00
 ```
 
-Prybar automatically normalizes path parameters — concrete track IDs like
-`/v1/tracks/4iV5W9uYEdYUVa79Axb7Rh` are collapsed to `/v1/tracks/{id}`.
+Prybar replaces numbers, GUIDs and hexadecimal text of 8 or more characters in a path with
+`{id}`. The IDs of Spotify have other letters too, so each track is an endpoint of its own.
 
 ---
 
@@ -108,25 +110,16 @@ track progress, playback events, and remote device updates — back to the brows
 prybar streams list --session-id a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
-```
-ID                                     Protocol    URL
-------------------------------------------------------------------------------------------------------------
-f7a3b291-cc12-4e56-9012-3456789abcde   WebSocket   wss://dealer.spotify.com/?access_token=<REDACTED>
-```
+The list has the protocol, the address, the start and the metadata of each stream, but not its ID. Find the ID in
+`prybar explore`: open the session, then **Streams**.
 
 ```bash
 prybar streams show --stream-id f7a3b291-cc12-4e56-9012-3456789abcde
 ```
 
-```
-Protocol : WebSocket
-URL      : wss://dealer.spotify.com/?access_token=<REDACTED>
-Frames   : 147
-Metadata : compression=permessage-deflate, subprotocol=
-```
-
-The `access_token` query parameter is automatically redacted by Prybar's header
-sanitizer so captured data is safe to share.
+**Both commands print the address as it was captured, with its `access_token`.** The same is true for
+`catalog.db`. Do not share either. The exports and the Explorer hide credentials as well as they can;
+read them before you share them.
 
 ---
 
@@ -232,5 +225,4 @@ prybar export html \
   `prybar export csharp --session-id <id> --output SpotifyClient.cs`
 - Export a HAR file for use in browser DevTools or external analysis tools:
   `prybar export har --session-id <id> --output spotify.har`
-- Write a `SpotifyAdapter` to enrich endpoint names with Spotify-domain knowledge
-  (see [adapter-guide.md](../adapter-guide.md))
+- Write a client prompt for an AI: `prybar export client-prompt --session-id <id>`
