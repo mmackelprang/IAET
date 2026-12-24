@@ -48,6 +48,8 @@ public static class NativeReportGenerator
         {
             Line($"# {NativeFacts.Prose(projectName)}: what its files show");
             Line();
+            if (_app?.Program is { } program)
+                Line($"Program: {NativeFacts.Prose(program)}. {AppInventory.DescribeOtherFiles(_app.OtherFiles)}\n");
             Line("Prybar made this document by reading the files. Nothing was run. Names and texts in `code style` are quoted from the files and may be wrong or misleading.");
             Line();
             Line("Values that look like credentials are replaced with `[REDACTED]`. This is best effort: **read this document for secrets before you share it.**");
@@ -76,7 +78,11 @@ public static class NativeReportGenerator
 
         private void Line(string text = "") => _sb.Append(text).Append('\n');
 
-        private string Name(NativeBinaryInfo binary) => NativeFacts.Code(knowledge.DisplayName(binary)) + (knowledge.IsOutsideApp(binary) ? NativeKnowledge.OutsideAppRemark : string.Empty);
+        private string Name(NativeBinaryInfo binary) => NativeFacts.Code(knowledge.DisplayName(binary)) + OutsideApp(binary);
+
+        private string NameInTable(NativeBinaryInfo binary) => NativeFacts.CodeInTable(knowledge.DisplayName(binary)) + OutsideApp(binary);
+
+        private string OutsideApp(NativeBinaryInfo binary) => knowledge.IsOutsideApp(binary) ? NativeKnowledge.OutsideAppRemark : string.Empty;
 
         private static string More(int total, int shown, string singular, string? plural = null) => total > shown
             ? $" {NativeFacts.Count(total - shown, "more " + singular, "more " + (plural ?? singular + "s"))} {(total - shown == 1 ? "is" : "are")} in the knowledge files."
@@ -96,7 +102,8 @@ public static class NativeReportGenerator
             if (_app is not null)
             {
                 var kinds = _app.KindCounts.Select(k => KindCount(k.Key, k.Value));
-                Line($"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
+                Line(_app.Program is not null ? $"- **Observed:** {NativeFacts.Count(_app.TotalFiles, "file")} {(_app.TotalFiles == 1 ? "belongs" : "belong")} to the program: {string.Join(", ", kinds)}."
+                    : $"- **Observed:** The folder {NativeFacts.Code(NativeFacts.FileName(_app.Folder) is { Length: > 0 } folder ? folder : _app.Folder)} holds {NativeFacts.Count(_app.TotalFiles, "file")}: {string.Join(", ", kinds)}.");
                 var main = _app.Files.Where(f => f.IsMain).ToList();
                 var unread = _app.KindCounts.GetValueOrDefault(AppFileKind.Unreadable);
                 var programs = AppFileClassifier.UnsupportedProgramReasons.Where(_app.NotAnalyzed.ContainsKey).Select(r => $"{NativeFacts.Count(_app.NotAnalyzed[r], "file")} ({r})").ToList();
@@ -104,6 +111,7 @@ public static class NativeReportGenerator
                     ? programs.Count > 0
                         ? $"- **Observed:** No program file that Prybar can read was found, but these may be programs: {string.Join("; ", programs)}{(unread > 0 ? $"; {NativeFacts.Count(unread, "file")} could not be opened" : string.Empty)}."
                         : $"- **Observed:** No program file was found{(unread > 0 ? $", but {NativeFacts.Count(unread, "file")} could not be opened and may be one" : ", only libraries or other files")}."
+                    : _app.Program is not null ? $"- **Observed:** The program is {DescribeProgram(main[0])}. It was named when the analysis was started."
                     : $"- **Inferred:** {(main.Count == 1 ? "The main program is" : "The main programs are")} {string.Join(", ", main.Take(8).Select(DescribeProgram))}{(main.Count > 8 ? $" and {main.Count - 8} more" : string.Empty)}. This is a guess from the file layout; see [Files](#files).");
                 foreach (var file in main.Where(f => f.StatedAs is not null).Take(8))
                     Line($"- **Observed:** The version information in {NativeFacts.Code(file.Path)} calls it {NativeFacts.Code(file.StatedAs!)}.");
@@ -132,7 +140,7 @@ public static class NativeReportGenerator
                 Line($"- {uses.Count - MaxDetailedBinaries} more files use a library of their own; see [Libraries](#libraries-it-uses).");
 
             // An uninstaller says nothing about what the application itself does.
-            var central = application.Where(b => knowledge.FileOf(b) is not { } file || !AppInventoryScanner.IsSupporting(file)).ToList();
+            var central = application.Where(b => _app?.Program is not null || knowledge.FileOf(b) is not { } file || !AppInventoryScanner.IsSupporting(file)).ToList();
             var purposes = (central.Count > 0 ? central : application).SelectMany(b => b.NeededLibraries)
                 .Select(l => (Library: NativeFacts.FileName(l), Purpose: NativeFacts.PurposeOf(l)))
                 .Where(x => x.Purpose is not null && x.Purpose != NativeFacts.GeneralPurpose)
@@ -345,7 +353,7 @@ public static class NativeReportGenerator
                 return;
             Line("## Files");
             Line();
-            Line($"**Observed**, except for the main programs, which are **inferred**. {NativeFacts.Prose(_app.MainSelection)}");
+            Line($"{(_app.Program is null ? "**Observed**, except for the main programs, which are **inferred**." : "**Observed**.")} {NativeFacts.Prose(_app.MainSelection)}");
             Line();
             var code = _app.Files.Where(f => f.Kind != AppFileKind.Other).ToList();
             if (code.Count > 0)
@@ -354,8 +362,8 @@ public static class NativeReportGenerator
                 Line("|---|---|---|---|");
                 foreach (var file in code.Take(MaxFiles))
                 {
-                    var stated = file.StatedAs is null || file.IsMain ? string.Empty : $"; calls itself {NativeFacts.Code(file.StatedAs, 100)}";
-                    Line($"| {NativeFacts.Code(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.AnalyzedAs is not null ? Analyzed(file) : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
+                    var stated = file.StatedAs is null || file.IsMain ? string.Empty : $"; calls itself {NativeFacts.CodeInTable(file.StatedAs, 100)}";
+                    Line($"| {NativeFacts.CodeInTable(file.Path)} | {(file.IsMain ? "**Main** " : string.Empty)}{DescribeFile(file)}{stated} | {(file.Kind == AppFileKind.Unreadable ? "unknown" : NativeFacts.Size(file.SizeBytes))} | {(file.AnalyzedAs is not null ? Analyzed(file) : $"no: {NativeFacts.Prose(file.NotAnalyzedReason ?? "unknown")}")} |");
                 }
                 Line();
                 if (code.Count > MaxFiles)
@@ -439,8 +447,8 @@ public static class NativeReportGenerator
                     var users = use.Select(x => x.Binary).Distinct().ToList();
                     var examples = functions.Count == 0
                         ? "not recorded per library"
-                        : $"{functions.Count}: {string.Join(", ", functions.Take(5).Select(f => NativeFacts.Code(f, 60)))}{(functions.Count > 5 ? ", ..." : string.Empty)}";
-                    Line($"| {NativeFacts.Code(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(Name))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? (_app is null ? "analyzed here; " : "a file of this application has this name; ") : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
+                        : $"{functions.Count}: {string.Join(", ", functions.Take(5).Select(f => NativeFacts.CodeInTable(f, 60)))}{(functions.Count > 5 ? ", ..." : string.Empty)}";
+                    Line($"| {NativeFacts.CodeInTable(use.Key, 80)} | {string.Join(", ", users.Take(3).Select(NameInTable))}{(users.Count > 3 ? $" and {users.Count - 3} more" : string.Empty)} | {examples} | {(own.Contains(NativeFacts.FileName(use.Key)) ? (_app is null ? "analyzed here; " : "a file of this application has this name; ") : string.Empty)}{NativeFacts.PurposeOf(use.Key) ?? "unknown"} |");
                 }
                 Line();
                 if (uses.Count > MaxLibraries)
@@ -575,8 +583,8 @@ public static class NativeReportGenerator
                 Line("|---|---|---|---|");
                 foreach (var function in notable.Take(MaxFunctions))
                 {
-                    var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.Code(t, 60));
-                    Line($"| {NativeFacts.Code(function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} | {NativeFacts.Code(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? "not stated")} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
+                    var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.CodeInTable(t, 60));
+                    Line($"| {NativeFacts.CodeInTable(function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} | {NativeFacts.CodeInTable(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? "not stated")} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
                 }
                 Line();
             }
@@ -628,7 +636,7 @@ public static class NativeReportGenerator
             Line("| File | Read by | SHA-256 |");
             Line("|---|---|---|");
             foreach (var binary in _binaries.Take(MaxFiles))
-                Line($"| {Name(binary)} | {NativeFacts.Prose(string.Join(", ", binary.Providers))} | `{NativeFacts.Prose(binary.Sha256)}` |");
+                Line($"| {NameInTable(binary)} | {NativeFacts.Prose(string.Join(", ", binary.Providers))} | `{NativeFacts.Prose(binary.Sha256)}` |");
             if (_binaries.Count > MaxFiles)
                 Line($"\nThe table shows {MaxFiles} files.{More(_binaries.Count, MaxFiles, "file")}");
             var engines = _binaries.SelectMany(b => b.Evidence).Where(e => e.Provider is "zword" or "ghidra" || e is { Provider: "ilspycmd", Kind: EvidenceKind.Derivation })

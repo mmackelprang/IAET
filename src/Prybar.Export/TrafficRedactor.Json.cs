@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Prybar.Export.Generators;
 
 namespace Prybar.Export;
 
@@ -11,7 +12,7 @@ public sealed partial class TrafficRedactor
     {
         AllowMultipleValues = true, // One value per line, or in parts with their lengths in between, as Google sends them.
         AllowTrailingCommas = true,
-        CommentHandling = JsonCommentHandling.Skip,
+        CommentHandling = JsonCommentHandling.Allow,
         MaxDepth = 512,
     };
 
@@ -60,10 +61,12 @@ public sealed partial class TrafficRedactor
         var start = JsonStart(text);
         if (start < 0)
             return null;
+        // .NET cannot read a damaged file either, and in the rest of one it is not known which name a value has.
+        var isSettingsFile = _isForSettings && depth == 0;
         var bytes = Encoding.UTF8.GetBytes(text[start..]);
         // Decided before any value is looked at, so that no value is redacted twice.
         if (!IsJson(bytes))
-            return null;
+            return isSettingsFile ? SecretRedactor.MarkLines(text, Mark) : null;
 
         var edits = new Edits();
         Container? container = null;
@@ -95,22 +98,28 @@ public sealed partial class TrafficRedactor
 
         var rest = Encoding.UTF8.GetString(bytes, read, bytes.Length - read);
         return result.Append(
-            IsInSecret(container) ? " \"REDACTED: the rest could not be read\""
+            isSettingsFile && rest.Any(char.IsLetterOrDigit) ? SecretRedactor.MarkLines(rest, Mark)
+            : IsInSecret(container) ? " \"REDACTED: the rest could not be read\""
             : LooksLikeMarkup().IsMatch(rest) ? RedactMarkup(rest, isXml: false, depth)
             : RedactPlain(rest, depth)).ToString();
     }
 
-    private static int JsonStart(string text)
+    private int JsonStart(string text)
     {
         var start = text.AsSpan().IndexOfAnyExcept("\uFEFF \t\r\n");
         if (start < 0)
             return -1;
         if (text[start] is '{' or '[' or '"')
             return start;
+        // Settings can begin with a comment. In traffic, that is mostly a script.
+        if (_isForSettings && IsComment(text.AsSpan(start)))
+            return start;
         // )]}'  while(1);  for(;;);  and the number in front of a Socket.IO message
         var json = text.AsSpan(start, Math.Min(32, text.Length - start)).IndexOfAny('{', '[');
         return json > 0 && text.AsSpan(start, json).IndexOfAnyExcept(PrefixCharacters) < 0 ? start + json : -1;
     }
+
+    private static bool IsComment(ReadOnlySpan<char> text) => text is ['/', '/' or '*', ..];
 
     /// <summary>
     /// Whether all of a text is JSON, or it begins with an object or array that has a value in it. "[info] text" is not
@@ -125,7 +134,7 @@ public sealed partial class TrafficRedactor
         {
             while (reader.Read())
             {
-                tokens++;
+                tokens += reader.TokenType == JsonTokenType.Comment ? 0 : 1;
                 hasContainer |= reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray;
             }
             return tokens > 0;
@@ -144,6 +153,13 @@ public sealed partial class TrafficRedactor
     {
         switch (reader.TokenType)
         {
+            // Settings that are switched off stay in comments.
+            case JsonTokenType.Comment:
+                var comment = Encoding.UTF8.GetString(reader.ValueSpan);
+                if (RedactPlain(comment, depth + 1) is var redactedComment && redactedComment != comment)
+                    edits[(int)reader.TokenStartIndex + 2] = (reader.ValueSpan.Length, redactedComment);
+                return container;
+
             case JsonTokenType.StartObject or JsonTokenType.StartArray:
                 var kind = container is null ? NameKind.Ordinary : KindOf(container);
                 if (container is { IsValue: true } && kind == NameKind.Ordinary)
@@ -178,9 +194,9 @@ public sealed partial class TrafficRedactor
 
     private void RedactValue(JsonValue value, Container? container, Edits edits, int depth)
     {
-        if (container is null ? false : value.IsNumber ? IsSecretNumber(container, value.Text) : IsSecretString(container, value.Text))
+        if (container is not null && (value.IsNumber ? IsSecretNumber(container, value.Text) : IsSecretString(container, value.Text)))
         {
-            HideValue(value, edits);
+            HideValue(value, edits, IsConnection(container));
             return;
         }
 
@@ -192,10 +208,10 @@ public sealed partial class TrafficRedactor
         else
         {
             var redacted = container?.Property.Equals("pseudocode", StringComparison.OrdinalIgnoreCase) == true
-                ? RedactCode(value.Text)
+                ? RedactCode(value.Text, isCSharp: false)
                 : RedactAny(value.Text, null, depth + 1);
             if (redacted != value.Text)
-                edits.Set(value, Quote(redacted));
+                edits.Set(value, Quote(InOneLine(redacted)));
         }
         if (container is not null)
             FindPair(container, value, edits);
@@ -226,10 +242,29 @@ public sealed partial class TrafficRedactor
     private void HideOfPair(Container container, JsonValue value, Edits edits)
     {
         if (IsSecretField(container.PairName, value.Text, isParameter: true))
-            HideValue(value, edits);
+            HideValue(value, edits, SecretNames.IsConnection(container.PairName));
     }
 
-    private void HideValue(JsonValue value, Edits edits) => edits.Set(value, value.IsNumber ? "0" : Quote(Hide(value.Text, Mark)));
+    private void HideValue(JsonValue value, Edits edits, bool isConnection)
+    {
+        if (value.IsNumber)
+            edits.Set(value, "0");
+        else if (Hide(value.Text, Mark, isConnection) is var hidden && hidden != value.Text)
+            edits.Set(value, Quote(InOneLine(hidden)));
+    }
+
+    /// <summary>Whether the name that makes the next value a secret is that of a connection string, as in <c>{"ConnectionStrings": {"Shop": "x"}}</c>.</summary>
+    private static bool IsConnection(Container container)
+    {
+        if (container.IsValue && container.PairName.Length > 0)
+            return SecretNames.IsConnection(container.PairName);
+        for (var at = container; at is not null; at = at.Parent)
+        {
+            if (SecretNames.Of(at.Name) == NameKind.Secret)
+                return SecretNames.IsConnection(at.Name);
+        }
+        return false;
+    }
 
     private static NameKind PairKind(Container container) => SecretNames.Of(container.PairName, isParameter: true);
 
@@ -264,6 +299,8 @@ public sealed partial class TrafficRedactor
             return container.FieldName.EndsWith('s') && !container.FieldName.EndsWith("sess", StringComparison.OrdinalIgnoreCase) ? NameKind.Unsure : NameKind.Secret;
         var own = SecretNames.Of(container.Property);
         if (container.Kind == NameKind.Secret && own == NameKind.Ordinary && SecretNames.IsPossibleDescription(container.Property))
+            return NameKind.Described;
+        if (container.Kind == NameKind.Described && own is NameKind.Ordinary or NameKind.Unlikely && !SecretNames.IsDescription(container.Property))
             return NameKind.Described;
         if (container.Kind == NameKind.Unsure && own == NameKind.Unlikely) // {"auth": {"key": "x"}}
             return NameKind.Unsure;

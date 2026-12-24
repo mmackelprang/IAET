@@ -6,17 +6,20 @@ using Prybar.Native.Electron;
 
 namespace Prybar.Cli.Commands;
 
-/// <summary>One <c>prybar native analyze --app</c> run: scans the folder, copies the selected files and keeps their outcome.</summary>
+/// <summary>One <c>prybar native analyze</c> run with <c>--app</c> or <c>--program</c>: lists the files, copies the selected ones and keeps their outcome.</summary>
 internal sealed class NativeAppRun
 {
     private readonly string _folder;
     private readonly int _maxFiles;
     private readonly List<AppFile> _files;
 
+    /// <summary>Null when the run is about a whole folder.</summary>
+    private readonly NativeProgram? _program;
+
     /// <summary>Copied file to its position in <see cref="_files"/>.</summary>
     private readonly Dictionary<string, int> _copies = new(StringComparer.OrdinalIgnoreCase);
 
-    private NativeAppRun(string folder, int maxFiles, List<AppFile> files) => (_folder, _maxFiles, _files) = (folder, maxFiles, files);
+    private NativeAppRun(string folder, int maxFiles, List<AppFile> files, NativeProgram? program) => (_folder, _maxFiles, _files, _program) = (folder, maxFiles, files, program);
 
     /// <summary>The scripts of an unpacked Electron application, by the position of its <c>package.json</c>.</summary>
     private readonly Dictionary<int, IReadOnlyList<AppFile>> _scripts = [];
@@ -65,17 +68,19 @@ internal sealed class NativeAppRun
         return first == "." || File.Exists(Path.Combine(projects, first, "project.json"));
     }
 
-    public static NativeAppRun Start(string folder, string projectDir, int maxFiles, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct, bool acceptMissing = false)
+    public static NativeAppRun Start(string folder, string projectDir, int maxFiles, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored, CancellationToken ct, bool acceptMissing = false, NativeProgram? program = null)
     {
+        if (!acceptMissing && NativeProgram.WhyNotInProject(program, earlier, stored) is { } conflict)
+            throw new CliException(conflict);
         // The projects folder can lie inside the application folder. It holds copies of these files.
-        var scanned = AppInventoryScanner.Scan(folder, RealPath(Path.GetDirectoryName(Path.GetFullPath(projectDir))!), ct);
-        if (!acceptMissing && WhyNotReplace(folder, scanned, earlier, stored) is { } reason)
+        var scanned = program?.List(projectDir, earlier) ?? AppInventoryScanner.Scan(folder, RealPath(Path.GetDirectoryName(Path.GetFullPath(projectDir))!), ct);
+        if (!acceptMissing && WhyNotReplace(folder, scanned, earlier, stored, program is not null) is { } reason)
         {
-            throw new CliException($"{reason} Results of an earlier --app run are stored, and this run would remove them. If the folder is on another computer or drive, check that it is connected. "
+            throw new CliException($"{reason} Results of an earlier run are stored, and this run would remove them. If the folder is on another computer or drive, check that it is connected. "
                 + "If the files are really gone, add --accept-missing. Nothing was analyzed or changed.");
         }
         var (files, selected) = AppInventoryScanner.Select(scanned, maxFiles, CopyNames(earlier));
-        var run = new NativeAppRun(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), maxFiles, [.. files]);
+        var run = new NativeAppRun(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), maxFiles, [.. files], program);
 
         var destination = Path.GetFullPath(Path.Combine(projectDir, NativeKnowledge.AppBinariesFolder));
         Directory.CreateDirectory(destination);
@@ -114,7 +119,7 @@ internal sealed class NativeAppRun
     /// Says why a folder does not look like the application that was analyzed before, or null. A share that is not
     /// connected is an empty folder, and one whose connection breaks can show only some of its files.
     /// </summary>
-    private static string? WhyNotReplace(string folder, IReadOnlyList<AppFile> scanned, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored)
+    private static string? WhyNotReplace(string folder, IReadOnlyList<AppFile> scanned, AppInventory? earlier, IReadOnlyList<NativeBinaryInfo> stored, bool isProgram)
     {
         if (!stored.Any(b => NativeKnowledge.IsAppCopy(b.Path)))
             return null;
@@ -122,13 +127,16 @@ internal sealed class NativeAppRun
             return $"{folder} holds no files.";
         if (scanned.All(f => f.Kind == AppFileKind.Unreadable))
             return $"No file in {folder} could be read.";
-        if (earlier is null || !IsFolderOf(folder, earlier))
+        // Another folder is another application, but a program can move.
+        if (earlier is null || (!isProgram && !IsFolderOf(folder, earlier)))
             return null;
         // A new version can move its files to another folder.
         var names = scanned.Select(f => Path.GetFileName(f.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var before = earlier.Files.Where(f => f.AnalyzedAs is not null && NativeKnowledge.IsAppCopy(f.AnalyzedAs)).DistinctBy(f => f.AnalyzedAs, StringComparer.OrdinalIgnoreCase).ToList();
         var gone = before.Count(f => !names.Contains(Path.GetFileName(f.Path)) && !IsBelowUnreadableFolder(f.Path, scanned));
-        return gone * 2 > before.Count ? $"{gone} of the {before.Count} files that were analyzed in {folder} are not there any more." : null;
+        return gone * 2 <= before.Count ? null
+            : isProgram ? $"{gone} of the {before.Count} files that were analyzed before are not among those that the program refers to in {folder}."
+            : $"{gone} of the {before.Count} files that were analyzed in {folder} are not there any more.";
     }
 
     private static bool IsFolderOf(string folder, AppInventory inventory) =>
@@ -241,7 +249,7 @@ internal sealed class NativeAppRun
     };
 
     /// <summary>Null when the file cannot be read.</summary>
-    private static string? HashOf(string path)
+    internal static string? HashOf(string path)
     {
         try
         {
@@ -258,14 +266,18 @@ internal sealed class NativeAppRun
 
     public string Describe()
     {
+        if (_program is not null)
+            return _program.Describe() + Environment.NewLine + Limit();
         if (IsEmpty)
             return $"Nothing was found: {_folder} holds no files.";
         var kinds = _files.GroupBy(f => f.Kind).OrderBy(g => g.Key).Select(g => Label(g.Key, g.Count()));
         var main = _files.Where(f => f.IsMain).Select(f => f.Path).ToList();
         return $"Found {Files(_files.Count, "file")} in {_folder}: {string.Join(", ", kinds)}." + Environment.NewLine
             + (main.Count == 0 ? "No main program found." : $"Main programs: {string.Join(", ", main.Take(5))}{(main.Count > 5 ? $" and {main.Count - 5} more" : string.Empty)}. {AppInventoryScanner.MainSelection}")
-            + Environment.NewLine + $"Analyzing {DescribeSelected()} (limit {_maxFiles}{(Copies.Any(c => FileOf(c).Kind != AppFileKind.Native) ? " of each kind" : string.Empty)}, set with --max-files).";
+            + Environment.NewLine + Limit();
     }
+
+    private string Limit() => $"Analyzing {DescribeSelected()} (limit {_maxFiles}{(Copies.Any(c => FileOf(c).Kind != AppFileKind.Native) ? " of each kind" : string.Empty)}, set with --max-files).";
 
     private string DescribeSelected()
     {
@@ -303,16 +315,18 @@ internal sealed class NativeAppRun
             }
             else if (file.NotAnalyzedReason == AppFileClassifier.DamagedArchiveReason)
             {
-                Add($"not-analyzed-{file.Path}", file.Path, $"What does the JavaScript in {file.Path} do? It was not read: the file {file.NotAnalyzedReason}.", "Get an undamaged copy of the application and run `prybar native analyze --app` again.");
+                Add($"not-analyzed-{file.Path}", file.Path, $"What does the JavaScript in {file.Path} do? It was not read: the file {file.NotAnalyzedReason}.", "Get an undamaged copy of the application and run the same `prybar native analyze` command again.");
             }
             else if (file.Kind != AppFileKind.Native && _failures.TryGetValue(at, out var reason))
             {
-                Add($"not-analyzed-{file.Path}", file.Path, $"What does {file.Path} do? It was not read: {reason}.", "Close programs that use the file and run `prybar native analyze --app` again.");
+                Add($"not-analyzed-{file.Path}", file.Path, $"What does {file.Path} do? It was not read: {reason}.", "Close programs that use the file and run the same `prybar native analyze` command again.");
             }
         }
+        foreach (var (id, context, question, action) in _program?.Questions() ?? [])
+            Add(id, context, question, action);
         var over = _files.Count(f => f.Kind is AppFileKind.DotNet or AppFileKind.ElectronArchive && f.NotAnalyzedReason?.StartsWith(AppInventoryScanner.OverLimit, StringComparison.Ordinal) == true);
         if (over > 0)
-            Add("over-max-files", "--max-files", $"What do {over} more .NET files or Electron archives do? They were over the limit of {_maxFiles} files of each kind.", "Run `prybar native analyze --app` again with a higher --max-files, if they belong to the application itself.");
+            Add("over-max-files", "--max-files", $"What do {over} more .NET files or Electron archives do? They were over the limit of {_maxFiles} files of each kind.", "Run the same `prybar native analyze` command again with a higher --max-files, if they belong to the application itself.");
         if (_unreadScripts.Count > 0)
             Add("electron-scripts", "scripts", $"What do {_unreadScripts.Count} scripts of the unpacked Electron application do? They could not be read, or were over the size limit.", "The files are in `knowledge/app-inventory.json`. Read them in the installed application.");
         return unknowns;
@@ -384,7 +398,8 @@ internal sealed class NativeAppRun
                     files[at] = files[at] with { AnalyzedAs = files[package].AnalyzedAs, AnalyzedBy = files[package].AnalyzedBy, FromEarlierRun = files[package].FromEarlierRun, NotAnalyzedReason = files[package].NotAnalyzedReason };
             }
         }
-        return AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished, NotReached = pending.Count };
+        var inventory = AppInventoryScanner.Build(_folder, _maxFiles, files) with { IsUnfinished = !isFinished, NotReached = pending.Count };
+        return _program?.Complete(inventory) ?? inventory;
     }
 
     private static string Files(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";

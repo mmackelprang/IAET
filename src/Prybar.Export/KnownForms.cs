@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Prybar.Export.Generators;
 
 namespace Prybar.Export;
 
@@ -13,7 +14,7 @@ internal static partial class KnownForms
             return text;
         text = PrivateKey().Replace(text, m => string.IsNullOrWhiteSpace(m.Groups["value"].Value)
             ? m.Value
-            : string.Concat(m.ValueSpan[..(m.Groups["value"].Index - m.Index)], mark, m.Groups["end"].ValueSpan));
+            : string.Concat(m.ValueSpan[..(m.Groups["value"].Index - m.Index)], SecretRedactor.MarkLines(m.Groups["value"].ValueSpan, mark), m.Groups["end"].ValueSpan));
         text = Token().Replace(text, mark);
         return PossibleToken().Replace(text, m => m.Value.EndsWith('=') || (m.Value.Any(char.IsDigit) && m.Value.Any(char.IsLetter)) ? mark : m.Value);
     }

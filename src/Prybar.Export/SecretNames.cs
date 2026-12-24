@@ -44,6 +44,9 @@ internal static partial class SecretNames
     private static readonly HashSet<string> Phrases = Words(
         "password passwords passwd pwd pw passphrase passcode secret secrets phrase mnemonic answer authorization pin pswd psw passwrd paswd pword");
 
+    /// <summary>A name that begins with one of these can ask for yes or no: <c>ShowPassword</c>.</summary>
+    private static readonly HashSet<string> Questions = Words("show hide use encrypt enable disable allow require remember save store is has");
+
     /// <summary>With one of these at the end, a number counts something: <c>"tokens": 512</c>.</summary>
     private static readonly HashSet<string> Counts = Words("tokens pass passes passed keys codes secrets credentials");
 
@@ -60,7 +63,7 @@ internal static partial class SecretNames
 
     /// <summary>A name that ends with one of these mostly describes the secret, but a page can also call its value like this.</summary>
     private static readonly HashSet<string> PossibleDescriptions = Words(
-        "source site note notes comment message ref used present seen index class settings error help toggle reset changed updated created");
+        "source site note notes comment message ref used present seen index class settings error help toggle reset changed updated created window expression through");
 
     /// <summary>What a page adds to the name of the value that it holds: <c>passwordInput</c>, <c>txtPasswordField</c>.</summary>
     private static readonly HashSet<string> Holders = Words("input inputs field fields form box textbox param parameter header headers visible");
@@ -127,9 +130,10 @@ internal static partial class SecretNames
     private static bool IsCount(string name) =>
         WithoutHolder(Read(name).Words) is [.. var before, var last] && (Counts.Contains(last) || (last == "token" && before is [.., var kind] && (kind == "input" || CountedTokens.Contains(kind))));
 
-    /// <summary>Whether a value is a number that is no secret under this name: a count, or the number of a pin on a board.</summary>
+    /// <summary>Whether a value is a number that is no secret under this name: a count, yes or no, or the number of a pin on a board.</summary>
     public static bool IsHarmlessNumber(string name, string value) =>
-        value.All(char.IsAsciiDigit) && (IsCount(name) || (value.Length < 4 && Read(name).Words is [.., "pin"]));
+        (value is "0" or "1" or "Y" or "N" or "y" or "n" && Read(name).Words is [var first, _, ..] && Questions.Contains(first))
+        || (value.All(char.IsAsciiDigit) && (IsCount(name) || (value.Length < 4 && Read(name).Words is [.., "pin"])));
 
     /// <summary>Whether a JSON number with this name is a secret, such as a PIN of 4 digits or more, or a card code of 3.</summary>
     public static bool IsSecretNumber(string name, string value) =>
@@ -148,6 +152,9 @@ internal static partial class SecretNames
 
     /// <summary>Whether the value is a scheme and a credential, as in <c>Authorization: Bearer x</c>.</summary>
     public static bool HasScheme(string name) => Read(name).Words is [.., "authorization"];
+
+    /// <summary>Whether the value is a connection string, which holds more than a secret.</summary>
+    public static bool IsConnection(string name) => Read(name).Words is [.., "connection", "string" or "strings"];
 
     /// <summary>Whether the secret can have several words.</summary>
     public static bool IsPhrase(string name) => Read(name).Words.Exists(Phrases.Contains);

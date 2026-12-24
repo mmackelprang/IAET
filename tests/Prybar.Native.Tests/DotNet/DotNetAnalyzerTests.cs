@@ -6,8 +6,8 @@ using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using Prybar.Core.Models;
-using Prybar.Export.Tests;
 using Prybar.Native.DotNet;
+using Prybar.Tests.Probes;
 
 namespace Prybar.Native.Tests.DotNet;
 
@@ -320,6 +320,35 @@ public sealed class DotNetAnalyzerTests : IDisposable
         var info = await DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, await OptionsAsync(ilspy) with { ReferenceDirectory = folder });
         ilspy.Runs[^1].Should().NotContain("-r").And.NotContain(a => a.Contains("app-binaries"));
         info.Limitations.Should().Contain(l => l.Contains("did not look at the other files"));
+    }
+
+    [Fact]
+    public async Task Source_that_was_made_without_the_other_files_says_so_each_time_it_is_used()
+    {
+        const string Reason = "The other files could not be copied. The source is less exact.";
+        var ilspy = new FakeIlspy { OnDecompile = (_, output) => File.WriteAllText(Path.Combine(output, "A.cs"), "class A;") };
+        var options = await OptionsAsync(ilspy);
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "app")).FullName;
+        Task<NativeBinaryInfo> AnalyzeAsync(DotNetOptions with) => DotNetAnalyzer.AnalyzeAsync(PutAssembly(), Rel, with);
+
+        var first = await AnalyzeAsync(options with { NoReferencesReason = Reason });
+        first.Limitations.Should().Contain(Reason);
+        first.SourceFileCount.Should().Be(1);
+
+        // The next run can use them, but it takes the source that is there.
+        var again = await AnalyzeAsync(options with { ReferenceDirectory = folder });
+        ilspy.Runs.Should().HaveCount(2);
+        again.Should().BeEquivalentTo(first);
+
+        var better = await AnalyzeAsync(options with { ReferenceDirectory = folder, UseCache = false });
+        better.Limitations.Should().NotContain(Reason);
+        (await AnalyzeAsync(options)).Limitations.Should().NotContain(Reason);
+
+        // A run that fails says nothing about the source that stays.
+        ilspy.Result = new IlspyRunResult(70, "", "Boom");
+        var kept = await AnalyzeAsync(options with { NoReferencesReason = Reason, UseCache = false });
+        kept.SourceFolder.Should().Be(better.SourceFolder);
+        kept.Limitations.Should().NotContain(Reason).And.Contain(l => l.Contains("exit code 70"));
     }
 
     private static NativeBinaryInfo Program => new() { Path = "native/app-binaries/shop.exe", Sha256 = new string('a', 64), Format = BinaryFormat.Pe, Limitations = ["old"], Imports = [new NativeSymbol { Name = "k" }] };

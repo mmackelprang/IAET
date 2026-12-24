@@ -10,3 +10,14 @@ internal sealed class UnreadableFileFactAttribute : FactAttribute
             Skip = "The administrator can read every file.";
     }
 }
+
+/// <summary>A test about something that only Windows does. Elsewhere it is reported as skipped, not as passed.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class WindowsFactAttribute : FactAttribute
+{
+    public WindowsFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+            Skip = "Only on Windows.";
+    }
+}

@@ -62,7 +62,8 @@ public static class NativePromptSection
                 Add("file list", "Files of the application", Block(app.Files.Where(f => f.Kind is not AppFileKind.Other), 40, f =>
                     $"{f.Path}: {(f.IsMain ? "main " : string.Empty)}{f.Role ?? f.Kind.ToString()}{(f.IsDotNetBundle ? RemarkOf(binaries.Find(b => b.Path.Equals(f.AnalyzedAs, StringComparison.OrdinalIgnoreCase))) : string.Empty)}{(f.AnalyzedAs is null ? $", not analyzed ({f.NotAnalyzedReason})" : $", read by {f.AnalyzedBy ?? "unknown"}{(f.FromEarlierRun ? " in an earlier run" : string.Empty)}")}{(binaries.Find(b => b.Path.Equals(f.AnalyzedAs, StringComparison.OrdinalIgnoreCase)) is { } b && NativeBinaryAnalyzer.ProblemOf(b) is { } problem ? $", only in part: {problem}" : string.Empty)}",
                     "application files with code",
-                    app.UnpackedElectronApp is null ? null : $"Electron application (inferred): its logic is mostly JavaScript in {app.UnpackedElectronApp}, {(binaries.Exists(b => b.Kind == AppFileKind.ElectronFolder) ? "which was searched for addresses only" : "which was not analyzed")}"));
+                    app.Program is not null ? $"Program: {app.Program}. {AppInventory.DescribeOtherFiles(app.OtherFiles)}"
+                    : app.UnpackedElectronApp is null ? null : $"Electron application (inferred): its logic is mostly JavaScript in {app.UnpackedElectronApp}, {(binaries.Exists(b => b.Kind == AppFileKind.ElectronFolder) ? "which was searched for addresses only" : "which was not analyzed")}"));
             }
             for (var i = 0; i < binaries.Count; i++)
                 Add("file overviews", $"File {i + 1}: overview", Describe(binaries[i]));

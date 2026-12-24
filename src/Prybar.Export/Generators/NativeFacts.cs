@@ -124,32 +124,85 @@ internal static partial class NativeFacts
     private static bool IsHidden(Rune rune) => Rune.GetUnicodeCategory(rune)
         is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
-    /// <summary>Quotes text from a binary as Markdown code, or as escaped text where a code span is not safe.</summary>
+    /// <summary>
+    /// Quotes text from a binary as Markdown code, or as escaped text where a code span is not safe. For the cell of a table
+    /// there is <see cref="CodeInTable"/>.
+    /// </summary>
     public static string Code(string text, int maxLength = 160)
     {
         var line = OneLine(text, maxLength).Trim();
         if (line.Length == 0)
             return "(empty)";
-        // A pipe ends a table cell even inside a code span.
-        return line.AsSpan().ContainsAny('`', '|') ? Escape(line) : $"`{line}`";
+        return line.Contains('`', StringComparison.Ordinal) ? Escape(line) : $"`{line}`";
+    }
+
+    /// <summary>
+    /// The same for the cell of a table, which a pipe ends even inside a code span. The backslash before it is only shown when
+    /// the text has one there itself, and then a code span cannot hold it.
+    /// </summary>
+    public static string CodeInTable(string text, int maxLength = 160)
+    {
+        var code = Code(text, maxLength);
+        return !code.StartsWith('`') ? code
+            : code.Contains("\\|", StringComparison.Ordinal) ? Escape(code[1..^1])
+            : code.Replace("|", "\\|", StringComparison.Ordinal);
     }
 
     /// <summary>Escapes text so that Markdown and HTML in it have no effect and no part becomes a link.</summary>
-    public static string Prose(string text) => Escape(OneLine(text, 600));
+    public static string Prose(string text, int maxLength = 600) => Escape(OneLine(text, maxLength));
 
+    /// <summary>
+    /// The same for a whole text whose line breaks matter, such as the words of a person. Nothing is cut, and it stays one
+    /// line of Markdown, so that no line of it can begin a list or a heading.
+    /// </summary>
+    public static string AllProse(string text) => string.Join("<br>", Redact(text).ReplaceLineEndings("\n").Split('\n')
+        .Select(l => Prose(l.Trim(), int.MaxValue)).Where(l => l.Length > 0));
+
+    /// <summary>
+    /// A sign that has no effect at its place stays as it is, because a text editor shows the backslash. What works as a pair
+    /// is always escaped: the other half can be in the text around this one.
+    /// </summary>
     private static string Escape(string line)
     {
         var sb = new StringBuilder();
-        foreach (var c in line)
+        var hasLetter = false;
+        for (var i = 0; i < line.Length; i++)
         {
-            if (c is '\\' or '`' or '*' or '_' or '[' or ']' or '<' or '>' or '|' or '#' or '&' or '~' or '!' or '@')
+            if (HasEffect(line, i, hasLetter))
                 sb.Append('\\');
-            sb.Append(c);
+            sb.Append(line[i]);
+            hasLetter |= char.IsLetter(line[i]);
         }
         return sb.ToString()
             .Replace("://", "\\://", StringComparison.Ordinal)
             .Replace("www.", "www\\.", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <param name="line">The text.</param>
+    /// <param name="i">The place of the sign.</param>
+    /// <param name="isInText">Whether a letter is before it, so that it cannot begin a heading or a list, also not behind the number of a list.</param>
+    private static bool HasEffect(string line, int i, bool isInText)
+    {
+        var (before, after) = (i == 0 ? '\0' : line[i - 1], i == line.Length - 1 ? '\0' : line[i + 1]);
+        return line[i] switch
+        {
+            // The words of an owner begin with ">", so no other text may show one that looks like it, also not to an editor.
+            '`' or '[' or ']' or '|' or '~' or '@' or '>' => true,
+            // What follows the text is not known here.
+            '\\' => after == '\0' || char.IsAscii(after) && !char.IsAsciiLetterOrDigit(after) && after != ' ',
+            '*' => !(isInText && before == ' ' && after == ' '),
+            '_' => !(char.IsLetterOrDigit(before) && char.IsLetterOrDigit(after)),
+            '<' => after is '\0' or '/' or '!' or '?' || char.IsAsciiLetter(after),
+            // At the end of a heading they are left out.
+            '#' => !isInText || line.AsSpan(i).TrimEnd("# ").IsEmpty,
+            '&' => Entity().IsMatch(line, i),
+            '!' => after is '\0' or '[',
+            _ => false,
+        };
+    }
+
+    [GeneratedRegex(@"\G&#?[A-Za-z0-9]*(?:;|\z)", RegexOptions.CultureInvariant)]
+    private static partial Regex Entity();
 
     /// <summary>A fenced block whose fence is longer than any run of backticks in the text, so the text cannot end it.</summary>
     public static string Fence(string text, string language = "text")

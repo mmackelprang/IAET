@@ -17,6 +17,10 @@ prybar export narrative --session-id <guid> --output narrative.md   # Investigat
 # Native code (needs no session, only knowledge/native-binaries.json or app-inventory.json)
 prybar export native-report --project <name>                        # output/native-report.md
 
+# Specification of one .NET program (needs no session, only spec/spec.json)
+prybar spec check --project <name>
+prybar export spec --project <name>                                 # output/prd.md, design.md, test-plan.md, questions.md
+
 # Secrets audit
 prybar secrets list --project <name>
 prybar secrets audit --project <name>
@@ -40,6 +44,7 @@ When dispatched by the Lead Investigator:
 
 3. **Generate investigation-specific reports:**
    - **Native report**: when `knowledge/native-binaries.json` or `knowledge/app-inventory.json` exists, run `prybar export native-report --project <name>`. Redaction is best effort, so read the result for secrets
+   - **Specification**: when `spec/spec.json` exists, run `prybar export spec --project <name>`. If it is refused, report the errors to the Lead. Do not add `--draft`, and do not edit the documents: they are written again each time
    - **Coverage report** — Read `knowledge/endpoints.json`, compare observed vs JS-discovered
    - **Human action items** — Read `knowledge/human-actions.json`, format as markdown
    - **Secrets audit** — Run `prybar secrets audit --project <name>`, save output

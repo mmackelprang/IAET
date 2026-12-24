@@ -71,6 +71,7 @@ internal static class ExportCommand
 
         exportCmd.Add(CreateSmartClientPromptCmd(services));
         exportCmd.Add(CreateNativeReportCmd(services));
+        exportCmd.Add(SpecCommand.CreateExportCmd(services));
 
         return exportCmd;
     }

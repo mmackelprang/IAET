@@ -13,7 +13,7 @@ namespace Prybar.Export.Generators;
 /// </summary>
 internal static partial class SecretRedactor
 {
-    public const string Notice = "Redaction of credentials is best effort: read the file for secrets before you share it.";
+    public const string Notice = "Redaction of credentials is best effort: read the file for secrets before you share it. A value that looks like an address can be hidden too.";
 
     private const string Mark = "[REDACTED]";
     private const RegexOptions Options = RegexOptions.CultureInvariant;
@@ -32,13 +32,16 @@ internal static partial class SecretRedactor
     /// The name and what stands before the value: a separator, <c>" value="</c> as in .NET settings, or only spaces,
     /// which count when the name is an option (<c>--password x</c>).
     /// </summary>
-    [GeneratedRegex(Keyword + @"(?:\\{0,8}[""']?(?:(?<sep>[ \t]{0,5}(?:=>|:=|=|:)[ \t]{0,5}|%3D)|(?<=[""'])[ \t]{1,5}value[ \t]{0,3}(?<sep>=)[ \t]{0,3})|(?<space>[ \t]{1,5}))", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
+    [GeneratedRegex(Keyword + @"(?:\\{0,8}[""']?(?:(?<sep>[ \t]{0,40}(?:=>|:=|=|:)[ \t]{0,40}|%3D)|(?<=[""'])[ \t]{1,5}value[ \t]{0,3}(?<sep>=)[ \t]{0,3})|(?<space>[ \t]{1,5}))", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex SecretName();
 
     [GeneratedRegex("^[^=:]{0,60}?" + Keyword + "[=:]", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
     private static partial Regex StartsWithOtherName();
 
     [GeneratedRegex(@"^[&,;][A-Za-z0-9_.\-\[\] ]{1,40}[=:]", Options, TimeLimit)]
+    private static partial Regex NextWords();
+
+    [GeneratedRegex(@"^[&,;][A-Za-z0-9_.\-\[\]]{1,40}[=:]", Options, TimeLimit)]
     private static partial Regex NextName();
 
     [GeneratedRegex("<[A-Za-z0-9_:.-]{0,40}" + Keyword + @"(?:[ \t][^<>]{0,300})?>(?:(?<value>[^<\r\n]+)</|\s{0,20}<!\[CDATA\[(?<value>(?>[^\]]|\](?!\]>))+))", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
@@ -108,7 +111,9 @@ internal static partial class SecretRedactor
     public static string Redact(string text) => OrHide(() => Hide(text, Find(text)));
 
     /// <summary>In code, only string literals are changed, because <c>token = read()</c> is not a secret.</summary>
-    public static string RedactCode(string code) => OrHide(() =>
+    /// <param name="code">C#, C, JavaScript or what a decompiler writes.</param>
+    /// <param name="isCSharp">Whether <c>@"..."</c> is a C# text, in which a backslash is only a character. Objective-C writes the same sign before a text with escapes.</param>
+    public static string RedactCode(string code, bool isCSharp = false) => OrHide(() =>
     {
         // A key can be split over several literals, so it is looked for before the literals are taken one by one.
         code = PrivateKey().Replace(code, m =>
@@ -119,12 +124,12 @@ internal static partial class SecretRedactor
             return !body.Contains(Mark, StringComparison.Ordinal) ? m.Value
                 : m.Value[..(m.Groups["value"].Index - m.Index)] + (m.Groups["end"].Length > 0 ? MarkLines(value) : body) + m.Groups["end"].Value;
         });
-        return RedactLiterals(code);
+        return RedactLiterals(code, isCSharp: isCSharp);
     });
 
     /// <summary>The mark, once for each line of the hidden text, so that the lines after it keep their numbers.</summary>
-    private static string MarkLines(ReadOnlySpan<char> hidden) =>
-        hidden.Count('\n') is > 0 and var lines ? string.Join('\n', Enumerable.Repeat(Mark, lines + 1)) : Mark;
+    internal static string MarkLines(ReadOnlySpan<char> hidden, string mark = Mark) =>
+        hidden.Count('\n') is > 0 and var lines ? string.Join('\n', Enumerable.Repeat(mark, lines + 1)) : mark;
 
     /// <summary>
     /// The texts in code that only the names around them show to be secrets. In a list of the texts of a function, nothing
@@ -154,7 +159,7 @@ internal static partial class SecretRedactor
     /// Reads each literal as the text it stands for. Literals with only spaces between them are one text: zword ends a
     /// literal after <c>\x2f</c> when the next letter could be read as a hexadecimal digit.
     /// </summary>
-    private static string RedactLiterals(string code, ISet<string>? found = null)
+    private static string RedactLiterals(string code, ISet<string>? found = null, bool isCSharp = false)
     {
         var secrets = new List<(int Start, int End)>();
         var text = new StringBuilder();
@@ -197,14 +202,22 @@ internal static partial class SecretRedactor
                 continue;
             }
 
+            var isVerbatim = isCSharp && ((i > 0 && code[i - 1] == '@') || (i > 1 && code[i - 1] == '$' && code[i - 2] == '@'));
             var isFormat = (i > 0 && code[i - 1] == '$') || (i > 1 && code[i - 1] == '@' && code[i - 2] == '$');
             text.Clear();
             positions.Clear();
             int end;
             for (var open = i; ;)
             {
-                end = LiteralEnd(code, open + 1);
-                CStringEscapes.Decode(code, open + 1, end, text, positions);
+                if (isVerbatim)
+                {
+                    end = ReadVerbatim(code, open + 1, text, positions);
+                }
+                else
+                {
+                    end = LiteralEnd(code, open + 1);
+                    CStringEscapes.Decode(code, open + 1, end, text, positions);
+                }
                 i = Math.Min(code.Length, end + 1);
                 open = NextLiteral(code, i);
                 if (open < 0 || end == code.Length || code[end] != '"')
@@ -246,6 +259,23 @@ internal static partial class SecretRedactor
         return i;
     }
 
+    /// <summary>
+    /// Reads a C# text such as <c>@"C:\"</c>, which can have several lines and has a quote written twice.
+    /// </summary>
+    /// <returns>The position of the closing quote, or the end of the code.</returns>
+    private static int ReadVerbatim(string code, int i, StringBuilder text, List<int> positions)
+    {
+        for (; i < code.Length; i++)
+        {
+            var at = i;
+            if (code[i] == '"' && (++i == code.Length || code[i] != '"'))
+                return at;
+            text.Append(code[at]);
+            positions.Add(at);
+        }
+        return code.Length;
+    }
+
     /// <summary>The position of the quote of a literal that follows after nothing but spaces, or -1.</summary>
     private static int NextLiteral(string code, int i)
     {
@@ -281,6 +311,7 @@ internal static partial class SecretRedactor
         Add(Element(), IsPlaceholder);
         Add(PropertyList(), IsPlaceholder);
         FindAssignments(text, secrets);
+        FindSql(text, secrets);
         Add(QueryValue(), IsPlaceholder);
         Add(Authorization(), v => IsPlaceholder(v) || AnyKeyword().Match(v).Length == v.Length);
         FindUserInfo(text, secrets);
@@ -356,17 +387,46 @@ internal static partial class SecretRedactor
     /// <summary>A rejected value is searched again, because it can hold the real name: <c>Invalid token: password=x</c>.</summary>
     private static void FindAssignments(string text, List<(int Start, int End)> secrets)
     {
+        var quotes = new ValueEnds.Quotes();
         for (var name = SecretName().Match(text); name.Success;)
         {
             var next = name.Index + name.Length;
-            if ((!name.Groups["space"].Success || IsOption(text, name.Index)) && FindSecret(text, name) is var (start, end))
+            if ((!name.Groups["space"].Success || IsOption(text, name.Index)) && FindSecret(text, name, quotes) is var (start, end))
             {
                 secrets.Add((start, end));
-                next = Math.Max(next, end);
+                next = AddParts(text, start, Math.Max(next, end), secrets);
+            }
+            else if (HiddenText().Match(text, next) is { Success: true } hidden)
+            {
+                next = AddParts(text, next + 1, next + hidden.Length, secrets);
             }
             name = SecretName().Match(text, next);
         }
     }
+
+    /// <summary>Adds the other parts of a value that is put together: <c>'a' + 'b'</c>.</summary>
+    /// <returns>Where to go on.</returns>
+    private static int AddParts(string text, int start, int end, List<(int Start, int End)> secrets)
+    {
+        if (text[start - 1] is not ('"' or '\''))
+            return end;
+        var next = end;
+        while (NextPart().Match(text, next) is { Success: true } join)
+        {
+            var from = next + join.Length;
+            end = QuotedEnd(text, from, 0, text.Length);
+            secrets.Add((from, end));
+            next = end;
+        }
+        return end;
+    }
+
+    /// <summary>A value that another reader has hidden already.</summary>
+    [GeneratedRegex(@"\G[""']\[REDACTED\]", Options, TimeLimit)]
+    private static partial Regex HiddenText();
+
+    [GeneratedRegex(@"\G(?<quote>[""'])\s{0,40}(?:\+|\|\|)\s{0,40}[Nn]?\k<quote>(?!\k<quote>)", Options, TimeLimit)]
+    private static partial Regex NextPart();
 
     /// <summary>True when the word that goes on at <paramref name="i"/> is a command line option, as in <c>--db-password</c>.</summary>
     private static bool IsOption(string text, int i)
@@ -383,9 +443,18 @@ internal static partial class SecretRedactor
     /// </summary>
     private const int DecisionLength = 256;
 
-    private static (int Start, int End)? FindSecret(string text, Match name)
+    private static (int Start, int End)? FindSecret(string text, Match name, ValueEnds.Quotes quotes)
     {
         var start = name.Index + name.Length;
+        // PASSWORD=(N'x')
+        if (start < text.Length && text[start] == '(' && AfterSpace(text, start + 1) is var inBracket && SqlTextAt(text, inBracket, 1) is not null)
+            start = inBracket;
+        if (SqlTextAt(text, start, DecisionLength) is var (sqlStart, sqlEnd))
+        {
+            if (sqlEnd - sqlStart >= DecisionLength)
+                return SqlTextAt(text, start);
+            return IsSecret(text, name, text[sqlStart..sqlEnd], sqlEnd, isQuoted: true) ? (sqlStart, sqlEnd) : null;
+        }
         var slashes = 0;
         while (start + slashes < text.Length && text[start + slashes] == '\\')
             slashes++;
@@ -396,8 +465,10 @@ internal static partial class SecretRedactor
         int End(int limit) => isQuoted ? QuotedEnd(text, start, slashes, limit) : BareEnd(text, start, limit);
         var end = End(Math.Min(text.Length, start + DecisionLength));
         if (end - start >= DecisionLength)
-            return (start, End(text.Length));
-        return IsSecret(text, name, text[start..end], end, isQuoted) ? (start, end) : null;
+            end = End(text.Length);
+        else if (!IsSecret(text, name, text[start..end], end, isQuoted) && !(!isQuoted && IsSecretBeforeWords(text, name, start, end)))
+            return null;
+        return (start, isQuoted ? end : ValueEnds.WithNextSecret(text, start, end, quotes));
     }
 
     /// <summary>
@@ -440,7 +511,7 @@ internal static partial class SecretRedactor
             var c = text[i];
             if (char.IsWhiteSpace(c) || c is '"' or '\'' or '<' or '>')
                 return i - (c is '"' or '\'' ? run : 0); // The backslash belongs to the quote.
-            if (c is '&' or ',' or ';' && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1]) || NextName().IsMatch(text.AsSpan(i, Math.Min(42, text.Length - i)))))
+            if (c is '&' or ',' or ';' && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1]) || IsBeforeName(text, i)))
                 return i;
             run = c == '\\' ? run + 1 : 0;
         }
@@ -464,7 +535,9 @@ internal static partial class SecretRedactor
             return false;
         if (isQuoted || name.Groups["sep"].ValueSpan is "=" or "%3D" or "%3d" || name.Groups["sep"].ValueSpan.Contains(":=", StringComparison.Ordinal))
             return true;
-        if (trimmed.Length < 4 || StartsWithOtherName().IsMatch(trimmed) || AlgorithmOrShortcut().IsMatch(trimmed))
+        // In a list of names and values, a short value is no word of a message.
+        var isInList = IsBeforeName(text, end);
+        if ((trimmed.Length < 4 && !isInList) || StartsWithOtherName().IsMatch(trimmed) || AlgorithmOrShortcut().IsMatch(trimmed))
             return false;
         // How parsers complain about source text.
         if (trimmed.Length < 16 && text.AsSpan(0, name.Index).EndsWith("unexpected ", StringComparison.OrdinalIgnoreCase))
@@ -474,10 +547,28 @@ internal static partial class SecretRedactor
             if (char.IsDigit(trimmed[i]) || (i > 0 && char.IsUpper(trimmed[i]) && char.IsLower(trimmed[i - 1])))
                 return true;
         }
-        return name.Groups["strong"].Success && trimmed.Any(char.IsLetter)
+        return isInList || (name.Groups["strong"].Success && trimmed.Any(char.IsLetter)
             && (end == text.Length || text[end] is '\r' or '\n' or '"' or '\'' or '<' || (end + 1 == text.Length && text[end] is ',' or ';')
-                || (name.Groups["space"].Success && text.AsSpan(end).TrimStart(' ') is ['-', ..]) || NextName().IsMatch(text.AsSpan(end, Math.Min(42, text.Length - end))));
+                || (name.Groups["space"].Success && text.AsSpan(end).TrimStart(' ') is ['-', ..]) || NextWords().IsMatch(text.AsSpan(end, Math.Min(42, text.Length - end)))));
     }
+
+    /// <summary>
+    /// Whether the value is a secret when it ends before the first words with a sign after them. In
+    /// <c>password: ab;cd,my thing = 5</c>, "my" can be a part of the password or of the name. It does not decide
+    /// whether something is hidden, only how much.
+    /// </summary>
+    private static bool IsSecretBeforeWords(string text, Match name, int start, int end)
+    {
+        for (var i = start; i < end; i++)
+        {
+            if (text[i] is '&' or ',' or ';' && NextWords().IsMatch(text.AsSpan(i, Math.Min(42, text.Length - i))))
+                return IsSecret(text, name, text[start..i], i, isQuoted: false);
+        }
+        return false;
+    }
+
+    private static bool IsBeforeName(string text, int at) =>
+        (at < text.Length && NextName().IsMatch(text.AsSpan(at, Math.Min(42, text.Length - at)))) || ValueEnds.IsBeforeName(text, at);
 
     private static bool IsPlaceholder(string value)
     {

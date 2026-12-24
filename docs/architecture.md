@@ -34,6 +34,10 @@ data flow tracing (Cronet)"]
 ELF/PE/Mach-O detection · ELF reader
 strings · JNI decoder · library fingerprints
 zword / Ghidra engines + cache"]
+    Specification["Prybar.Specification
+facts · drafts · check
+answers of the owner
+PRD · design · test plan"]
     JsAnalysis["Prybar.JsAnalysis
 Bundle analysis · URL extraction
 CrossEndpointCorrelator
@@ -44,7 +48,7 @@ WebRTC session reconstruction
 HLS/DASH · state machines"]
     Agents["Prybar.Agents
 Lead Investigator protocol
-11 specialist agents"]
+13 specialist agents"]
     Projects["Prybar.Projects
 .prybar-projects/ store
 auto-status detection"]
@@ -68,6 +72,10 @@ DependencyGraph · ConfidenceAnnotator"]
     Native --> Cli
     Native --> Export
     Native --> Explorer
+    Core --> Specification
+    Native --> Specification
+    Export --> Specification
+    Specification --> Cli
     Core --> JsAnalysis
     Core --> ProtocolAnalysis
     Core --> Diagrams
@@ -143,6 +151,10 @@ data flow tracing (Cronet)"]
 lib/*.so → ELF symbols · strings
 JNI bridge · fingerprints
 zword or Ghidra: functions · pseudocode"]
+    Spec["Prybar.Specification
+spec/evidence · spec.json · answers.json
+output/prd.md · design.md
+test-plan.md · questions.md"]
     Unknowns["knowledge/unknowns.json
 residual-unknowns ledger"]
     Knowledge["knowledge/*.json
@@ -174,6 +186,7 @@ sequence · data flow · state machine"]
     NativeAnalysis --> Knowledge
     NativeAnalysis --> Unknowns
     Unknowns --> Dashboard
+    Knowledge -->|one .NET program| Spec
     JsAnalysis --> Knowledge
     Protocol --> Knowledge
     Knowledge --> Export
@@ -234,6 +247,16 @@ Tables are recorded as observations. Functions are derivations: high confidence 
 Names, texts and pseudocode come from the analyzed file, and its author can put anything there. The Native tab builds its page with text nodes and event listeners, never with HTML strings. `NativeReportGenerator` escapes Markdown and picks code fences longer than any run of backticks in the content. `NativePromptSection` keeps such text in fenced blocks and tells the reader to treat it as data. The knowledge file can be many megabytes, so the Explorer serves it in parts: overview, one file, one function. The Report tab renders Markdown, so DOMPurify keeps only the elements that the report uses and only links to its own sections.
 
 `SecretRedactor` hides common forms of credentials. It reads values with a scanner whose time grows linearly, because the text is hostile, and it is best effort by design.
+
+### The specification is data, the documents are output
+`Prybar.Specification` keeps what a program does in `spec/spec.json`: facts with a quote, and entries (features, requirements, design entries, tests, questions) that name the facts they rest on. The four documents are generated from it, so nobody edits them and nothing can be lost there. What the headers and attributes of the program file say about its build is read by `ProgramBuild`, which replaces the name of a user in the path of the PDB file before anything is stored. `FactsRun` reads the facts from redacted copies in `spec/evidence/` with Roslyn as a parser only. A fact keeps its id as long as its kind, subject and value are the same, whatever the file hash, line or decompiler version, so an answer of the owner stays valid after a new build. The same facts do not make every statement true: `CodeChanges` compares the copies of both builds member by member, and the entries with facts in changed code are warned about until they were looked at. `EvidenceSha256` in `spec.json` ties the file to its copies, and a run that was ended in between is put right by the next one.
+
+Agents in Claude Code do the reasoning. Prybar calls no AI service, and trusts no draft: `DraftRun` takes all of it or nothing, and looks for each quote in the copy. `SpecCheck` proves that quotes exist and that statements name their evidence. It does not judge what a quote means, and says so. That is the task of a second agent that did not write the draft (`agents/spec-critic.md`).
+
+The words of the owner are in `spec/answers.json`. Only `spec answer`, `correct` and `decide` write there, and they are stored exactly as given, because nobody can make them again. The documents call only these words "confirmed by you".
+
+### Files that another program has open
+`FileInUse` in `Prybar.Core` tells an error that can be over in a moment (a virus scanner, an editor, another run) from a damaged file or missing rights. It opens a file for reading and waits a moment for it, and it holds the lock files with which runs take turns, such as `spec/.lock`. A lock ends with its process, so a crash leaves none behind.
 
 ### Explorer access
 The Explorer has no login. It listens on localhost and rejects other host names, which stops DNS rebinding. It opens a capture database for reading first and shows project data only when the tables do not fit.

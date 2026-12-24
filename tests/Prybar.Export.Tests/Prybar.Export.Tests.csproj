@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\CredentialProbes.cs" Link="Shared\CredentialProbes.cs" />
+    <Compile Include="..\Shared\LinearTime.cs" Link="Shared\LinearTime.cs" />
   </ItemGroup>
 
 </Project>

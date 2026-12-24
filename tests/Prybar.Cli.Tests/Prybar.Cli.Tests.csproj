@@ -28,6 +28,14 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\CredentialProbes.cs" Link="Shared\CredentialProbes.cs" />
+    <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Their commands are compared with the ones that exist -->
+    <Content Include="..\..\agents\*.md" Link="Docs\agents\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\docs\user-guide.md" Link="Docs\docs\user-guide.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\AGENTS.md;..\..\README.md" Link="Docs\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

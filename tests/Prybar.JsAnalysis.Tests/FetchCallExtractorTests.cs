@@ -1,6 +1,6 @@
 using FluentAssertions;
-using Prybar.Export.Tests;
 using Prybar.JsAnalysis;
+using Prybar.Tests.Probes;
 
 namespace Prybar.JsAnalysis.Tests;
 

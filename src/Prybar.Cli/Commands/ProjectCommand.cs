@@ -91,7 +91,7 @@ internal static class ProjectCommand
 
             if (projects.Count == 0)
             {
-                Console.WriteLine("No projects found.");
+                Console.WriteLine(MissingProject.DescribeNone(Path.GetDirectoryName(store.GetProjectDirectory("any"))!));
                 return;
             }
 
@@ -99,7 +99,7 @@ internal static class ProjectCommand
             Console.WriteLine(new string('-', 85));
             foreach (var p in projects)
             {
-                Console.WriteLine($"{p.Name,-25} {p.TargetType,-10} {p.Status,-15} {p.CurrentRound,-8} {p.LastActivityAt:g}");
+                Console.WriteLine($"{p.Name,-25} {p.TargetType,-10} {p.Status,-15} {p.CurrentRound,-8} {p.LastActivityAt.UtcDateTime:g} UTC");
             }
         });
         return listCmd;
@@ -130,8 +130,8 @@ internal static class ProjectCommand
             Console.WriteLine($"  Status:    {config.Status}");
             Console.WriteLine($"  Round:     {config.CurrentRound}");
             Console.WriteLine($"  Auth:      {(config.AuthRequired ? "required" : "none")}");
-            Console.WriteLine($"  Created:   {config.CreatedAt:g}");
-            Console.WriteLine($"  Last:      {config.LastActivityAt:g}");
+            Console.WriteLine($"  Created:   {config.CreatedAt.UtcDateTime:g} UTC");
+            Console.WriteLine($"  Last:      {config.LastActivityAt.UtcDateTime:g} UTC");
             Console.WriteLine($"  Targets:");
             foreach (var ep in config.EntryPoints)
                 Console.WriteLine($"    {ep.Label}: {ep.Url}");

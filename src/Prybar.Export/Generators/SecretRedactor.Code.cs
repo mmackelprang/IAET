@@ -9,7 +9,11 @@ internal static partial class SecretRedactor
     /// <param name="End">Position of the closing quote.</param>
     /// <param name="Value">The text. Texts that follow each other without an operator are one.</param>
     /// <param name="IsFormat">Whether it is a C# text with parts in braces that the program fills in.</param>
-    private sealed record Literal(int Start, int End, string Value, bool IsFormat);
+    private sealed record Literal(int Start, int End, string Value, bool IsFormat)
+    {
+        /// <summary>The texts that it is put together from, as in <c>"a" + "b"</c>; empty when it is only one.</summary>
+        public IReadOnlyList<Literal> Parts { get; init; } = [];
+    }
 
     /// <summary>
     /// Finds texts that code assigns to, compares with, or passes next to a name that <see cref="SecretNames"/> calls
@@ -72,6 +76,10 @@ internal static partial class SecretRedactor
         /// <summary>Whether the last closed bracket belongs to an attribute.</summary>
         private bool _wasAttribute;
 
+        /// <summary>Whether the last text is a secret. Then a text that is added to it with "+" is a part of it.</summary>
+        private bool _wasSecret;
+        private bool _isAdded;
+
         public void Word(string word)
         {
             var isMember = _before == '.';
@@ -111,10 +119,28 @@ internal static partial class SecretRedactor
         public void Text(Literal text)
         {
             EndComparison();
-            _in.Tokens++;
-            _in.Text = _in.Tokens == 1 ? text : null;
+            var isAdded = _isAdded && _before == '+';
+            if (isAdded && _in.Tokens == 1 && _in.Text is { } first)
+            {
+                // Long lists of texts are data, and joining them again and again takes time.
+                _in.Text = first.Value.Length > DecisionLength ? null : first with
+                {
+                    Value = first.Value + text.Value,
+                    IsFormat = first.IsFormat || text.IsFormat,
+                    Parts = [.. first.Parts.Count == 0 ? [first] : first.Parts, text],
+                };
+                _in.Tokens += _in.Text is null ? 1 : 0;
+            }
+            else
+            {
+                _in.Tokens++;
+                _in.Text = _in.Tokens == 1 ? text : null;
+            }
             _in.LastText = text;
-            Check(_in.Compared ?? _in.Assigned, text);
+            if (isAdded && _wasSecret)
+                Add(text);
+            else
+                _wasSecret = Check(_in.Compared ?? _in.Assigned, text);
             _in.Last = null;
             _before = '"';
         }
@@ -192,6 +218,7 @@ internal static partial class SecretRedactor
                     Close(c);
                     return 1;
             }
+            _isAdded = c == '+' && _before == '"';
             _before = c;
             return length;
         }
@@ -267,19 +294,16 @@ internal static partial class SecretRedactor
         {
             var open = c == ')' ? '(' : c == ']' ? '[' : '{';
             // In a part of a program, some brackets have no partner.
+            if (_frames.Count > 1 && _in.Open != open && _frames[^2].Open == open)
+            {
+                EndPart();
+                Pop();
+            }
             if (_frames.Count == 1 || _in.Open != open)
             {
-                if (_frames.Count > 1 && _frames[^2].Open == open)
-                {
-                    EndPart();
-                    Pop();
-                }
-                else
-                {
-                    EndStatement();
-                    _before = c;
-                    return;
-                }
+                EndStatement();
+                _before = c;
+                return;
             }
             var last = _in.Last;
             EndPart();
@@ -409,10 +433,19 @@ internal static partial class SecretRedactor
         /// <summary>A longer name is a statement: <c>IssuerRequiresPrivateKey</c>.</summary>
         private const int MaxNameWords = 4;
 
-        private void Check(string? name, Literal text)
+        private bool Check(string? name, Literal text)
         {
             if (name is null || !IsSecretInCode(name, text))
-                return;
+                return false;
+            foreach (var part in text.Parts)
+                Add(part);
+            if (text.Parts.Count == 0)
+                Add(text);
+            return true;
+        }
+
+        private void Add(Literal text)
+        {
             secrets.Add((text.Start, text.End));
             found?.Add(text.Value);
         }

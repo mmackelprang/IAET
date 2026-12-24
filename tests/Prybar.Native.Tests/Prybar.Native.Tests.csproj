@@ -19,7 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Prybar.Export.Tests\LinearTime.cs" Link="Shared\LinearTime.cs" />
+    <Compile Include="..\Shared\LinearTime.cs" Link="Shared\LinearTime.cs" />
+    <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -64,10 +64,32 @@ public sealed record AppFile
     public string? NotAnalyzedReason { get; init; }
 }
 
-/// <summary>The files of one application folder (<c>knowledge/app-inventory.json</c>).</summary>
+/// <summary>The files of one application folder, or of one program in it (<c>knowledge/app-inventory.json</c>).</summary>
 public sealed record AppInventory
 {
+    /// <summary>Why the settings file of a program has no analysis of its own, for <see cref="AppFile.NotAnalyzedReason"/>. Its copy is read by other commands.</summary>
+    public const string SettingsReason = "settings file of the program, copied and not analyzed";
+
     public required string Folder { get; init; }
+
+    /// <summary>File name of the one program that was analyzed with its own files; null for a whole folder.</summary>
+    public string? Program { get; init; }
+
+    /// <summary>The copy of the program's settings file, relative to the project. It can hold secrets, so it is never exported.</summary>
+    public string? SettingsCopy { get; init; }
+    public string? SettingsSha256 { get; init; }
+
+    /// <summary>Files next to the program that do not belong to it. They are counted, not listed and not read.</summary>
+    public int OtherFiles { get; init; }
+
+    /// <summary>A sentence about <see cref="OtherFiles"/>, for everything that is about one program.</summary>
+    public static string DescribeOtherFiles(int count) => count switch
+    {
+        0 => "There are no other files in the same folder.",
+        1 => "1 other file in the same folder was not read.",
+        _ => $"{count} other files in the same folder were not read.",
+    };
+
     public DateTimeOffset ScannedAt { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>At most this many files of each kind (native, .NET, Electron) were analyzed.</summary>

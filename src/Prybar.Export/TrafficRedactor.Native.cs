@@ -53,8 +53,8 @@ public sealed partial class TrafficRedactor
         };
     }
 
-    /// <summary>What <c>prybar native search</c> prints, by the same rules as in the report.</summary>
-    /// <param name="kind">"url", "string", "source" for code, "note" for a sentence, or anything else for a name.</param>
+    /// <summary>What <c>prybar native search</c> prints and a specification quotes, by the same rules as in the report. Hidden lines of code and settings stay as lines.</summary>
+    /// <param name="kind">"url", "string", "source" for C#, "code" for pseudocode, "settings" for the settings file of a program, "note" for a sentence, or anything else for a name.</param>
     /// <param name="text">The whole text: half a credential would not be recognized.</param>
     public string RedactFound(string kind, string text)
     {
@@ -63,7 +63,9 @@ public sealed partial class TrafficRedactor
         {
             "url" => SecretRedactor.Redact(RedactUrl(text)),
             "string" or "note" => SecretRedactor.Redact(ReplaceKnown(text)),
-            "source" => RedactCode(text),
+            "source" => RedactCode(text, isCSharp: true),
+            "code" => RedactCode(text, isCSharp: false),
+            "settings" => _forSettings.Value.RedactSettings(text),
             _ => RedactName(text),
         };
     }

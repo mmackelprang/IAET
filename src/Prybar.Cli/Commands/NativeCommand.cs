@@ -37,19 +37,20 @@ internal static class NativeCommand
 
     private static Command CreateAnalyzeCmd(IServiceProvider services)
     {
-        var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so, or takes explicit --binary paths or an application folder with --app");
+        var analyzeCmd = new Command("analyze", "Analyze native binaries: auto-discovers APK lib/*.so, or takes explicit --binary paths or an application folder with --app, or one program of a folder with --program");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then give each to the analyzer for its kind (native code, .NET, Electron), main programs first" };
-        var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
+        var programOption = new Option<FileInfo?>("--program") { Description = "One .NET program in a folder that can hold others: analyzes it, the assemblies next to it that it refers to, and its settings file. All other files are only counted" };
+        var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app or --program, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
         var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
         engineOption.Validators.Add(RejectNumericEngine);
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
-        var ilspyPathOption = new Option<string?>("--ilspy-path") { Description = "With --app, ilspycmd executable or its folder, for the C# source of .NET files (default: PRYBAR_ILSPY_PATH / PATH)" };
+        var ilspyPathOption = new Option<string?>("--ilspy-path") { Description = "With --app or --program, ilspycmd executable or its folder, for the C# source of .NET files (default: PRYBAR_ILSPY_PATH / PATH)" };
         var ilspyTimeoutOption = InRange(new Option<int>("--ilspy-timeout") { Description = "Wall-clock budget for one ilspycmd command, in minutes", DefaultValueFactory = _ => 10 }, 1, MaxTimeoutMinutes);
-        var maxPackedOption = InRange(new Option<int>("--max-packed") { Description = "With --app, the maximum number of libraries to read of those packed into one .NET program. The application's own come first", DefaultValueFactory = _ => DotNetOptions.DefaultMaxPacked }, 1, 1000);
-        var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "With --app, go on when the folder is empty or lost most of the files that were analyzed before, and remove their results" };
+        var maxPackedOption = InRange(new Option<int>("--max-packed") { Description = "With --app or --program, the maximum number of libraries to read of those packed into one .NET program. The application's own come first", DefaultValueFactory = _ => DotNetOptions.DefaultMaxPacked }, 1, 1000);
+        var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "With --app or --program, go on when most of the files that were analyzed before are gone, or when the project holds another program, and remove their results" };
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
         var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
         var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
@@ -61,6 +62,7 @@ internal static class NativeCommand
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
         analyzeCmd.Add(appOption);
+        analyzeCmd.Add(programOption);
         analyzeCmd.Add(maxFilesOption);
         analyzeCmd.Add(acceptMissingOption);
         analyzeCmd.Add(engineOption);
@@ -98,12 +100,17 @@ internal static class NativeCommand
             };
             if (options is { Engine: NativeEngine.Ghidra, UseGhidra: false })
                 throw new CliException("--engine ghidra and --no-ghidra contradict each other.");
+            var programFile = parseResult.GetValue(programOption);
+            if (programFile is not null && (appFolder is not null || binaries.Length > 0))
+                throw new CliException("Use --program alone, without --app and --binary. Nothing was analyzed.");
             if (appFolder is not null && binaries.Length > 0)
                 throw new CliException("Use either --app or --binary, not both.");
             if (appFolder is not null && File.Exists(appFolder.FullName))
                 throw new CliException($"{appFolder.FullName} is a file, and --app takes the folder of an application. For a single file use --binary. Nothing was analyzed.");
             if (appFolder?.Exists == false)
                 throw new CliException($"Folder not found: {appFolder.FullName}. Nothing was analyzed.");
+            var program = programFile is null ? null : NativeProgram.Find(programFile);
+            var source = appFolder?.FullName ?? programFile?.FullName;
 
             using var scope = services.CreateScope();
             var projectStore = scope.ServiceProvider.GetRequiredService<IProjectStore>();
@@ -119,7 +126,7 @@ internal static class NativeCommand
             Directory.CreateDirectory(nativeDir);
             options = options with { WorkDirectory = Path.Combine(nativeDir, "work") };
 
-            using var appLock = appFolder is null ? null : KnowledgeLock.AcquireForApp(nativeDir);
+            using var appLock = source is null ? null : KnowledgeLock.AcquireForApp(nativeDir);
 
             // Both files are merged and written back later, so a damaged one is found before the work, not after it.
             var knowledgeDir = Path.Combine(projectDir, "knowledge");
@@ -131,7 +138,7 @@ internal static class NativeCommand
             {
                 existing = await ReadBinariesAsync(knowledgePath, ct).ConfigureAwait(false);
                 await ReadUnknownsAsync(unknownsPath, ct).ConfigureAwait(false);
-                if (appFolder is not null)
+                if (source is not null)
                     earlierInventory = await KnowledgeReader.ReadObjectAsync<AppInventory>(Path.Combine(knowledgeDir, NativeKnowledge.InventoryFile), ct).ConfigureAwait(false);
             }
             catch (InvalidDataException ex)
@@ -146,19 +153,21 @@ internal static class NativeCommand
             var copies = new NativeBinaryCopies(projectDir, existing);
             var targets = new List<(string Path, string? Abi)>();
             NativeAppRun? app = null;
-            if (appFolder is not null)
+            if (source is not null)
             {
                 try
                 {
-                    var folder = NativeAppRun.RealPath(appFolder.FullName);
+                    var folder = program?.Folder ?? NativeAppRun.RealPath(source);
                     if (NativeAppRun.IsProjectData(folder, projectDir))
-                        throw new CliException($"{appFolder.FullName} holds Prybar's own project data. Pass the folder where the application is installed.");
-                    app = NativeAppRun.Start(folder, projectDir, maxFiles, earlierInventory, existing, ct, parseResult.GetValue(acceptMissingOption));
+                        throw new CliException($"{folder} holds Prybar's own project data. Pass the folder where the application is installed.");
+                    app = NativeAppRun.Start(folder, projectDir, maxFiles, earlierInventory, existing, ct, parseResult.GetValue(acceptMissingOption), program);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    throw new CliException($"Cannot read {appFolder.FullName}: {ex.Message}", ex);
+                    throw new CliException($"Cannot read {source}: {ex.Message}", ex);
                 }
+                if (program is not null)
+                    await program.CopySettingsAsync(projectDir, ct).ConfigureAwait(false);
                 targets.AddRange(app.Copies.Select(c => (c, (string?)null)));
                 Console.WriteLine(TerminalText.Escape(app.Describe(), keepLines: true));
                 foreach (var failure in app.CopyFailures)
@@ -202,6 +211,11 @@ internal static class NativeCommand
             if (app is not null && app.Copies.Any(c => app.FileOf(c) is { Kind: AppFileKind.DotNet } or { IsDotNetBundle: true }))
                 (dotNet, ilspyError) = await FindIlspyAsync(dotNet, options.Engine, parseResult.GetValue(ilspyPathOption), scope.ServiceProvider.GetService<IIlspyRunner>(), ct).ConfigureAwait(false);
 
+            // Other programs in the folder must not decide what ILSpy may look at.
+            using var references = dotNet.Ilspy is null ? null : program?.TryCopyReferences(projectDir, ct);
+            if (program?.ReferencesProblem is { } problem)
+                await Console.Error.WriteLineAsync($"Warning: {TerminalText.Escape($"{NativeProgram.NoReferences} {problem}")}").ConfigureAwait(false);
+
             string InProject(string path) => Path.GetRelativePath(projectDir, path).Replace('\\', '/');
             var results = new NativeResults(projectDir, app, app is null ? targets.Select(t => InProject(t.Path)).ToList() : [], project);
             var engineFailed = false;
@@ -218,7 +232,8 @@ internal static class NativeCommand
                     try
                     {
                         var file = app?.FileOf(path);
-                        var forDotNet = app is null ? dotNet : dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) };
+                        var forDotNet = app is null ? dotNet : program is null ? dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }
+                            : dotNet with { ReferenceDirectory = references?.FullPath, NoReferencesReason = NativeProgram.NoReferences };
                         // On another thread, because parts of the analysis do not wait for anything, and finished files are saved meanwhile.
                         var analysis = Task.Run(() => file is null
                             ? NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct)
@@ -276,9 +291,9 @@ internal static class NativeCommand
             Console.WriteLine(app?.IsEmpty == true ? "Nothing to analyze: the folder holds no files." : "Native analysis complete. Knowledge base updated.");
             Console.WriteLine($"  Binaries:    {results.All.Count} analyzed, {results.Stored} in knowledge");
             if (results.Kept > 0)
-                Console.WriteLine($"               {results.Kept} from an earlier --app run kept: not analyzed this time, and not known to have changed");
+                Console.WriteLine($"               {results.Kept} from an earlier run kept: not analyzed this time, and not known to have changed");
             if (results.Dropped > 0)
-                Console.WriteLine($"               {results.Dropped} from an earlier --app run removed: gone or changed");
+                Console.WriteLine($"               {results.Dropped} from an earlier run removed: gone or changed");
             Console.WriteLine($"  JNI exports: {results.All.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.All.Sum(r => r.Urls.Count)}");
             Console.WriteLine($"  Functions:   {results.All.Sum(r => r.Functions.Count)}");
@@ -319,7 +334,7 @@ internal static class NativeCommand
         if (engine == NativeEngine.None)
         {
             Console.WriteLine("ILSpy: not used, because of --engine none (types, P/Invoke and texts of .NET files only)");
-            return (options with { NoToolReason = "no external tool was used, because of --engine none", NextStep = "Run `prybar native analyze --app` again without --engine none." }, null);
+            return (options with { NoToolReason = "no external tool was used, because of --engine none", NextStep = "Run the same `prybar native analyze` command again without --engine none." }, null);
         }
         if (path is null && replacement is null && IlspyLocator.EnvironmentWarning() is { } warning)
             await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
