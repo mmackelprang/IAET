@@ -46,7 +46,7 @@ Five built-in listeners are provided:
 | `SseListener` | `text/event-stream` content-type |
 | `MediaStreamListener` | `.m3u8` / `.mpd` URLs or `mpegurl` / `dash+xml` content-types |
 | `GrpcWebListener` | `grpc-web` or `x-protobuf` content-types |
-| `WebRtcListener` | `WebRTC.peerConnectionCreated` CDP events |
+| `WebRtcListener` | `WebRTC.peerConnectionCreated` CDP events. Chromium does not have them, so it records nothing at present |
 
 ## StreamCaptureOptions
 

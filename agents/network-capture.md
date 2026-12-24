@@ -29,12 +29,12 @@ When dispatched by the Lead Investigator:
 
 1. **Start a capture session** for each target URL
    - If auth is required, ask the human to log in in the window that opens. Prybar does not load cookies from `.env.prybar`
-   - Known defect: a page that opens a stream ends the capture with `FOREIGN KEY constraint failed`. Use `--capture-streams false`, and ask for a capture with the browser extension when streams matter
+   - Enable stream capture (`--capture-streams --capture-samples`). WebRTC and the events of SSE are not recorded: ask for a capture with the browser extension when they matter
    - If the Lead requests specific actions (e.g., "click the Call button"), tell the human what to do and wait
 
 2. **Catalog what was captured:**
    - List all endpoints discovered
-   - List all streams (WebSocket, SSE, WebRTC, HLS/DASH, gRPC-Web)
+   - List all streams (WebSocket, SSE, HLS/DASH, gRPC-Web; WebRTC only from the extension)
    - Note any 401/403 responses (auth failures)
 
 3. **Report findings** in this format:

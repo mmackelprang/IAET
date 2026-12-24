@@ -25,7 +25,7 @@ internal static class CaptureCommand
         var urlOption = new Option<string>("--url") { Description = "Starting URL", Required = true };
         var sessionOption = new Option<string>("--session") { Description = "Session name", Required = true };
         var headlessOption = new Option<bool>("--headless") { Description = "Run browser in headless mode" };
-        var captureStreamsOption = new Option<bool>("--capture-streams") { Description = "Enable stream capture (WebSocket, SSE, WebRTC, HLS/DASH, gRPC-Web)", DefaultValueFactory = _ => true };
+        var captureStreamsOption = new Option<bool>("--capture-streams") { Description = "Enable stream capture (WebSocket, SSE, HLS/DASH, gRPC-Web)", DefaultValueFactory = _ => true };
         var captureSamplesOption = new Option<bool>("--capture-samples") { Description = "Capture sample payload frames", DefaultValueFactory = _ => false };
         var captureDurationOption = new Option<int>("--capture-duration") { Description = "Sample capture duration in seconds", DefaultValueFactory = _ => 10 };
         var captureFramesOption = new Option<int>("--capture-frames") { Description = "Maximum frames to capture per connection", DefaultValueFactory = _ => 1000 };
@@ -85,7 +85,7 @@ internal static class CaptureCommand
                     new GrpcWebListener(streamOptions),
                     new WebRtcListener(streamOptions)
                 ];
-                Console.WriteLine("Stream capture enabled (WebSocket, SSE, WebRTC, HLS/DASH, gRPC-Web).");
+                Console.WriteLine("Stream capture enabled (WebSocket, SSE, HLS/DASH, gRPC-Web).");
             }
 
             var session = factory.Create(new CaptureOptions

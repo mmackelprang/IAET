@@ -72,7 +72,8 @@ public sealed class PlaywrightCaptureSession : ICaptureSession
                 await listener.DetachAsync(ct).ConfigureAwait(false);
                 foreach (var stream in listener.GetPendingStreams())
                 {
-                    await _streamCatalog.SaveStreamAsync(stream, ct).ConfigureAwait(false);
+                    // A listener does not know the session, and the catalog refuses a stream of an unknown one.
+                    await _streamCatalog.SaveStreamAsync(stream with { SessionId = SessionId }, ct).ConfigureAwait(false);
                 }
             }
         }

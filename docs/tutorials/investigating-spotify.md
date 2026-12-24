@@ -32,16 +32,13 @@ Open a capture session targeting the Spotify Web Player. Prybar will launch a
 Chromium instance with the Chrome DevTools Protocol (CDP) attached so that every
 HTTP request and WebSocket connection is intercepted and stored.
 
-> **Known defect:** `prybar capture start` ends with `FOREIGN KEY constraint failed` when the page opened a data stream (WebSocket, SSE, WebRTC, HLS/DASH or gRPC-Web) and stream capture is on, which it is by default. The requests are saved, the streams are not. Until this is fixed, add `--capture-streams false`, and use the browser extension for WebSocket, WebRTC and SSE.
->
-> Spotify opens a WebSocket, so this affects this tutorial. Step 5 needs a capture from the extension.
-
 ```bash
 prybar capture start \
   --target "Spotify" \
   --url https://open.spotify.com \
   --session spotify-2026-03-26 \
-  --capture-streams false
+  --capture-samples \
+  --capture-frames 500
 ```
 
 Expected output:
@@ -49,6 +46,7 @@ Expected output:
 ```
 Starting capture session 'spotify-2026-03-26' for Spotify...
 Browser will open. Perform actions, then press Enter to stop.
+Stream capture enabled (WebSocket, SSE, HLS/DASH, gRPC-Web).
 Recording... Session ID: a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
