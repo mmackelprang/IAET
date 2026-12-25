@@ -10,6 +10,9 @@ public sealed class ScriptRedactionTests
 {
     private const string Secret = "fakeSecret42Zq";
 
+    /// <summary>A password can begin with a sign that can also stand behind a text.</summary>
+    private static readonly string[] Starts = ["", "!", "+", ".", "/", "#", "-", "(", "{"];
+
     /// <summary>What stands before the credential, and looks like a name with a value or like the begin of a text.</summary>
     private static readonly string[] Before =
     [
@@ -17,6 +20,7 @@ public sealed class ScriptRedactionTests
         "h=Q<input name=password value=Q+v+Q>Q;", "e.password=QQ;", "if(password===QQ)x();", "if(QQ!==password)x();", "r=/[\"']/g;", "r=/password=\"/;",
         "if(a)/[Q]/.test(b);", "a=/\\d/;", "y=b/2;z=c/3;", "// it's\n", "// don't use password=\n", "/* the token: \" */", "s=Qit\\Qs a password: Q+p;", "x=Qa\\\\Q;",
         "m={password:QPassword must be setQ};", "p=`password: ${x}`;", "t=`a${b?`c${d}`:Q}Q}`;", "x?QpasswordQ:QtextQ;", "case Qtoken:Q:return;", "a=Qpassword is Q+p;",
+        "const h=n++/2,u=Q/apiQ;", "x=y--/2;v=Q/aQ;", "z=(a+b)/c;w=Q/xQ;", "a=Qsrc/**/*.jsQ;",
     ];
 
     private static readonly string[] Credentials =
@@ -24,6 +28,7 @@ public sealed class ScriptRedactionTests
         "r.token=Q@Q;", "var c={password:Q@Q};", "var c={QpasswordQ:Q@Q};", "r[QtokenQ]=Q@Q;", "h.set(QX-Api-KeyQ,Q@Q);", "const apiKey = Q@Q;", "a.password=b.password=Q@Q;",
         "token=e.t||Q@Q;", "var c={token:x?Q@Q:QbQ};", "login({user:Qu1Q,password:Q@Q});", "if(password===Q@Q)go();", "password=[Q@Q].join(QQ);", "class A{static password=Q@Q}",
         "xhr.setRequestHeader(QAuthorizationQ,QBearer @Q);", "u=Qhttps://x.test/?token=@&b=1Q;", "h=Q<input name=password value=@>Q;", "/* password: @ */", "// password: @\n", "s=Qpassword=@Q;",
+        "f(Q/a?token=Q+Q@Q)", "const{password:e=Q@Q}=t", "k=process.env.API_KEY||Q@Q;", "p=void 0===password?Q@Q:password;", "<Login password={Q@Q} user=QbQ/>", "<input type=password value=\"@\">",
     ];
 
     public static TheoryData<string, string> Places => new()
@@ -36,11 +41,12 @@ public sealed class ScriptRedactionTests
     public void A_credential_is_hidden_whatever_stands_before_it(string place, string contentType)
     {
         var readable = new List<string>();
+        foreach (var start in Starts)
         foreach (var quote in (string[])["\"", "'", "`"])
         foreach (var before in Before)
         foreach (var credential in Credentials)
         {
-            var script = (before + credential).Replace("Q", quote, StringComparison.Ordinal).Replace("@", Secret, StringComparison.Ordinal);
+            var script = (before + credential).Replace("Q", quote, StringComparison.Ordinal).Replace("@", start + Secret, StringComparison.Ordinal);
             // In an attribute, a script has one line.
             if (place == "attribute" && script.Contains('\n', StringComparison.Ordinal))
                 continue;
@@ -56,6 +62,26 @@ public sealed class ScriptRedactionTests
         }
 
         readable.Should().BeEmpty();
+    }
+
+    /// <summary>An apostrophe or a sign for inches does not begin a text.</summary>
+    [Theory]
+    [InlineData("""{"error":"Can't log in with password='@'"}""")]
+    [InlineData("""5" pipe, password="@";""")]
+    [InlineData("WARN can't connect (user='bob', password='@')")]
+    [InlineData("the '90s, the boys' password='@'; x")]
+    [InlineData("<p>Don't</p><script>c={password:'@'}</script>")]
+    [InlineData("# don't\npassword: \"@\"\nf: g('x');\n")]
+    public void Ordinary_text_does_not_uncover_a_credential(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        foreach (var start in Starts)
+        {
+            var body = text.Replace("@", start + Secret, StringComparison.Ordinal);
+            new TrafficRedactor().RedactBody(body).Should().NotContain(Secret, because: body);
+            new TrafficRedactor().RedactText(body).Should().NotContain(Secret, because: body);
+        }
     }
 
     [Theory]
@@ -94,6 +120,9 @@ public sealed class ScriptRedactionTests
     [InlineData("(\"token\",")]
     [InlineData("password=['")]
     [InlineData("x='<input value=\"';")]
+    [InlineData("<input ")]
+    [InlineData("password={\"")]
+    [InlineData("a++/")]
     public void Hostile_scripts_take_linear_time(string part)
     {
         ArgumentNullException.ThrowIfNull(part);

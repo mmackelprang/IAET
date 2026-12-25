@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Prybar.Core.Utilities;
 
 namespace Prybar.Export.Generators;
@@ -12,6 +13,7 @@ internal static partial class SecretRedactor
     internal sealed class ScriptParts
     {
         private readonly List<(int Start, int End)> _parts = [];
+        private readonly HashSet<int> _expressions = [];
 
         /// <summary>The part that a position is in. Its end is the closing quote or sign, or the end of the text.</summary>
         public (int Start, int End)? At(int position)
@@ -31,22 +33,33 @@ internal static partial class SecretRedactor
         }
 
         /// <summary>
-        /// Whether a quote ends a text. A letter after it speaks against that, and then the script was misread. Two
-        /// quotes are one in SQL.
+        /// Whether a quote surely ends a text. A script can be misread, and other text can look like one. So what follows
+        /// must be possible behind a text, and must not look like a secret itself, as in <c>password="+x9Tk2..."</c>.
         /// </summary>
-        public bool IsClosing(string script, int quote) =>
-            quote > 0 && quote < script.Length && (script[quote] is '"' or '\'' or '`')
-            && (quote + 1 == script.Length || !(char.IsLetterOrDigit(script[quote + 1]) || script[quote + 1] is '_' or '$' || script[quote + 1] == script[quote]))
-            && At(quote - 1) is { } part && part.End == quote;
+        public bool IsClosing(string script, int quote)
+        {
+            if (quote <= 0 || quote >= script.Length || script[quote] is not ('"' or '\'' or '`') || At(quote - 1) is not { } part || part.End != quote)
+                return false;
+            var rest = script.AsSpan(quote + 1, Math.Min(200, script.Length - quote - 1));
+            if (!AfterText().IsMatch(rest))
+                return false;
+            var next = rest.IndexOfAny(script[quote], '\r', '\n');
+            return !SecretValues.LooksRandom((next < 0 ? rest : rest[..next]).Trim().ToString());
+        }
 
         public IReadOnlyList<(int Start, int End)> All => _parts;
 
         /// <summary>The texts, without comments and regular expressions.</summary>
         public List<(int Start, int End)> Texts { get; } = [];
 
-        public void Add(int start, int end, bool isText = false)
+        /// <summary>Where a value that begins in a text or comment must end. A regular expression can be a misread division.</summary>
+        public int LimitAt(int position) => At(position) is { } part && !_expressions.Contains(part.Start) ? part.End : int.MaxValue;
+
+        public void Add(int start, int end, bool isText = false, bool isExpression = false)
         {
             _parts.Add((start, end));
+            if (isExpression)
+                _expressions.Add(start);
             if (isText)
                 Texts.Add((start, end));
         }
@@ -80,9 +93,9 @@ internal static partial class SecretRedactor
         if (secrets.Count == 0)
             return script;
         var parts = ReadScript(script);
-        // In token = {type: 1}, an object follows.
+        // In token = {type: 1}, an object follows. In password={"x"}, it is the value.
         var kept = secrets.Where(s => !parts.IsClosing(script, s.Start - 1) && !parts.IsClosing(script, s.Start)
-            && !(script[s.Start] == '{' && parts.At(s.Start) is null)).ToList();
+            && !(script[s.Start] == '{' && parts.At(s.Start) is null && ObjectStart().IsMatch(script.AsSpan(s.Start, Math.Min(script.Length - s.Start, 200))))).ToList();
         // The search goes on after what it found. So behind something wrong, each text and comment is searched on its own.
         if (kept.Count < secrets.Count)
             kept.AddRange(parts.All.SelectMany(p => find(script[p.Start..p.End]).Select(s => (p.Start + s.Start, p.Start + s.End))));
@@ -110,6 +123,12 @@ internal static partial class SecretRedactor
             {
                 i++;
             }
+            else if ((c is '"' or '\'' && i > 0 && char.IsLetterOrDigit(script[i - 1]) && !WordsBeforeExpression.Contains(word))
+                || (c == '\'' && Decade().IsMatch(script.AsSpan(i, Math.Min(5, script.Length - i)))))
+            {
+                // Can't, 5" of something, or the '90s.
+                i++;
+            }
             else if (c is '"' or '\'' or '`')
             {
                 i = ReadText(i + 1, c);
@@ -130,7 +149,7 @@ internal static partial class SecretRedactor
             }
             else if (c == '/' && (before is not ('a' or '"' or ')' or ']') || WordsBeforeExpression.Contains(word)) && ExpressionEnd(script, i) is > 0 and var end)
             {
-                parts.Add(i, end);
+                parts.Add(i, end, isExpression: true);
                 names?.Symbol("0", 0);
                 (i, before, word) = (end + 1, '"', "");
             }
@@ -151,8 +170,8 @@ internal static partial class SecretRedactor
                     holes.Push(holes.Pop() + (c == '{' ? 1 : -1));
                 if (c == '(')
                     conditions.Push(word is "if" or "while" or "for" or "with");
-                // What follows if (x) begins a statement, so a / there does not divide.
-                (before, word) = (c == ')' && conditions.TryPop(out var isCondition) && isCondition ? ';' : c, "");
+                // What follows if (x) begins a statement, so a / there does not divide. Behind a++ it does.
+                (before, word) = (c == ')' && conditions.TryPop(out var isCondition) && isCondition ? ';' : c is '+' or '-' && i > 0 && script[i - 1] == c ? ')' : c, "");
                 i += names?.Symbol(script, i) ?? 1;
             }
         }
@@ -212,6 +231,19 @@ internal static partial class SecretRedactor
         }
         return -1;
     }
+
+    /// <summary>What can stand behind a text in a script.</summary>
+    [GeneratedRegex(@"^(?:$|[\s,;)\]}:?>[]|\+|\.[A-Za-z]|[!=]=|&&|\|\||</)", Options, TimeLimit)]
+    private static partial Regex AfterText();
+
+    [GeneratedRegex(@"^\{\s{0,100}(?:$|\}|\.\.\.|[""'\[]|[\w$]{1,80}\s{0,5}[,:(])", Options, TimeLimit)]
+    private static partial Regex ObjectStart();
+
+    [GeneratedRegex(@"^'[0-9]0s\b", Options, TimeLimit)]
+    private static partial Regex Decade();
+
+    [GeneratedRegex("""^\{\s{0,5}(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`]*`)\s{0,5}\}""", Options, TimeLimit)]
+    private static partial Regex TextInBraces();
 
     /// <summary>Limits how often the same signs are read when many of them could begin an expression.</summary>
     private const int MaxExpression = 2000;

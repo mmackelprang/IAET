@@ -55,6 +55,9 @@ internal static partial class SecretRedactor
             public string? SwitchNext { get; set; }
             public bool NewNext { get; set; }
             public Literal? Compare { get; set; }
+
+            /// <summary>Whether a number was compared last, as in <c>void 0 === x</c>.</summary>
+            public bool IsDefault { get; set; }
             public Literal? LastText { get; set; }
 
             /// <summary>Texts in attributes such as DefaultValue, which belong to the name that is declared next.</summary>
@@ -120,6 +123,7 @@ internal static partial class SecretRedactor
         {
             EndComparison();
             var isAdded = _isAdded && _before == '+';
+            var before = _in.LastText;
             if (isAdded && _in.Tokens == 1 && _in.Text is { } first)
             {
                 // Long lists of texts are data, and joining them again and again takes time.
@@ -139,6 +143,8 @@ internal static partial class SecretRedactor
             _in.LastText = text;
             if (isAdded && _wasSecret)
                 Add(text);
+            else if (isTraffic && isAdded && _before == '+' && EndsWithName().Match(before?.Value ?? "") is { Success: true } name && Check(name.Groups["name"].Value, text))
+                _wasSecret = true; // "/a?token=" + "x"
             else
                 _wasSecret = Check(_in.Compared ?? _in.Assigned, text);
             _in.Last = null;
@@ -170,6 +176,7 @@ internal static partial class SecretRedactor
             {
                 case '=' when next == '=':
                 case '!' when next == '=':
+                    _in.IsDefault = isTraffic && _before == '0';
                     _in.Compared = _in.Last;
                     _in.Compare = _before == '"' ? _in.LastText : null;
                     length = at + 2 < code.Length && code[at + 2] == '=' ? 3 : 2;
@@ -179,7 +186,10 @@ internal static partial class SecretRedactor
                 case '=':
                     // "name" => "value" chooses a text by another one, and says nothing about what it is.
                     // So does Kind.Password => "value".
-                    if (next != '>' || (_in.Last is not null && _in.BeforeLast is null))
+                    // const {password: p = "x"} = y
+                    if (isTraffic && next != '>' && _in is { Open: '{', Tokens: 1, Assigned: not null } && _before == 'a')
+                        _in.Compared = null;
+                    else if (next != '>' || (_in.Last is not null && _in.BeforeLast is null))
                         (_in.Assigned, _in.Compared) = (_in.Last ?? _in.Base, null);
                     Declare();
                     length = next == '>' ? 2 : 1;
@@ -191,7 +201,11 @@ internal static partial class SecretRedactor
                     _in.Last = _in.BeforeType;
                     break;
                 case '?':
-                    _in.Compared = null;
+                    // a.password ?? "x", and what compilers make of a default: void 0 === password ? "x" : password
+                    if (isTraffic && (next == '?' || _in.IsDefault))
+                        Default();
+                    (_in.Compared, _in.IsDefault) = (null, false);
+                    length = next == '?' ? 2 : 1;
                     break;
                 case ':':
                     if (_in.Tokens == 1 && _in.Open is '(' or '{' && (_in.Last ?? _in.Text?.Value) is { } name && _before is 'a' or '"')
@@ -202,6 +216,8 @@ internal static partial class SecretRedactor
                     break;
                 case '&' when next == '&':
                 case '|' when next == '|':
+                    if (isTraffic && c == '|')
+                        Default();
                     (_in.Compared, _in.Last, length) = (null, null, 2);
                     break;
                 case ',':
@@ -212,7 +228,7 @@ internal static partial class SecretRedactor
                     EndStatement();
                     break;
                 case '(' or '[' or '{':
-                    Open(c);
+                    Open(c, isTraffic && c == '{' && _before == '=' && TextInBraces().IsMatch(code.AsSpan(at, Math.Min(code.Length - at, MaxExpression))));
                     break;
                 case ')' or ']' or '}':
                     Close(c);
@@ -241,7 +257,15 @@ internal static partial class SecretRedactor
             _frames.RemoveAt(_frames.Count - 1);
         }
 
-        private void Open(char c)
+        /// <summary>In <c>process.env.API_KEY || "x"</c>, the text is a value of the name before it.</summary>
+        private void Default()
+        {
+            if (_in.Last is { } name && SecretNames.Of(name) == NameKind.Secret)
+                _in.Assigned = name;
+        }
+
+        /// <param name="isValue">Whether the bracket holds only a text, as in <c>password={"x"}</c>.</param>
+        private void Open(char c, bool isValue = false)
         {
             if (_frames.Count == 1 && _frames[0] != _in)
                 _frames[0] = _in;
@@ -277,7 +301,7 @@ internal static partial class SecretRedactor
                     Open = c,
                     Callee = _in.Last,
                     IsElement = _in.Open == '{' && _before is '{' or ',' or '\0',
-                    Base = _before == ']' ? value : null,
+                    Base = _before == ']' || isValue ? value : null,
                     Switch = _in.SwitchNext,
                 };
                 _in.SwitchNext = null;
@@ -470,6 +494,9 @@ internal static partial class SecretRedactor
         "Replace Split Join IndexOf LastIndexOf StartsWith EndsWith Contains Substring Trim TrimStart TrimEnd Format Concat WriteLine Write AppendLine AppendFormat "
         + "Log LogError LogWarning LogInformation LogDebug LogTrace printf fprintf sprintf snprintf IsMatch Match Matches strstr strchr strtok strspn strcspn");
 
+    [GeneratedRegex(@"(?:^|[?&;\s])(?<name>[A-Za-z][\w.\-]{0,60})=$", Options, TimeLimit)]
+    private static partial Regex EndsWithName();
+
     [GeneratedRegex("Replace|Substitute|Mask|Redact", Options, TimeLimit)]
     private static partial Regex Changer();
 
@@ -522,7 +549,7 @@ internal static partial class SecretRedactor
         var isStrong = words.Exists(StrongWords.Contains) || (words is [.., var owner, "token" or "tokens"] && TokenOwners.Contains(owner)) || HasSecretKey(words);
         if (!isStrong)
             return isTraffic
-                ? SecretValues.LooksRandom(value) || (SecretValues.IsUnusualWord(value) && SecretNames.Of(value) == NameKind.Ordinary)
+                ? SecretValues.LooksRandom(value.TrimStart('/')) || (SecretValues.IsUnusualWord(value) && SecretNames.Of(value) == NameKind.Ordinary)
                 : SecretValues.LooksRandom(value) && SecretNames.Of(value) == NameKind.Ordinary;
         return !IsMessage(value);
     }

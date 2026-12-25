@@ -459,6 +459,11 @@ public sealed partial class TrafficRedactor
             parts = SecretRedactor.PartsOf(text);
             if (isScript && LooksLikeMarkup().IsMatch(text))
             {
+                // Tags can also stand in the code itself.
+                var (script, read) = (text, parts);
+                text = FieldTag().Replace(text, tag => read.At(tag.Index) is { } part && part.End < tag.Index + tag.Length && read.IsClosing(script, part.End)
+                    ? tag.Value : RedactMarkup(tag.Value, isXml: false, depth + 1));
+                parts = SecretRedactor.PartsOf(text);
                 text = RedactMarkupIn(text, parts, depth);
                 parts = SecretRedactor.PartsOf(text);
             }
@@ -483,8 +488,7 @@ public sealed partial class TrafficRedactor
                 if (parts?.IsClosing(text, match.Index) != true)
                 {
                     var end = QuotedEnd(text, next, 0);
-                    if (parts?.At(match.Index) is { } part)
-                        end = Math.Min(end, part.End);
+                    end = Math.Min(end, parts?.LimitAt(match.Index) ?? end);
                     next = RedactLiteral(text, next, end, ref copied, result, depth);
                 }
             }
@@ -650,8 +654,8 @@ public sealed partial class TrafficRedactor
             if (slashes == 0 && parts?.IsClosing(text, start - 1) == true)
                 return null;
             var quotedEnd = QuotedEnd(text, start, slashes);
-            if (parts?.At(match.Index) is { } part && start <= part.End)
-                quotedEnd = Math.Min(quotedEnd, part.End);
+            if (parts?.LimitAt(match.Index) is { } limit && start <= limit)
+                quotedEnd = Math.Min(quotedEnd, limit);
             return quotedEnd > start ? (start, quotedEnd) : null;
         }
         if (match.Groups["separator"].ValueSpan.Trim() is ",")
@@ -740,6 +744,9 @@ public sealed partial class TrafficRedactor
 
     [GeneratedRegex(@"\[REDACTED[^\]]*\]", Options)]
     private static partial Regex HiddenInUrl();
+
+    [GeneratedRegex(@"<(?:input|meta)\s[^<>]{1,2000}>", Options | RegexOptions.IgnoreCase)]
+    private static partial Regex FieldTag();
 
     /// <summary>What a script has and other text seldom has. The type of a script is often missing or wrong.</summary>
     [GeneratedRegex("""["'`)\]}];|["'`][ \t]{0,3}[+?]|[+?(=][ \t]{0,3}["'`]|=>|\bfunction\b""", Options)]
