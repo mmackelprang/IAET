@@ -29,6 +29,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\CredentialProbes.cs" Link="Shared\CredentialProbes.cs" />
     <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
+    <Compile Include="..\Prybar.Native.Tests\Ghidra\FakeGhidra.cs" Link="Shared\FakeGhidra.cs" />
   </ItemGroup>
 
   <ItemGroup>

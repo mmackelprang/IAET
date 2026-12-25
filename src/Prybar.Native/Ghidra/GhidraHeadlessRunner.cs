@@ -44,6 +44,9 @@ public sealed record GhidraRunResult
 
     /// <summary>The debug file could not be copied or was changed in the meantime, so Ghidra was not started.</summary>
     public bool DebugFileFailed { get; init; }
+
+    /// <summary>Ghidra stopped its analysis at <see cref="GhidraRunOptions.AnalysisTimeoutSeconds"/> and exported what it had.</summary>
+    public bool AnalysisTimedOut { get; init; }
 }
 
 /// <summary>
@@ -58,6 +61,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     public const string ScriptFileName = "PrybarGhidraExport.java";
     public const string ScriptVersion = "3";
     public const string LogFileName = "ghidra.log";
+    private const string TimedOut = "Analysis timed out at ";
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
     private const int DeleteAttempts = 5;
@@ -157,7 +161,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             if (exitCode == 0 && File.Exists(export))
             {
                 var json = await File.ReadAllTextAsync(export, ct).ConfigureAwait(false);
-                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds };
+                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds, AnalysisTimedOut = log.Contains(TimedOut, StringComparison.Ordinal) };
             }
 
             var message = $"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}";
@@ -189,9 +193,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         var copy = Path.Combine(Path.GetDirectoryName(program)!, name);
         try
         {
-            File.Copy(debugFile, copy);
-            File.SetAttributes(copy, FileAttributes.Normal);
-            return await NativeAnalysisCache.HashFileAsync(copy, ct).ConfigureAwait(false) == sha256;
+            return DebugFiles.HasContent(new FileInfo(debugFile)) && await DebugFiles.CopyAsync(debugFile, copy, DebugFiles.MaxBytes, ct).ConfigureAwait(false) is { } copied && copied == sha256;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

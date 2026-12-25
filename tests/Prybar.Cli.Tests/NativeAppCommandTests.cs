@@ -111,23 +111,29 @@ public sealed class NativeAppCommandTests : IDisposable
     public async Task Debug_file_beside_the_original_is_kept_in_the_project(bool app)
     {
         await CreateProjectAsync();
+        using var ghidra = new Prybar.Native.Tests.Ghidra.FakeGhidra(succeeds: true, loadsDebugFile: true);
+        Task<int> AnalyzeAsync(params string[] what) => RunAsync(["native", "analyze", .. what, "--project", "demo", "--engine", "ghidra", "--ghidra-path", ghidra.Launcher]);
         Put("bin/shop.exe", NativeProgram(@"C:\recordedfolder\Shop.pdb"));
         Put("bin/Shop.pdb", "first"u8.ToArray());
-        string[] args = app ? ["analyze", "--app", App] : ["analyze", "--binary", Path.Combine(App, "bin", "shop.exe")];
+        string[] args = app ? ["--app", App] : ["--binary", Path.Combine(App, "bin", "shop.exe")];
 
-        (await RunNativeAsync(args)).Should().Be(0, _error);
+        (await AnalyzeAsync(args)).Should().Be(0, _error);
 
         var first = (await LoadAsync())!.Binaries.Single();
         first.DebugFile!.Name.Should().Be("Shop.pdb");
-        first.DebugFile.State.Should().Be(DebugFileState.NotUsed, "no engine ran");
+        first.DebugFile.State.Should().Be(DebugFileState.Used);
         var copy = Directory.GetFiles(Path.Combine(Project, "native", "debug-files"), "*", SearchOption.AllDirectories).Should().ContainSingle().Subject;
         (await File.ReadAllTextAsync(copy)).Should().Be("first");
         first.DebugFile.Sha256.Should().Be(await NativeAnalysisCache.HashFileAsync(copy));
 
+        Put("bin/Shop.pdb", "of the next build"u8.ToArray());
+        (await AnalyzeAsync(args)).Should().Be(0, _error);
+        (await LoadAsync())!.Binaries.Single().DebugFile.Should().Be(first.DebugFile, "Ghidra loaded the copy before");
+
         File.Delete(Path.Combine(App, "bin", "Shop.pdb"));
-        (await RunNativeAsync(args)).Should().Be(0, _error);
+        (await AnalyzeAsync(args)).Should().Be(0, _error);
         (await LoadAsync())!.Binaries.Single().DebugFile.Should().Be(first.DebugFile, "the copy in the project is used");
-        (await RunNativeAsync("analyze", "--binary", Path.Combine(Project, first.Path))).Should().Be(0, _error);
+        (await AnalyzeAsync("--binary", Path.Combine(Project, first.Path))).Should().Be(0, _error);
         (await LoadAsync())!.Binaries.Should().OnlyContain(b => b.DebugFile == first.DebugFile, "a run on the copy finds it too");
 
         foreach (var file in Directory.GetFiles(Path.Combine(Project, "knowledge")))

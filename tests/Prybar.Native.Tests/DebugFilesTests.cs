@@ -15,7 +15,8 @@ public sealed class DebugFilesTests : IDisposable
 {
     private const string Recorded = @"C:\build\shop\Shop.pdb";
     private const string NotFound = "The program names a debug file (Shop.pdb) that was not found; function names are made up by the engine.";
-    private const string OtherBuild = "The debug file Shop.pdb belongs to another build and was not used.";
+    private const string OtherBuild = "The debug file Shop.pdb could not be loaded by Ghidra, because it belongs to another build or is damaged, and was not used.";
+    private const string GhidraFailed = "The debug file Shop.pdb made Ghidra fail and was not used.";
     private const string NotReadable = "The debug file Shop.pdb could not be read and was not used.";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("prybar-debug-files-").FullName;
@@ -94,12 +95,10 @@ public sealed class DebugFilesTests : IDisposable
     [InlineData("a;b.pdb")]
     [InlineData("a.pdb:s.pdb")]
     [InlineData("a.exe")]
-    [InlineData("NUL.pdb")]
-    [InlineData("com1.x.pdb")]
     public async Task Refuses_a_name_that_a_batch_file_could_misread(string name)
     {
-        // The others are no names of ordinary files on Windows.
-        if (name is "a&b.pdb" or "a%b.pdb" or "a;b.pdb" or "a.exe")
+        // On Windows, the colon does not make a file of that name.
+        if (name is not "a.pdb:s.pdb")
             Write("app/" + name, "x");
         var program = Program(@"C:\secretfolder\" + name);
 
@@ -120,6 +119,33 @@ public sealed class DebugFilesTests : IDisposable
     [InlineData("a\u202Eb.pdb", false)]
     public void Name_holds_only_harmless_characters(string name, bool allowed) =>
         DebugFiles.NameOf(@"C:\x\" + name).Should().Be(allowed ? name : null);
+
+    [WindowsFact]
+    public void Names_of_devices_are_refused()
+    {
+        DebugFiles.NameOf(@"C:\x\NUL.pdb").Should().BeNull();
+        DebugFiles.NameOf(@"C:\x\com1.x.pdb").Should().BeNull();
+        var asked = false;
+        DebugFiles.Find(Program(@"C:\NUL\a.pdb"), Empty(), _ =>
+        {
+            asked = true;
+            return Drive;
+        }).Should().BeNull();
+        asked.Should().BeFalse("a folder can be a device too");
+    }
+
+    [UnixFact]
+    public async Task Pipe_is_not_opened()
+    {
+        var program = Program(Recorded);
+        var pipe = Path.Combine(_dir, "app", "Shop.pdb");
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", [pipe]))
+            await mkfifo.WaitForExitAsync();
+
+        (await ProvideAsync(program)).Should().BeNull();
+        (await DebugFiles.CopyIntoProjectAsync(new FileInfo(pipe), "0123456789abcdef", Native)).Should().BeNull();
+        (await RecordedDebugFile.ReadAsync(NativePe(Recorded), pipe, default))!.InfoFor(null).State.Should().Be(DebugFileState.NotFound);
+    }
 
     [Fact]
     public void Very_long_name_is_refused() => DebugFiles.NameOf(new string('a', 300) + ".pdb").Should().BeNull();
@@ -175,24 +201,38 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
-    public async Task Copy_replaces_a_read_only_one_and_leaves_nothing_behind()
+    public async Task Copies_with_other_content_stand_side_by_side()
     {
-        var source = new FileInfo(Write("app/Shop.pdb", "one"));
-        source.IsReadOnly = true;
+        var source = new FileInfo(Write("app/Shop.pdb", "one")) { IsReadOnly = true };
         const string sha = "0123456789abcdef";
 
-        var copy = DebugFiles.CopyIntoProject(source, sha, Native)!;
+        var one = (await DebugFiles.CopyIntoProjectAsync(source, sha, Native))!;
 
-        copy.Should().Be(Path.Combine(Native, "debug-files", "0123456789ab", "Shop.pdb"));
-        File.GetAttributes(copy).Should().NotHaveFlag(FileAttributes.ReadOnly);
+        one.Should().Be(Path.Combine(Native, "debug-files", "0123456789ab", (await NativeAnalysisCache.HashFileAsync(source.FullName))[..12], "Shop.pdb"));
+        File.GetAttributes(one).Should().NotHaveFlag(FileAttributes.ReadOnly);
+        (await DebugFiles.CopyIntoProjectAsync(source, sha, Native)).Should().Be(one);
         source.IsReadOnly = false;
-        await File.WriteAllTextAsync(source.FullName, "two");
-        File.SetAttributes(copy, FileAttributes.ReadOnly);
-        DebugFiles.CopyIntoProject(source, sha, Native).Should().Be(copy);
-        (await File.ReadAllTextAsync(copy)).Should().Be("two");
-        File.SetAttributes(copy, FileAttributes.Normal);
-        Directory.GetFiles(Path.GetDirectoryName(copy)!).Should().Equal(copy);
+        var two = (await DebugFiles.CopyIntoProjectAsync(new FileInfo(Write("app/Shop.pdb", "two")), sha, Native))!;
+        (await File.ReadAllTextAsync(one)).Should().Be("one");
+        (await File.ReadAllTextAsync(two)).Should().Be("two");
+        Directory.GetFiles(Path.Combine(Native, "debug-files"), "*", SearchOption.AllDirectories).Should().BeEquivalentTo(one, two);
         Directory.GetFileSystemEntries(Path.Combine(Native, "work")).Should().BeEmpty();
+
+        await File.WriteAllTextAsync(one, "damaged");
+        File.SetAttributes(one, FileAttributes.ReadOnly);
+        (await DebugFiles.CopyIntoProjectAsync(new FileInfo(Write("app/Shop.pdb", "one")), sha, Native)).Should().Be(one);
+        (await File.ReadAllTextAsync(one)).Should().Be("one", "the content did not fit the folder any more");
+    }
+
+    [Fact]
+    public async Task Copying_stops_at_the_limit_and_when_it_is_cancelled()
+    {
+        var source = Write("app/Shop.pdb", "12345");
+
+        (await DebugFiles.CopyAsync(source, Path.Combine(_dir, "at"), 5, default)).Should().Be(await NativeAnalysisCache.HashFileAsync(source));
+        (await DebugFiles.CopyAsync(source, Path.Combine(_dir, "over"), 4, default)).Should().BeNull();
+        await FluentActions.Awaiting(() => DebugFiles.CopyIntoProjectAsync(new FileInfo(source), "0123456789abcdef", Native, new CancellationToken(canceled: true)))
+            .Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
@@ -200,7 +240,7 @@ public sealed class DebugFilesTests : IDisposable
     {
         var source = new FileInfo(Write("app/Shop.pdb", new string('x', 100_000)));
 
-        var copies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => DebugFiles.CopyIntoProject(source, "0123456789abcdef", Native))));
+        var copies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => DebugFiles.CopyIntoProjectAsync(source, "0123456789abcdef", Native))));
 
         copies.Should().OnlyContain(c => c != null).And.OnlyContain(c => c == copies[0]);
         new FileInfo(copies[0]!).Length.Should().Be(100_000);
@@ -292,9 +332,10 @@ public sealed class DebugFilesTests : IDisposable
         var program = Program(Recorded);
         var original = Write("app/Shop.pdb", "x");
         var copy = (await ProvideAsync(program))!;
+        copy.Should().StartWith(Path.Combine(Native, "debug-files"));
         File.Delete(original);
 
-        (await ProvideAsync(program)).Should().Be(copy).And.StartWith(Path.Combine(Native, "debug-files"));
+        (await ProvideAsync(program)).Should().Be(copy);
 
         using var ghidra = new FakeGhidra(succeeds: true, loadsDebugFile: true);
         (await AnalyzeAsync(program, ghidra, copy)).DebugFile!.State.Should().Be(DebugFileState.Used);
@@ -302,14 +343,174 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
-    public async Task Changed_file_beside_the_program_replaces_the_copy()
+    public async Task Rebuilt_debug_file_does_not_replace_the_one_that_Ghidra_loaded()
     {
         var program = Program(Recorded);
-        Write("app/Shop.pdb", "one");
-        await ProvideAsync(program);
-        Write("app/Shop.pdb", "two");
+        Write("app/Shop.pdb", "good");
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        var good = (await ProvideAsync(program))!;
+        var first = await AnalyzeAsync(program, loads, good);
+        Write("app/Shop.pdb", "of the next build");
 
-        (await File.ReadAllTextAsync((await ProvideAsync(program))!)).Should().Be("two");
+        (await ProvideAsync(program, first)).Should().Be(good);
+        (await ProvideAsync(program, first with { Sha256 = "other" })).Should().NotBe(good, "that was another program");
+
+        // Nothing is known, as after the knowledge was deleted: the new file comes first, and both stay.
+        var rebuilt = (await ProvideAsync(program))!;
+        (await File.ReadAllTextAsync(rebuilt)).Should().Be("of the next build");
+        (await File.ReadAllTextAsync(good)).Should().Be("good");
+        File.Delete(Path.Combine(_dir, "app", "Shop.pdb"));
+        File.SetLastWriteTimeUtc(good, DateTime.UtcNow.AddHours(-1));
+        (await ProvideAsync(program)).Should().Be(rebuilt, "it is the newest copy");
+        File.SetLastWriteTimeUtc(rebuilt, DateTime.UtcNow.AddHours(-2));
+        (await ProvideAsync(program)).Should().Be(good);
+        await File.WriteAllTextAsync(good, "changed by hand");
+        Write("app/Shop.pdb", "good");
+        (await File.ReadAllTextAsync((await ProvideAsync(program, first))!)).Should().Be("good", "a copy with another hash is not the one that was used");
+    }
+
+    [Fact]
+    public async Task Same_program_in_two_folders_is_looked_up_beside_each()
+    {
+        var program = Program(Recorded);
+        Write("second/Shop.pdb", "x");
+
+        (await DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app"), Path.Combine(_dir, "second")], Native, new NativeAnalysisOptions { Engine = NativeEngine.None }, []))
+            .Should().Be(Path.Combine(_dir, "second", "Shop.pdb"));
+    }
+
+    [Theory]
+    [InlineData(NativeEngine.Ghidra, Machine.Amd64, true, true)]
+    [InlineData(NativeEngine.Auto, Machine.I386, true, true)]
+    [InlineData(NativeEngine.Auto, Machine.Amd64, true, false)]
+    [InlineData(NativeEngine.Auto, Machine.I386, false, false)]
+    [InlineData(NativeEngine.Zword, Machine.I386, true, false)]
+    [InlineData(NativeEngine.None, Machine.I386, true, false)]
+    public async Task File_is_only_copied_when_Ghidra_is_the_engine(NativeEngine engine, Machine machine, bool hasGhidra, bool copied)
+    {
+        var program = Program(Recorded, machine: machine);
+        var original = Write("app/Shop.pdb", "x");
+        using var ghidra = new FakeGhidra(succeeds: true);
+
+        var path = await DebugFiles.ProvideAsync(program, [], Native,
+            new NativeAnalysisOptions { Engine = engine, ZwordRunner = Zword(), GhidraPath = hasGhidra ? ghidra.Launcher : Path.Combine(_dir, "none"), UseGhidra = hasGhidra }, []);
+
+        path.Should().Match(p => copied ? p.StartsWith(Native, StringComparison.Ordinal) : p == original);
+        Directory.Exists(Path.Combine(Native, "debug-files")).Should().Be(copied);
+    }
+
+    [Theory]
+    [InlineData("fail")]
+    [InlineData("time out")]
+    public async Task Debug_file_that_stops_Ghidra_does_not_cost_the_functions(string how)
+    {
+        var program = Program(Recorded);
+        var damaged = Write("app/Shop.pdb", "damaged");
+        using var ghidra = new FakeGhidra(succeeds: true, withDebugFile: how);
+
+        var info = await AnalyzeAsync(program, ghidra, damaged);
+
+        ghidra.Runs.Should().Be(2);
+        ghidra.FilesBesideProgram().Should().NotContain("Shop.pdb");
+        info.Functions.Should().ContainSingle();
+        info.DebugFile.Should().Be(new DebugFileInfo("Shop.pdb", DebugFileState.NotUsed, await NativeAnalysisCache.HashFileAsync(damaged)));
+        info.Limitations.Should().ContainSingle(l => l == GhidraFailed).And.NotContain(l => l.Contains("run failed"));
+        info.Evidence.Single(e => e.Provider == "ghidra").Limitations.Should().Contain(GhidraFailed);
+
+        (await AnalyzeAsync(program, ghidra, damaged)).DebugFile!.State.Should().Be(DebugFileState.NotUsed);
+        ghidra.Runs.Should().Be(3, "the result with the debug file was not stored, the one without it was");
+        using var repaired = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        (await AnalyzeAsync(program, repaired, damaged)).DebugFile!.State.Should().Be(DebugFileState.Used, "nothing stops a later run from trying again");
+    }
+
+    [Fact]
+    public async Task Result_with_a_loaded_debug_file_is_kept_when_the_analysis_timed_out()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true, loadsDebugFile: true, withDebugFile: "time out");
+
+        var info = await AnalyzeAsync(Program(Recorded), ghidra, Write("app/Shop.pdb", "x"));
+
+        ghidra.Runs.Should().Be(1);
+        info.DebugFile!.State.Should().Be(DebugFileState.Used);
+    }
+
+    [Fact]
+    public async Task Debug_file_is_not_blamed_when_Ghidra_fails_without_it_too()
+    {
+        using var ghidra = new FakeGhidra(succeeds: false);
+
+        var info = await AnalyzeAsync(Program(Recorded), ghidra, Write("app/Shop.pdb", "x"), NativeEngine.Auto);
+
+        ghidra.Runs.Should().Be(2);
+        info.DebugFile!.State.Should().Be(DebugFileState.NotUsed);
+        info.Limitations.Should().NotContain(GhidraFailed).And.ContainSingle(l => l.StartsWith("Ghidra run failed"));
+    }
+
+    [Fact]
+    public async Task Cancelled_run_is_not_repeated()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true, withDebugFile: "hang");
+        using var stop = new CancellationTokenSource();
+
+        var stopping = Task.Run(async () =>
+        {
+            while (ghidra.Runs == 0)
+                await Task.Delay(20);
+            await stop.CancelAsync();
+        });
+        await FluentActions.Awaiting(() => AnalyzeAsync(Program(Recorded), ghidra, Write("app/Shop.pdb", "x"), ct: stop.Token)).Should().ThrowAsync<OperationCanceledException>();
+        await stopping;
+
+        ghidra.Runs.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("refused", "Ghidra, because it belongs to another build or is damaged, and was not used.")]
+    [InlineData("fail", GhidraFailed)]
+    [InlineData("x64", "were not taken.")]
+    [InlineData("missing", "A later run did not find the debug file")]
+    public async Task Functions_with_names_of_the_debug_file_are_not_replaced_by_poorer_ones(string why, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(why);
+        var program = Program(Recorded, machine: why == "x64" ? Machine.Amd64 : Machine.I386);
+        var debug = Write("app/Shop.pdb", "x");
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var later = new FakeGhidra(succeeds: true, withDebugFile: why);
+        var first = await AnalyzeAsync(program, loads, debug);
+        await File.WriteAllTextAsync(debug, "other");
+        var second = await AnalyzeAsync(program, later, why == "missing" ? null : debug, why == "x64" ? NativeEngine.Auto : NativeEngine.Ghidra);
+        second.DebugFile!.State.Should().NotBe(DebugFileState.Used);
+
+        var once = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        foreach (var kept in new[] { once, EarlierResults.Keep(once, second) })
+        {
+            kept.Functions.Should().BeSameAs(first.Functions);
+            kept.DebugFile.Should().Be(first.DebugFile);
+            kept.Providers.Should().Contain("ghidra").And.NotContain("zword").And.OnlyHaveUniqueItems();
+            kept.Evidence.Count(e => e.Kind == EvidenceKind.Derivation && e.Provider is "zword" or "ghidra").Should().Be(1);
+            kept.Limitations.Should().ContainSingle(l => l.Contains(reason)).Which.Should().StartWith("Functions (1, by ghidra) are from an earlier run");
+            kept.Limitations.Should().NotContain(l => l == NotFound).And.OnlyHaveUniqueItems();
+        }
+
+        var chosen = await AnalyzeAsync(program, later, debug, NativeEngine.Zword);
+        NativeBinaryAnalyzer.FunctionEngine(EarlierResults.Keep(first, chosen)).Should().Be("zword", "the user chose it");
+    }
+
+    [Fact]
+    public async Task Code_that_was_asked_for_is_worth_more_than_names()
+    {
+        var program = Program(Recorded);
+        using var ghidra = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var refuses = new FakeGhidra(succeeds: true);
+        var first = await AnalyzeAsync(program, ghidra, Write("app/Shop.pdb", "x"));
+        var second = await AnalyzeAsync(program, refuses, Write("app/Shop.pdb", "y"));
+        second = second with { Functions = [.. second.Functions.Select(f => f with { Pseudocode = "code" })] };
+
+        var info = EarlierResults.Keep(first, second);
+
+        info.Functions.Should().ContainSingle().Which.Pseudocode.Should().Be("code");
+        info.DebugFile!.State.Should().Be(DebugFileState.Refused);
     }
 
     [WindowsFact]
@@ -374,12 +575,22 @@ public sealed class DebugFilesTests : IDisposable
         var program = Program(Recorded);
         using var without = new FakeGhidra(succeeds: true);
         using var with = new FakeGhidra(succeeds: true, loadsDebugFile: true);
-        var first = await AnalyzeAsync(program, without, null);
-        first = first with { Functions = [.. first.Functions.Select(f => f with { Pseudocode = "void FUN_1(void) {}" })] };
-        var second = await AnalyzeAsync(program, with, Write("app/Shop.pdb", "x"));
+        var debug = Write("app/Shop.pdb", "x");
+        var code = await AnalyzeAsync(program, without, null);
+        code = code with { Functions = [.. code.Functions.Select(f => f with { Pseudocode = "void FUN_1(void) {}" })] };
+        var named = await AnalyzeAsync(program, with, debug);
+        var codeWithNames = code with { DebugFile = named.DebugFile, Limitations = [] };
+        var nameless = await AnalyzeAsync(program, without, null, NativeEngine.Ghidra) with { Engine = new EngineReport(EngineOutcome.FunctionsFound, []) { GhidraRuledOut = true } };
 
-        EarlierResults.Keep(first, second).Limitations.Should().ContainSingle(l => l.StartsWith("The pseudocode of 1 of 1") && l.EndsWith("Names in it can differ, because only one of the two runs used the debug file."));
-        EarlierResults.Keep(first with { DebugFile = second.DebugFile }, second).Limitations.Should().ContainSingle(l => l.StartsWith("The pseudocode of 1 of 1") && !l.Contains("Names"));
+        var second = EarlierResults.Keep(code, named);
+        var third = EarlierResults.Keep(second, named);
+        Differs(second).Should().BeTrue();
+        Differs(third).Should().BeTrue("the code is still that of the first run");
+        Differs(EarlierResults.Keep(third, nameless)).Should().BeFalse("the first run used no debug file either");
+        Differs(EarlierResults.Keep(codeWithNames, named)).Should().BeFalse();
+        Differs(EarlierResults.Keep(EarlierResults.Keep(codeWithNames, nameless), named)).Should().BeFalse("code and names are from the same debug file again");
+
+        static bool Differs(NativeBinaryInfo info) => info.Limitations.Should().ContainSingle(l => l.StartsWith("The pseudocode of 1 of 1")).Subject.Contains("Names in it can differ", StringComparison.Ordinal);
     }
 
     [Fact]
@@ -402,9 +613,11 @@ public sealed class DebugFilesTests : IDisposable
 
     private FileInfo? Find(string program, string? folder) => DebugFiles.Find(program, folder, letter => letter == 'C' ? Drive : null);
 
-    private Task<string?> ProvideAsync(string program) => DebugFiles.ProvideAsync(program, Path.Combine(_dir, "app"), Native, default);
+    /// <summary>With a launcher that is only looked for, not started.</summary>
+    private Task<string?> ProvideAsync(string program, params NativeBinaryInfo[] stored) => DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app")], Native,
+        new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Write("analyzeHeadless", "x") }, stored);
 
-    private Task<NativeBinaryInfo> AnalyzeAsync(string program, FakeGhidra ghidra, string? debugFile, NativeEngine engine = NativeEngine.Ghidra, bool useCache = true) =>
+    private Task<NativeBinaryInfo> AnalyzeAsync(string program, FakeGhidra ghidra, string? debugFile, NativeEngine engine = NativeEngine.Ghidra, bool useCache = true, CancellationToken ct = default) =>
         NativeBinaryAnalyzer.AnalyzeAsync(program, "native/binaries/shop.exe", null, new NativeAnalysisOptions
         {
             Engine = engine,
@@ -413,7 +626,7 @@ public sealed class DebugFilesTests : IDisposable
             DebugFilePath = debugFile,
             UseCache = useCache,
             WorkDirectory = Path.Combine(_dir, "analysis"),
-        });
+        }, ct);
 
     private static FakeZword Zword() => new FakeZword { Tsv = FakeZword.Row(0x1000, "complete", "void Start(void) {\n}\n") }
         .On("--version", "zword 0.2.4")

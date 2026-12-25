@@ -56,7 +56,9 @@ internal sealed class EngineRun(
     /// <summary>Where the engines are on this computer.</summary>
     public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
 
-    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes, ZwordStoodIn = _zwordStoodIn, Starts = _starts };
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes, ZwordStoodIn = _zwordStoodIn, Starts = _starts,
+        GhidraRuledOut = options.Engine == NativeEngine.Zword || !options.UseGhidra,
+        DebugFileNote = DebugFile?.State == DebugFileState.NotFound ? null : _debugFile?.NoteFor(_debugFileLoaded) };
 
     /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
     private void AddGap(string limitation, string? reason)
@@ -71,6 +73,15 @@ internal sealed class EngineRun(
     /// </summary>
     internal static bool PrefersGhidra(BinaryDetection detection, NativeEngine engine) =>
         engine == NativeEngine.Auto && detection is { Format: BinaryFormat.Pe, Bitness: 32, Architecture: "x86" };
+
+    /// <summary>Whether Ghidra is the first engine for this program, not only the one that steps in when zword fails.</summary>
+    internal static bool StartsWithGhidra(byte[] image, string fileName, NativeAnalysisOptions options)
+    {
+        var selection = NativeEngineSelection.Select(options);
+        var detection = BinaryFormatDetector.Detect(image);
+        return selection.GhidraLauncher is not null && !CodeCheck.HasNoCode(image, detection.Format)
+            && (selection.Zword is null || (PrefersGhidra(detection, options.Engine) && !IsDotNet(image, fileName)));
+    }
 
     public async Task ExecuteAsync(CancellationToken ct)
     {
@@ -107,7 +118,7 @@ internal sealed class EngineRun(
             return;
         }
 
-        var prefersGhidra = PrefersGhidra(detection, options.Engine) && !IsDotNet();
+        var prefersGhidra = PrefersGhidra(detection, options.Engine) && !IsDotNet(image, _fileName);
         if (prefersGhidra && selection.GhidraLauncher is not null)
         {
             await RunGhidraFirstAsync(selection.GhidraLauncher, selection.Zword, ct).ConfigureAwait(false);
@@ -154,10 +165,10 @@ internal sealed class EngineRun(
     }
 
     /// <summary>The native code of a .NET file is only a start-up stub, which is not worth a slow Ghidra run.</summary>
-    private bool IsDotNet()
+    private static bool IsDotNet(byte[] image, string fileName)
     {
         using var stream = new MemoryStream(image, writable: false);
-        return AppFileClassifier.Classify(stream, _fileName).Kind == AppFileKind.DotNet;
+        return AppFileClassifier.Classify(stream, fileName).Kind == AppFileKind.DotNet;
     }
 
     /// <summary>
@@ -476,16 +487,19 @@ internal sealed class EngineRun(
         FunctionTotal = ghidra.Export.FunctionCount;
         MarkExports(ghidra.Export.Starts);
         _debugFileLoaded = ghidra.Export.DebugFileLoaded;
-        if (_debugFile?.NoteFor(_debugFileLoaded) is { } note)
-            limitations.Add(note);
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
+        var notes = new List<string>();
+        if (_debugFile?.NoteFor(_debugFileLoaded) is { } note)
+            notes.Add(note);
         if (ghidra.Export.Truncated)
-            limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions). Library code and stubs are left out first.");
+            notes.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions). Library code and stubs are left out first.");
         if (!options.Decompile)
-            limitations.Add(NoPseudocode);
+            notes.Add(NoPseudocode);
         else if (Functions.All(f => f.Pseudocode is null))
-            limitations.Add("Ghidra exported no pseudocode for any function.");
+            notes.Add("Ghidra exported no pseudocode for any function.");
+        limitations.AddRange(notes);
+        _functionNotes.AddRange(notes);
         return null;
     }
 
@@ -509,9 +523,33 @@ internal sealed class EngineRun(
         return list;
     }
 
-    private sealed record GhidraOutcome(GhidraExport? Export, bool FromCache, string? Error);
+    private sealed record GhidraOutcome(GhidraExport? Export, bool FromCache, string? Error)
+    {
+        /// <summary>Set when the program should be analyzed again without the debug file.</summary>
+        public RecordedDebugFile? Without { get; init; }
 
+        public bool HasFunctions => Export is { Functions.Count: > 0 };
+    }
+
+    /// <summary>
+    /// A damaged debug file can take all memory or time of Ghidra, which must not cost the functions that it finds
+    /// without one. A later run tries the file again.
+    /// </summary>
     private async Task<GhidraOutcome> ExportWithGhidraAsync(string launcher, CancellationToken ct)
+    {
+        var given = _debugFile;
+        var first = await ExportOnceAsync(launcher, given?.Usable, ct).ConfigureAwait(false);
+        if (first.Without is null)
+            return first;
+        _debugFile = first.Without;
+        var second = await ExportOnceAsync(launcher, null, ct).ConfigureAwait(false);
+        // When Ghidra fails without it too, the debug file is not the reason.
+        if (!second.HasFunctions)
+            _debugFile = given;
+        return second;
+    }
+
+    private async Task<GhidraOutcome> ExportOnceAsync(string launcher, RecordedDebugFile? debugFile, CancellationToken ct)
     {
         var cache = new NativeAnalysisCache(Path.Combine(_workDir, "cache"));
         var runOptions = new GhidraRunOptions
@@ -520,8 +558,8 @@ internal sealed class EngineRun(
             MaxFunctions = options.MaxFunctions,
             LanguageId = options.GhidraLanguageId,
             ProcessTimeout = options.GhidraTimeout,
-            DebugFilePath = _debugFile?.Sha256 is null ? null : _debugFile.Path,
-            DebugFileSha256 = _debugFile?.Sha256,
+            DebugFilePath = debugFile?.Path,
+            DebugFileSha256 = debugFile?.Sha256,
         };
         var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, runOptions.ParameterKey());
 
@@ -540,14 +578,9 @@ internal sealed class EngineRun(
 
         var runner = new GhidraHeadlessRunner(launcher);
         var result = await runner.RunAsync(binaryPath, Path.Combine(_workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
-        if (result.DebugFileFailed)
-        {
-            // Ghidra was not started yet, and the program can be analyzed without the debug file.
-            _debugFile = _debugFile!.Unreadable();
-            return await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
-        }
+        var withoutDebugFile = result.DebugFileFailed ? debugFile?.Unreadable() : debugFile?.Harmful();
         if (!result.Success || result.ExportJson is not { } json)
-            return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error");
+            return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error") { Without = withoutDebugFile };
 
         GhidraExport export;
         try
@@ -556,8 +589,10 @@ internal sealed class EngineRun(
         }
         catch (JsonException ex)
         {
-            return new GhidraOutcome(null, false, $"export JSON unreadable: {ex.Message}");
+            return new GhidraOutcome(null, false, $"export JSON unreadable: {ex.Message}") { Without = withoutDebugFile };
         }
+        if (debugFile is not null && (export.Functions.Count == 0 || (result.AnalysisTimedOut && !export.DebugFileLoaded)))
+            return new GhidraOutcome(null, false, "the analysis with the debug file did not finish") { Without = withoutDebugFile };
 
         if (options.UseCache)
         {

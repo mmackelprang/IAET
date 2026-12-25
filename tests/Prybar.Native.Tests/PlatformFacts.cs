@@ -11,6 +11,17 @@ internal sealed class WindowsFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A test about something that Windows does not have.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class UnixFactAttribute : FactAttribute
+{
+    public UnixFactAttribute()
+    {
+        if (OperatingSystem.IsWindows())
+            Skip = "Not on Windows.";
+    }
+}
+
 /// <summary>A test with a link to a file. Windows lets only some users create one; for others it is reported as skipped.</summary>
 [AttributeUsage(AttributeTargets.Method)]
 internal sealed class FileLinkFactAttribute : FactAttribute

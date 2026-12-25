@@ -16,14 +16,11 @@ public static class DebugFiles
     public const string Folder = "debug-files";
 
     internal const long MaxBytes = 2L * 1024 * 1024 * 1024;
+    private const int HashDigits = 12;
     private const int MaxNameLength = 200;
     private const int MaxEntryBytes = 4096;
     private const string Extension = ".pdb";
     private static readonly SearchValues<char> NotInFolders = SearchValues.Create("<>:\"|?*");
-
-    /// <summary>Windows opens a device for these names, whatever the folder and the extension.</summary>
-    private static readonly HashSet<string> Devices = new(
-        ["CON", "PRN", "AUX", "NUL", .. "0123456789¹²³".SelectMany(n => new[] { $"COM{n}", $"LPT{n}" })], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The path that the linker wrote into the program (CodeView entry); null when there is none or it is damaged.</summary>
     public static string? RecordedPath(string programPath)
@@ -65,7 +62,7 @@ public static class DebugFiles
         return name.Length <= MaxNameLength
             && name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
             && name.All(c => char.IsLetterOrDigit(c) || " ._-+".Contains(c, StringComparison.Ordinal))
-            && !Devices.Contains(name[..name.IndexOf('.', StringComparison.Ordinal)].TrimEnd())
+            && !AppInventoryScanner.IsDeviceName(name)
             ? name : null;
     }
 
@@ -82,13 +79,18 @@ public static class DebugFiles
     /// <param name="fixedDrive">Gives the root folder of a drive; null when it is not a fixed one.</param>
     internal static FileInfo? Find(string programPath, string? sourceFolder, Func<char, string?> fixedDrive)
     {
-        if (RecordedPath(programPath) is not { } recorded || NameOf(recorded) is not { } name)
+        ArgumentNullException.ThrowIfNull(programPath);
+        return Find(RecordedPath(programPath), [sourceFolder ?? Path.GetDirectoryName(Path.GetFullPath(programPath))!], fixedDrive);
+    }
+
+    private static FileInfo? Find(string? recorded, IReadOnlyList<string> sourceFolders, Func<char, string?> fixedDrive)
+    {
+        if (recorded is null || NameOf(recorded) is not { } name)
             return null;
         try
         {
-            if ((sourceFolder ?? Path.GetDirectoryName(Path.GetFullPath(programPath))) is { } folder && PlainFile(Path.Combine(folder, name)) is { } beside)
-                return beside;
-            return InRecordedFolder(recorded, name, fixedDrive);
+            return sourceFolders.Select(folder => PlainFile(Path.Combine(folder, name))).FirstOrDefault(file => file is not null)
+                ?? InRecordedFolder(recorded, name, fixedDrive);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -96,7 +98,10 @@ public static class DebugFiles
         }
     }
 
-    private static FileInfo? PlainFile(string path) => new FileInfo(path) is { Exists: true, LinkTarget: null } file ? file : null;
+    /// <summary>A pipe or a device has no length either, and opening one could wait forever.</summary>
+    internal static bool HasContent(FileInfo file) => file.Exists && file.Length > 0;
+
+    private static FileInfo? PlainFile(string path) => new FileInfo(path) is { LinkTarget: null } file && HasContent(file) ? file : null;
 
     private static string? FixedDrive(char letter) =>
         OperatingSystem.IsWindows() && new DriveInfo(letter.ToString()).DriveType == DriveType.Fixed ? $"{letter}:\\" : null;
@@ -116,7 +121,7 @@ public static class DebugFiles
                 return null;
         }
         var file = new FileInfo(Path.Combine(path, name));
-        return IsPlain(file) ? file : null;
+        return IsPlain(file) && HasContent(file) ? file : null;
 
         static bool IsPlain(FileSystemInfo entry) => entry.Exists && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint);
     }
@@ -128,66 +133,101 @@ public static class DebugFiles
             return null;
         var folders = recorded[3..].Split('\\', '/')[..^1];
         // Windows drops dots and spaces at the end, so ".. " would be "..".
-        return folders.All(f => f.Length > 0 && f[^1] is not ('.' or ' ') && !f.AsSpan().ContainsAny(NotInFolders) && !f.Any(char.IsControl)) ? folders : null;
+        return folders.All(f => f.Length > 0 && f[^1] is not ('.' or ' ') && !f.AsSpan().ContainsAny(NotInFolders) && !AppInventoryScanner.IsDeviceName(f) && !f.Any(char.IsControl)) ? folders : null;
     }
 
     /// <summary>
-    /// Copies the debug file to <c>native/debug-files/&lt;program&gt;/&lt;name&gt;</c>, so that later runs do not need the
-    /// original. Returns the copy, or null when that was not possible.
+    /// Copies the debug file to <c>native/debug-files/&lt;program&gt;/&lt;content&gt;/&lt;name&gt;</c>, so that later runs do
+    /// not need the original. Another file of that name has another folder, so it never replaces this one. Returns the
+    /// copy, or null when that was not possible.
     /// </summary>
-    public static string? CopyIntoProject(FileInfo pdb, string programSha256, string nativeDirectory)
+    public static async Task<string?> CopyIntoProjectAsync(FileInfo pdb, string programSha256, string nativeDirectory, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdb);
         ArgumentNullException.ThrowIfNull(programSha256);
         ArgumentNullException.ThrowIfNull(nativeDirectory);
-        var target = new FileInfo(PathInProject(pdb.Name, programSha256, nativeDirectory));
+        string? target = null;
         try
         {
-            if (pdb.Length > MaxBytes)
+            if (!HasContent(pdb) || await HashAsync(pdb.FullName, MaxBytes, ct).ConfigureAwait(false) is not { } sha)
                 return null;
-            if (IsSame(pdb, target))
-                return target.FullName;
+            if (await HasHashAsync(target = PathInProject(pdb.Name, programSha256, sha, nativeDirectory), sha, ct).ConfigureAwait(false))
+                return target;
             // What a stopped run leaves in this folder is removed by a later one.
             using var run = new RunDirectory(Path.Combine(nativeDirectory, "work"));
-            var copy = pdb.CopyTo(Path.Combine(run.FullPath, pdb.Name));
-            // Windows neither replaces nor deletes a read-only file.
-            File.SetAttributes(copy.FullName, FileAttributes.Normal);
-            target.Directory!.Create();
-            target.Refresh();
-            if (target.Exists)
-                File.SetAttributes(target.FullName, FileAttributes.Normal);
-            File.Move(copy.FullName, target.FullName, overwrite: true);
-            return target.FullName;
+            var copy = Path.Combine(run.FullPath, pdb.Name);
+            if (await CopyAsync(pdb.FullName, copy, MaxBytes, ct).ConfigureAwait(false) is not { } copied)
+                return null;
+            // It can have changed since the first look.
+            target = PathInProject(pdb.Name, programSha256, copied, nativeDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (File.Exists(target))
+                File.SetAttributes(target, FileAttributes.Normal);
+            File.Move(copy, target, overwrite: true);
+            return target;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Another run can have stored the same file in the meantime.
-            return IsSame(pdb, target) ? target.FullName : null;
+            // Another run can have stored the same file in the meantime. The folder has the hash in its name.
+            return target is not null && PlainFile(target) is not null ? target : null;
         }
     }
 
     /// <summary>
-    /// The path to give to the analysis: a copy in the project of the file that <see cref="Find(string, string?)"/>
-    /// returns, else the copy that an earlier run made. When nothing could be copied it is the file itself, and the
-    /// analysis says so if it cannot read it either. Null when there is no debug file.
+    /// The path to give to the analysis. The copy in the project that Ghidra has loaded for the same program comes first,
+    /// then a file that <see cref="Find(string, string?)"/> finds, then the newest copy. A file that is found is copied
+    /// into the project when Ghidra is the engine for this program. When it is not, or the copying fails, the path is
+    /// that of the file itself, and the analysis says so if it cannot be read. Null when there is no debug file.
     /// </summary>
     /// <param name="programPath">The program, or a copy of it.</param>
-    /// <param name="sourceFolder">The folder the program came from; null for the one it is in.</param>
+    /// <param name="sourceFolders">The folders the program came from; none for the one it is in.</param>
     /// <param name="nativeDirectory">The folder <c>native</c> of the project.</param>
-    /// <param name="ct">Cancels the reading of the program.</param>
-    public static async Task<string?> ProvideAsync(string programPath, string? sourceFolder, string nativeDirectory, CancellationToken ct = default)
+    /// <param name="options">The options of the analysis, which decide the engine.</param>
+    /// <param name="stored">What the project knows from earlier runs.</param>
+    /// <param name="ct">Cancels reading and copying.</param>
+    public static async Task<string?> ProvideAsync(string programPath, IReadOnlyList<string> sourceFolders, string nativeDirectory,
+        NativeAnalysisOptions options, IEnumerable<NativeBinaryInfo> stored, CancellationToken ct = default)
     {
-        if (NameOf(RecordedPath(programPath)) is not { } name)
+        ArgumentNullException.ThrowIfNull(programPath);
+        ArgumentNullException.ThrowIfNull(sourceFolders);
+        ArgumentNullException.ThrowIfNull(options);
+        var recorded = RecordedPath(programPath);
+        if (NameOf(recorded) is not { } name)
             return null;
-        var sha = await NativeAnalysisCache.HashFileAsync(programPath, ct).ConfigureAwait(false);
-        var earlier = PlainFile(PathInProject(name, sha, nativeDirectory))?.FullName;
-        if (Find(programPath, sourceFolder) is not { } found)
-            return earlier;
-        return CopyIntoProject(found, sha, nativeDirectory) ?? (earlier is null || CanRead(found) ? found.FullName : earlier);
+        var image = await File.ReadAllBytesAsync(programPath, ct).ConfigureAwait(false);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(image));
+
+        foreach (var used in stored.Where(b => b.Sha256 == sha && b.DebugFile is { State: DebugFileState.Used }).Select(b => b.DebugFile!.Sha256))
+        {
+            if (used?.Length >= HashDigits && PathInProject(name, sha, used, nativeDirectory) is var copy && await HasHashAsync(copy, used, ct).ConfigureAwait(false))
+                return copy;
+        }
+
+        var folders = sourceFolders.Count > 0 ? sourceFolders : [Path.GetDirectoryName(Path.GetFullPath(programPath))!];
+        if (Find(recorded, folders, FixedDrive) is not { } found)
+            return NewestCopy(name, sha, nativeDirectory);
+        if (!EngineRun.StartsWithGhidra(image, Path.GetFileName(programPath), options))
+            return found.FullName;
+        return await CopyIntoProjectAsync(found, sha, nativeDirectory, ct).ConfigureAwait(false)
+            ?? (CanRead(found) ? found.FullName : NewestCopy(name, sha, nativeDirectory) ?? found.FullName);
     }
 
-    private static string PathInProject(string name, string programSha256, string nativeDirectory) =>
-        Path.Combine(nativeDirectory, Folder, programSha256[..12], name);
+    private static string PathInProject(string name, string programSha256, string sha256, string nativeDirectory) =>
+        Path.Combine(nativeDirectory, Folder, programSha256[..HashDigits], sha256[..HashDigits], name);
+
+    private static string? NewestCopy(string name, string programSha256, string nativeDirectory)
+    {
+        try
+        {
+            var folder = new DirectoryInfo(Path.Combine(nativeDirectory, Folder, programSha256[..HashDigits]));
+            return !folder.Exists ? null : folder.EnumerateDirectories().Select(d => PlainFile(Path.Combine(d.FullName, name))).OfType<FileInfo>()
+                .MaxBy(f => f.LastWriteTimeUtc)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     private static bool CanRead(FileInfo file)
     {
@@ -202,30 +242,59 @@ public static class DebugFiles
         }
     }
 
-    private static bool IsSame(FileInfo a, FileInfo b)
+    /// <summary>False also when the file is not there or cannot be read.</summary>
+    private static async Task<bool> HasHashAsync(string path, string sha256, CancellationToken ct)
     {
         try
         {
-            b.Refresh();
-            return b.Exists && a.Length == b.Length && Hash(a).AsSpan().SequenceEqual(Hash(b));
+            return PlainFile(path) is not null && await HashAsync(path, MaxBytes, ct).ConfigureAwait(false) == sha256;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
+    }
 
-        static byte[] Hash(FileInfo file)
+    /// <summary>Returns the hash; null when the file has more bytes than the limit.</summary>
+    internal static async Task<string?> HashAsync(string path, long maxBytes, CancellationToken ct)
+    {
+        var source = File.OpenRead(path);
+        await using (source.ConfigureAwait(false))
+            return await CopyAsync(source, Stream.Null, maxBytes, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Writes a new file and returns the hash of what is in it; null when the source has more bytes than the limit.</summary>
+    internal static async Task<string?> CopyAsync(string path, string newPath, long maxBytes, CancellationToken ct)
+    {
+        var source = File.OpenRead(path);
+        await using (source.ConfigureAwait(false))
         {
-            using var stream = file.OpenRead();
-            return SHA256.HashData(stream);
+            var target = new FileStream(newPath, FileMode.CreateNew, FileAccess.Write);
+            await using (target.ConfigureAwait(false))
+                return await CopyAsync(source, target, maxBytes, ct).ConfigureAwait(false);
         }
+    }
+
+    private static async Task<string?> CopyAsync(Stream source, Stream target, long maxBytes, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[256 * 1024];
+        long total = 0;
+        while (await source.ReadAsync(buffer, ct).ConfigureAwait(false) is var read and > 0)
+        {
+            if ((total += read) > maxBytes)
+                return null;
+            hash.AppendData(buffer, 0, read);
+            await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 }
 
 /// <summary>The debug file that a program names, as far as one analysis can use it.</summary>
 /// <param name="Name">Its name, without the recorded folder.</param>
 /// <param name="Path">Where it is; null when it was not found.</param>
-/// <param name="Sha256">Its content; null when it was not found or cannot be used.</param>
+/// <param name="Sha256">Its content; null when it was not found or could not be read.</param>
 /// <param name="Problem">Why a file that was found cannot be used, as the end of a sentence.</param>
 internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha256, string? Problem)
 {
@@ -235,13 +304,12 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
         using var stream = new MemoryStream(program, writable: false);
         if (DebugFiles.NameOf(DebugFiles.RecordedPath(stream)) is not { } name)
             return null;
-        if (path is null || !File.Exists(path))
+        if (path is null || !DebugFiles.HasContent(new FileInfo(path)))
             return new RecordedDebugFile(name, null, null, null);
         try
         {
-            return new FileInfo(path).Length > maxBytes
-                ? new RecordedDebugFile(name, path, null, "is larger than 2 GB")
-                : new RecordedDebugFile(name, path, await NativeAnalysisCache.HashFileAsync(path, ct).ConfigureAwait(false), null);
+            var sha = await DebugFiles.HashAsync(path, maxBytes, ct).ConfigureAwait(false);
+            return new RecordedDebugFile(name, path, sha, sha is null ? "is larger than 2 GB" : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -249,7 +317,13 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
         }
     }
 
+    /// <summary>The file, when it can be given to Ghidra.</summary>
+    public RecordedDebugFile? Usable => Path is not null && Problem is null ? this : null;
+
     public RecordedDebugFile Unreadable() => this with { Sha256 = null, Problem = "could not be read" };
+
+    /// <summary>Ghidra gave no useful result with it.</summary>
+    public RecordedDebugFile Harmful() => this with { Problem = "made Ghidra fail" };
 
     /// <param name="loaded">Whether Ghidra loaded a debug file; null when the functions are not from Ghidra.</param>
     public DebugFileInfo InfoFor(bool? loaded) => new(Name, StateFor(loaded), Sha256);
@@ -265,7 +339,7 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
     public string? NoteFor(bool? loaded) => StateFor(loaded) switch
     {
         DebugFileState.NotFound => $"The program names a debug file ({Name}) that was not found; function names are made up by the engine.",
-        DebugFileState.Refused => $"The debug file {Name} belongs to another build and was not used.",
+        DebugFileState.Refused => $"The debug file {Name} could not be loaded by Ghidra, because it belongs to another build or is damaged, and was not used.",
         DebugFileState.NotUsed when Problem is not null => $"The debug file {Name} {Problem} and was not used.",
         _ => null,
     };

@@ -18,11 +18,12 @@ internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<Na
         .Select(b => new Copy(b.Path[Folder.Length..], b.SourcePath, b.Sha256) { IsShared = b.IsSharedCopy })
         .ToList();
 
-    /// <summary>The folder of the file that was given for a copy, by the full path of the copy.</summary>
-    private readonly Dictionary<string, string?> _folders = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The folder of each file that was given in this run, with the full path of its copy.</summary>
+    private readonly List<(string Copy, string Folder)> _folders = [];
 
-    /// <summary>The folder that a copy was made from in this run; null for a file that was in the project before.</summary>
-    public string? SourceFolderOf(string copy) => _folders.GetValueOrDefault(copy);
+    /// <summary>The folders that a copy stands for in this run. Files with the same name and bytes share one copy.</summary>
+    public IReadOnlyList<string> SourceFoldersOf(string copy) =>
+        [.. _folders.Where(f => f.Copy.Equals(copy, StringComparison.OrdinalIgnoreCase)).Select(f => f.Folder)];
 
     /// <summary>True for a file that already is in the project's folder.</summary>
     public bool IsOwn(FileInfo file) => Path.GetRelativePath(_directory, file.FullName) == file.Name;
@@ -41,6 +42,7 @@ internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<Na
                 _copies.Add(sameName = new Copy(file.Name, null, sha));
             sameName.Sha256 = sha;
             sameName.IsUsed = true;
+            _folders.Add((file.FullName, _directory));
             return (file.FullName, null);
         }
 
@@ -73,7 +75,7 @@ internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<Na
 
         copy.Sha256 = sha;
         copy.IsUsed = true;
-        _folders.TryAdd(Path.Combine(_directory, copy.Name), file.DirectoryName);
+        _folders.Add((Path.Combine(_directory, copy.Name), file.DirectoryName!));
         return (Path.Combine(_directory, copy.Name), copy.Name.Equals(file.Name, StringComparison.OrdinalIgnoreCase)
             ? null
             : $"{file.FullName} is stored as {copy.Name}, because another file named {file.Name} is already in the project.");

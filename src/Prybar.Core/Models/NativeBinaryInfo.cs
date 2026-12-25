@@ -146,7 +146,7 @@ public enum DebugFileState
     /// <summary>Function names, types and source files are from it.</summary>
     Used,
 
-    /// <summary>It was found, but it could not be read, or the functions are not from Ghidra.</summary>
+    /// <summary>It was found, but it could not be read, Ghidra failed with it, or the functions are not from Ghidra.</summary>
     NotUsed,
 }
 
