@@ -11,7 +11,7 @@ public sealed class ScriptRedactionTests
     private const string Secret = "fakeSecret42Zq";
 
     /// <summary>A password can begin with a sign that can also stand behind a text.</summary>
-    private static readonly string[] Starts = ["", "!", "+", ".", "/", "#", "-", "(", "{"];
+    private static readonly string[] Starts = ["", "!", "+", ".", "/", "#", "-", "(", "{", ">", "</"];
 
     /// <summary>What stands before the credential, and looks like a name with a value or like the begin of a text.</summary>
     private static readonly string[] Before =
@@ -20,7 +20,7 @@ public sealed class ScriptRedactionTests
         "h=Q<input name=password value=Q+v+Q>Q;", "e.password=QQ;", "if(password===QQ)x();", "if(QQ!==password)x();", "r=/[\"']/g;", "r=/password=\"/;",
         "if(a)/[Q]/.test(b);", "a=/\\d/;", "y=b/2;z=c/3;", "// it's\n", "// don't use password=\n", "/* the token: \" */", "s=Qit\\Qs a password: Q+p;", "x=Qa\\\\Q;",
         "m={password:QPassword must be setQ};", "p=`password: ${x}`;", "t=`a${b?`c${d}`:Q}Q}`;", "x?QpasswordQ:QtextQ;", "case Qtoken:Q:return;", "a=Qpassword is Q+p;",
-        "const h=n++/2,u=Q/apiQ;", "x=y--/2;v=Q/aQ;", "z=(a+b)/c;w=Q/xQ;", "a=Qsrc/**/*.jsQ;",
+        "const h=n++/2,u=Q/apiQ;", "x=y--/2;v=Q/aQ;", "z=(a+b)/c;w=Q/xQ;", "a=Qsrc/**/*.jsQ;", "importQ./a/Q;", "import a fromQhttps://cdn.test/a.jsQ;",
     ];
 
     private static readonly string[] Credentials =
@@ -28,7 +28,7 @@ public sealed class ScriptRedactionTests
         "r.token=Q@Q;", "var c={password:Q@Q};", "var c={QpasswordQ:Q@Q};", "r[QtokenQ]=Q@Q;", "h.set(QX-Api-KeyQ,Q@Q);", "const apiKey = Q@Q;", "a.password=b.password=Q@Q;",
         "token=e.t||Q@Q;", "var c={token:x?Q@Q:QbQ};", "login({user:Qu1Q,password:Q@Q});", "if(password===Q@Q)go();", "password=[Q@Q].join(QQ);", "class A{static password=Q@Q}",
         "xhr.setRequestHeader(QAuthorizationQ,QBearer @Q);", "u=Qhttps://x.test/?token=@&b=1Q;", "h=Q<input name=password value=@>Q;", "/* password: @ */", "// password: @\n", "s=Qpassword=@Q;",
-        "f(Q/a?token=Q+Q@Q)", "const{password:e=Q@Q}=t", "k=process.env.API_KEY||Q@Q;", "p=void 0===password?Q@Q:password;", "<Login password={Q@Q} user=QbQ/>", "<input type=password value=\"@\">",
+        "f();var token = { prod: Q@Q, QdevQ: Q@Q };", "f();var c={token:{value:Q@Q}};", "const token={[k]:Q@Q};", "var secrets={a:{b:[Q@Q]}};", "f(Q/a?token=Q+Q@Q)", "const{password:e=Q@Q}=t", "k=process.env.API_KEY||Q@Q;", "p=void 0===password?Q@Q:password;", "<Login password={Q@Q} user=QbQ/>", "<input type=password value=\"@\">",
     ];
 
     public static TheoryData<string, string> Places => new()
@@ -47,6 +47,9 @@ public sealed class ScriptRedactionTests
         foreach (var credential in Credentials)
         {
             var script = (before + credential).Replace("Q", quote, StringComparison.Ordinal).Replace("@", start + Secret, StringComparison.Ordinal);
+            // Without quotes, a value with the sign of a tag is not known.
+            if (start is ">" or "</" && (credential[0] == '<' || !credential.Contains("Q@Q", StringComparison.Ordinal)))
+                continue;
             // In an attribute, a script has one line.
             if (place == "attribute" && script.Contains('\n', StringComparison.Ordinal))
                 continue;
@@ -89,6 +92,7 @@ public sealed class ScriptRedactionTests
     [InlineData("""if(typeof token==="undefined"||token==="string"||t.token==="accessToken"||e.key==="Enter"||e.code==="KeyA")return""")]
     [InlineData("""if(password===""||type==="password")a.password="";""")]
     [InlineData("""this.options.credentials = { username, password: password || "" };""")]
+    [InlineData("""var o={password:{min:8,hint:""},a:{b:"C1"}};""")]
     [InlineData("""this.currentToken = {type: 1};this.tokens = [];""")]
     [InlineData("""r=/a"b/;x=(a+b)/2;y="c"/d;s=`password ${p}`""")]
     [InlineData("""h='<input name=password value='+v+'>';if(a&&b<c)d()""")]

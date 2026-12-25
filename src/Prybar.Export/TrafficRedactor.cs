@@ -369,7 +369,7 @@ public sealed partial class TrafficRedactor
         // A script can have HTML in its texts.
         var isScript = type.Contains("script", StringComparison.OrdinalIgnoreCase);
         if (MarkupType().IsMatch(type) || (LooksLikeMarkup().IsMatch(text) && (!isScript || text.AsSpan().TrimStart().StartsWith("<"))))
-            return RedactMarkup(HideInScript(text), isXml: type.Contains("xml", StringComparison.OrdinalIgnoreCase) && !type.Contains("html", StringComparison.OrdinalIgnoreCase), depth);
+            return RedactMarkup(isScript ? HideNamed(text) : HideInScript(text), isXml: type.Contains("xml", StringComparison.OrdinalIgnoreCase) && !type.Contains("html", StringComparison.OrdinalIgnoreCase), depth);
         return RedactPlain(text, depth, isScript);
     }
 

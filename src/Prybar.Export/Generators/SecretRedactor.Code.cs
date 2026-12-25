@@ -42,6 +42,9 @@ internal static partial class SecretRedactor
             /// <summary>The name that every value in here belongs to.</summary>
             public string? Base { get; init; }
 
+            /// <summary>The name that an object belongs to, as in <c>token = {live: "x"}</c>.</summary>
+            public string? Owner { get; init; }
+
             /// <summary>The value that a <c>switch</c> compares.</summary>
             public string? Switch { get; init; }
 
@@ -146,7 +149,7 @@ internal static partial class SecretRedactor
             else if (isTraffic && isAdded && _before == '+' && EndsWithName().Match(before?.Value ?? "") is { Success: true } name && Check(name.Groups["name"].Value, text))
                 _wasSecret = true; // "/a?token=" + "x"
             else
-                _wasSecret = Check(_in.Compared ?? _in.Assigned, text);
+                _wasSecret = Check(_in.Compared ?? _in.Assigned, text) || (_in.Owner is not null && SecretValues.IsUnusualWord(text.Value) && Check(_in.Owner, text));
             _in.Last = null;
             _before = '"';
         }
@@ -264,6 +267,11 @@ internal static partial class SecretRedactor
                 _in.Assigned = name;
         }
 
+        /// <summary>The nearest name around a bracket that can be the one of a secret.</summary>
+        private string? OwnerOf(string? name) =>
+            !isTraffic || _before is not ('=' or ':' or '[' or ',') ? null
+            : name is not null && SecretNames.Of(name, isParameter: true) != NameKind.Ordinary ? name : _in.Owner;
+
         /// <param name="isValue">Whether the bracket holds only a text, as in <c>password={"x"}</c>.</param>
         private void Open(char c, bool isValue = false)
         {
@@ -291,7 +299,7 @@ internal static partial class SecretRedactor
             else if (c == '[')
             {
                 var isAttribute = _before is '\0' or '{' or '}' or ';' or '(' or ',' || (_before == ']' && _wasAttribute);
-                frame = new Frame { Open = c, Callee = _in.Last, IsAttribute = isAttribute, IsNew = _in.NewNext, Base = isTraffic && _before is '=' or ':' ? value : null };
+                frame = new Frame { Open = c, Callee = _in.Last, IsAttribute = isAttribute, IsNew = _in.NewNext, Base = isTraffic && _before is '=' or ':' ? value : null, Owner = OwnerOf(value) };
             }
             else
             {
@@ -302,6 +310,7 @@ internal static partial class SecretRedactor
                     Callee = _in.Last,
                     IsElement = _in.Open == '{' && _before is '{' or ',' or '\0',
                     Base = _before == ']' || isValue ? value : null,
+                    Owner = OwnerOf(value),
                     Switch = _in.SwitchNext,
                 };
                 _in.SwitchNext = null;
@@ -549,7 +558,7 @@ internal static partial class SecretRedactor
         var isStrong = words.Exists(StrongWords.Contains) || (words is [.., var owner, "token" or "tokens"] && TokenOwners.Contains(owner)) || HasSecretKey(words);
         if (!isStrong)
             return isTraffic
-                ? SecretValues.LooksRandom(value.TrimStart('/')) || (SecretValues.IsUnusualWord(value) && SecretNames.Of(value) == NameKind.Ordinary)
+                ? SecretValues.LooksRandom(value.TrimStart('/', '<', '>')) || (SecretValues.IsUnusualWord(value) && SecretNames.Of(value) == NameKind.Ordinary)
                 : SecretValues.LooksRandom(value) && SecretNames.Of(value) == NameKind.Ordinary;
         return !IsMessage(value);
     }

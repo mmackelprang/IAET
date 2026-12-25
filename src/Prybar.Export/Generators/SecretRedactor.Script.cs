@@ -93,14 +93,59 @@ internal static partial class SecretRedactor
         if (secrets.Count == 0)
             return script;
         var parts = ReadScript(script);
-        // In token = {type: 1}, an object follows. In password={"x"}, it is the value.
-        var kept = secrets.Where(s => !parts.IsClosing(script, s.Start - 1) && !parts.IsClosing(script, s.Start)
-            && !(script[s.Start] == '{' && parts.At(s.Start) is null && ObjectStart().IsMatch(script.AsSpan(s.Start, Math.Min(script.Length - s.Start, 200))))).ToList();
+        var kept = new List<(int Start, int End)>();
+        var isComplete = true;
+        foreach (var secret in secrets)
+        {
+            if (parts.IsClosing(script, secret.Start - 1) || parts.IsClosing(script, secret.Start))
+                isComplete = false;
+            else if (script[secret.Start] != '{' || parts.At(secret.Start) is not null || TextsOfObject(script, secret.Start, parts) is not { } texts)
+                kept.Add(secret);
+            else
+                (kept, isComplete) = ([.. kept, .. texts], false);
+        }
         // The search goes on after what it found. So behind something wrong, each text and comment is searched on its own.
-        if (kept.Count < secrets.Count)
+        if (!isComplete)
             kept.AddRange(parts.All.SelectMany(p => find(script[p.Start..p.End]).Select(s => (p.Start + s.Start, p.Start + s.End))));
         return Hide(script, kept);
     });
+
+    /// <summary>
+    /// The texts in the object that a secret name gets, as in <c>token = {live: "x", test: "y"}</c>. The object itself can
+    /// stay, so that the code can be read.
+    /// </summary>
+    /// <returns>Null when it is no object, has a longer number in it, or does not end soon. Then all of it is hidden.</returns>
+    private static List<(int Start, int End)>? TextsOfObject(string script, int start, ScriptParts parts)
+    {
+        var limit = Math.Min(script.Length, start + MaxExpression);
+        if (!ObjectStart().IsMatch(script.AsSpan(start, Math.Min(limit - start, 200))))
+            return null;
+        var texts = new List<(int Start, int End)>();
+        var depth = 0;
+        var digits = 0;
+        for (var i = start; i < limit; i++)
+        {
+            if (script[i] is '"' or '\'' or '`' && parts.At(i + 1) is { } text && text.Start == i + 1)
+            {
+                // A name before a colon is no value.
+                var next = text.End + 1;
+                while (next < limit && char.IsWhiteSpace(script[next]))
+                    next++;
+                if (next >= limit || script[next] != ':')
+                    texts.Add(text);
+                i = text.End;
+                digits = 0;
+                continue;
+            }
+            digits = char.IsAsciiDigit(script[i]) ? digits + 1 : 0;
+            if (digits >= 4)
+                return null;
+            depth += script[i] == '{' ? 1 : script[i] == '}' ? -1 : 0;
+            if (depth == 0)
+                return texts;
+        }
+        return null;
+    }
 
     /// <summary>
     /// Reads JavaScript in one pass. It is not a parser: whether <c>/</c> divides or begins a regular expression is
@@ -233,7 +278,7 @@ internal static partial class SecretRedactor
     }
 
     /// <summary>What can stand behind a text in a script.</summary>
-    [GeneratedRegex(@"^(?:$|[\s,;)\]}:?>[]|\+|\.[A-Za-z]|[!=]=|&&|\|\||</)", Options, TimeLimit)]
+    [GeneratedRegex(@"^(?:$|[\s,;)\]}:?[]|\+|\.[A-Za-z]|[!=]=|&&|\|\|)", Options, TimeLimit)]
     private static partial Regex AfterText();
 
     [GeneratedRegex(@"^\{\s{0,100}(?:$|\}|\.\.\.|[""'\[]|[\w$]{1,80}\s{0,5}[,:(])", Options, TimeLimit)]
@@ -248,5 +293,5 @@ internal static partial class SecretRedactor
     /// <summary>Limits how often the same signs are read when many of them could begin an expression.</summary>
     private const int MaxExpression = 2000;
 
-    private static readonly HashSet<string> WordsBeforeExpression = Set("return typeof case in of do else void delete throw new instanceof yield await");
+    private static readonly HashSet<string> WordsBeforeExpression = Set("import from return typeof case in of do else void delete throw new instanceof yield await");
 }
