@@ -52,6 +52,9 @@ public sealed record NativeAnalysisOptions
     /// <summary>Ghidra language id override (e.g. <c>ARM:LE:32:v8</c>) when auto-detection picks the wrong processor.</summary>
     public string? GhidraLanguageId { get; init; }
 
+    /// <summary>The debug file (PDB) of the program, as <see cref="DebugFiles.ProvideAsync"/> returns it; null for none.</summary>
+    public string? DebugFilePath { get; init; }
+
     /// <summary>Wall-clock budget for one headless Ghidra run.</summary>
     public TimeSpan GhidraTimeout { get; init; } = TimeSpan.FromMinutes(30);
 }
@@ -206,10 +209,11 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection, bytes, options, providers, evidence, unknowns, limitations);
+        var debugFile = detection.Format == BinaryFormat.Pe ? await RecordedDebugFile.ReadAsync(bytes, options.DebugFilePath, ct).ConfigureAwait(false) : null;
+        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection, bytes, debugFile, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
         var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
-            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, .. run.EnginePaths]);
+            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, options.DebugFilePath, .. run.EnginePaths]);
 
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
@@ -251,6 +255,7 @@ public static class NativeBinaryAnalyzer
             StringCount = strings.Count,
             Functions = run.Functions,
             FunctionTotal = run.FunctionTotal,
+            DebugFile = run.DebugFile ?? (detection.Format == BinaryFormat.Pe ? new DebugFileInfo(string.Empty, DebugFileState.NotRecorded, null) : null),
             Providers = providers,
             Evidence = evidence,
             Unknowns = unknowns,

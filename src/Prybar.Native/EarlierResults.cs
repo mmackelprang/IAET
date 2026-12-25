@@ -75,6 +75,8 @@ public static class EarlierResults
             {
                 Functions = earlier.Functions,
                 FunctionTotal = earlier.FunctionTotal,
+                // It says where the names of these functions are from. Older knowledge has no such entry.
+                DebugFile = earlier.DebugFile ?? fresh.DebugFile,
                 // The question an engine failure raises is answered by the functions that were kept.
                 Unknowns = fresh.Unknowns.Where(u => u.Source != "decompiler" && !EngineProviders.Contains(u.Source, StringComparer.Ordinal)).ToList(),
             };
@@ -119,7 +121,8 @@ public static class EarlierResults
         var kept = functions.Count(f => f.Pseudocode is not null);
         if (kept == 0)
             return fresh;
-        var note = $"The pseudocode of {kept} of {functions.Count} functions is from an earlier run on the same bytes; the last run did not ask for it.";
+        var note = $"The pseudocode of {kept} of {functions.Count} functions is from an earlier run on the same bytes; the last run did not ask for it."
+            + (UsedDebugFile(earlier) == UsedDebugFile(fresh) ? string.Empty : " Names in it can differ, because only one of the two runs used the debug file.");
         return fresh with
         {
             Functions = functions,
@@ -127,6 +130,7 @@ public static class EarlierResults
             Evidence = fresh.Evidence.Select(e => e with { Limitations = Replace(e.Limitations) }).ToList(),
         };
 
+        static bool UsedDebugFile(NativeBinaryInfo info) => info.DebugFile?.State == DebugFileState.Used;
         static string Label(string name) => name == "ghidra" ? "Ghidra" : name;
         List<string> Replace(IReadOnlyList<string> limitations) => limitations.Select(l => l == EngineRun.NoPseudocode ? note : l).ToList();
     }

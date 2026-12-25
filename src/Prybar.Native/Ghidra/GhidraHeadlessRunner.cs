@@ -21,8 +21,15 @@ public sealed record GhidraRunOptions
     /// <summary>Optional Ghidra language id (e.g. <c>ARM:LE:32:v8</c>) when auto-detection picks the wrong processor.</summary>
     public string? LanguageId { get; init; }
 
+    /// <summary>The program's debug file (PDB). Ghidra gets a copy under the name recorded in the program.</summary>
+    public string? DebugFilePath { get; init; }
+
+    /// <summary>The content of the file at <see cref="DebugFilePath"/>, which must be given with it.</summary>
+    public string? DebugFileSha256 { get; init; }
+
     public string ParameterKey() => string.Create(CultureInfo.InvariantCulture,
-        $"decompile={Decompile};maxFunctions={MaxFunctions};maxPseudocodeChars={MaxPseudocodeChars};lang={LanguageId}");
+        $"decompile={Decompile};maxFunctions={MaxFunctions};maxPseudocodeChars={MaxPseudocodeChars};lang={LanguageId}")
+        + (DebugFilePath is null ? string.Empty : $";pdb={DebugFileSha256 ?? throw new InvalidOperationException($"{nameof(DebugFileSha256)} is missing.")}");
 }
 
 public sealed record GhidraRunResult
@@ -34,6 +41,9 @@ public sealed record GhidraRunResult
 
     public long DurationMs { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>The debug file could not be copied or was changed in the meantime, so Ghidra was not started.</summary>
+    public bool DebugFileFailed { get; init; }
 }
 
 /// <summary>
@@ -136,6 +146,8 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             File.Copy(binaryPath, program);
             // A read-only copy could not be deleted on Windows.
             File.SetAttributes(program, FileAttributes.Normal);
+            if (options.DebugFilePath is { } debugFile && !await TryCopyDebugFileAsync(debugFile, options.DebugFileSha256, program, ct).ConfigureAwait(false))
+                return Failed("The debug file could not be copied.") with { DebugFileFailed = true };
             await MaterializeScriptAsync(scriptDir, ct).ConfigureAwait(false);
 
             var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, scriptDir, export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
@@ -164,6 +176,27 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         }
 
         GhidraRunResult Failed(string message) => new() { Success = false, DurationMs = sw.ElapsedMilliseconds, ErrorMessage = message };
+    }
+
+    /// <summary>
+    /// Puts the debug file beside the program under the name that the program gives it, where Ghidra finds it. False when
+    /// that failed, or when the content is not the one that the result will be stored for.
+    /// </summary>
+    private static async Task<bool> TryCopyDebugFileAsync(string debugFile, string? sha256, string program, CancellationToken ct)
+    {
+        if (DebugFiles.NameOf(DebugFiles.RecordedPath(program)) is not { } name)
+            return true;
+        var copy = Path.Combine(Path.GetDirectoryName(program)!, name);
+        try
+        {
+            File.Copy(debugFile, copy);
+            File.SetAttributes(copy, FileAttributes.Normal);
+            return await NativeAnalysisCache.HashFileAsync(copy, ct).ConfigureAwait(false) == sha256;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Runs the launcher to its end. The exit code is null when the time limit was reached.</summary>

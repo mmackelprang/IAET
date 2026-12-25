@@ -18,6 +18,12 @@ internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<Na
         .Select(b => new Copy(b.Path[Folder.Length..], b.SourcePath, b.Sha256) { IsShared = b.IsSharedCopy })
         .ToList();
 
+    /// <summary>The folder of the file that was given for a copy, by the full path of the copy.</summary>
+    private readonly Dictionary<string, string?> _folders = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The folder that a copy was made from in this run; null for a file that was in the project before.</summary>
+    public string? SourceFolderOf(string copy) => _folders.GetValueOrDefault(copy);
+
     /// <summary>True for a file that already is in the project's folder.</summary>
     public bool IsOwn(FileInfo file) => Path.GetRelativePath(_directory, file.FullName) == file.Name;
 
@@ -67,6 +73,7 @@ internal sealed class NativeBinaryCopies(string projectDirectory, IEnumerable<Na
 
         copy.Sha256 = sha;
         copy.IsUsed = true;
+        _folders.TryAdd(Path.Combine(_directory, copy.Name), file.DirectoryName);
         return (Path.Combine(_directory, copy.Name), copy.Name.Equals(file.Name, StringComparison.OrdinalIgnoreCase)
             ? null
             : $"{file.FullName} is stored as {copy.Name}, because another file named {file.Name} is already in the project.");

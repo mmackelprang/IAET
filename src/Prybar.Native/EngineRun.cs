@@ -16,6 +16,7 @@ internal sealed class EngineRun(
     string sha,
     BinaryDetection detection,
     byte[] image,
+    RecordedDebugFile? debugFile,
     NativeAnalysisOptions options,
     List<string> providers,
     List<Evidence> evidence,
@@ -33,6 +34,10 @@ internal sealed class EngineRun(
     private bool _tablesTried;
     private bool _zwordStoodIn;
     private IReadOnlySet<ulong> _starts = new HashSet<ulong>();
+    private RecordedDebugFile? _debugFile = debugFile;
+
+    /// <summary>Whether Ghidra loaded a debug file; null as long as there are no functions from Ghidra.</summary>
+    private bool? _debugFileLoaded;
 
     /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
     private bool _foundNothing;
@@ -41,6 +46,9 @@ internal sealed class EngineRun(
     public IReadOnlyList<NativeFunction> Functions { get; private set; } = [];
 
     public int? FunctionTotal { get; private set; }
+
+    /// <summary>Null when the program names no debug file.</summary>
+    public DebugFileInfo? DebugFile => _debugFile?.InfoFor(_debugFileLoaded);
 
     /// <summary>PE or Mach-O tables read by zword; null when none could be read.</summary>
     public ZwordTables? Tables { get; private set; }
@@ -425,6 +433,8 @@ internal sealed class EngineRun(
         found.Add("Callers and callees are not stored for zword; `prybar native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
         if (!options.Decompile)
             found.Add(NoPseudocode);
+        if (_debugFile?.NoteFor(null) is { } note)
+            found.Add(note);
 
         // Everything a reader must know about the functions goes into the evidence too, because that is what a later run keeps.
         string[] general = [.. _zwordNotes, "Static analysis; function starts, types and call arguments are inferred, also where the status is complete", "Referenced strings are those zword resolved in the pseudocode; others can be missing"];
@@ -465,6 +475,9 @@ internal sealed class EngineRun(
         Functions = ghidra.Export.Functions;
         FunctionTotal = ghidra.Export.FunctionCount;
         MarkExports(ghidra.Export.Starts);
+        _debugFileLoaded = ghidra.Export.DebugFileLoaded;
+        if (_debugFile?.NoteFor(_debugFileLoaded) is { } note)
+            limitations.Add(note);
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
         if (ghidra.Export.Truncated)
@@ -488,6 +501,9 @@ internal sealed class EngineRun(
             list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}; library code and stubs are left out first"));
         if (!options.Decompile)
             list.Add(NoPseudocode);
+        // A later run that keeps these functions finds the statement here.
+        if (_debugFile?.NoteFor(export.DebugFileLoaded) is { } note)
+            list.Add(note);
         if (fromCache)
             list.Add("Served from snapshot cache (same bytes, options and script version)");
         return list;
@@ -504,6 +520,8 @@ internal sealed class EngineRun(
             MaxFunctions = options.MaxFunctions,
             LanguageId = options.GhidraLanguageId,
             ProcessTimeout = options.GhidraTimeout,
+            DebugFilePath = _debugFile?.Sha256 is null ? null : _debugFile.Path,
+            DebugFileSha256 = _debugFile?.Sha256,
         };
         var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, runOptions.ParameterKey());
 
@@ -522,6 +540,12 @@ internal sealed class EngineRun(
 
         var runner = new GhidraHeadlessRunner(launcher);
         var result = await runner.RunAsync(binaryPath, Path.Combine(_workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
+        if (result.DebugFileFailed)
+        {
+            // Ghidra was not started yet, and the program can be analyzed without the debug file.
+            _debugFile = _debugFile!.Unreadable();
+            return await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
+        }
         if (!result.Success || result.ExportJson is not { } json)
             return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error");
 

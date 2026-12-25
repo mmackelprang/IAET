@@ -63,7 +63,7 @@ public sealed class RunDirectoryTests : IDisposable
     }
 
     /// <summary>A junction on Windows, because a symbolic link needs special rights there.</summary>
-    private static void Link(string link, string target)
+    internal static void Link(string link, string target)
     {
         if (!OperatingSystem.IsWindows())
         {

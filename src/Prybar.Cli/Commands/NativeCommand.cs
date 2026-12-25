@@ -235,9 +235,16 @@ internal static class NativeCommand
                         var forDotNet = app is null ? dotNet : program is null ? dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }
                             : dotNet with { ReferenceDirectory = references?.FullPath, NoReferencesReason = NativeProgram.NoReferences };
                         // On another thread, because parts of the analysis do not wait for anything, and finished files are saved meanwhile.
-                        var analysis = Task.Run(() => file is null
-                            ? NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct)
-                            : AppFileAnalyzer.AnalyzeAsync(path, rel, file, options, forDotNet, ct), ct);
+                        var analysis = Task.Run(async () =>
+                        {
+                            var forNative = file is { Kind: not AppFileKind.Native } ? options : options with
+                            {
+                                DebugFilePath = await DebugFiles.ProvideAsync(path, app is null ? copies.SourceFolderOf(path) : app.SourceDirectoryOf(path), nativeDir, ct).ConfigureAwait(false),
+                            };
+                            return file is null
+                                ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, forNative, ct).ConfigureAwait(false)
+                                : await AppFileAnalyzer.AnalyzeAsync(path, rel, file, forNative, forDotNet, ct).ConfigureAwait(false);
+                        }, ct);
                         info = await results.WhileAsync(analysis, ct).ConfigureAwait(false);
                         var analyzed = info;
                         info = copies.Describe(EarlierResults.Keep(before, info));

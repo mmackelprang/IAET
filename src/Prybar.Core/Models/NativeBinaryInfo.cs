@@ -133,6 +133,28 @@ public sealed record NativeFunction
     public string? SourceFile { get; init; }
 }
 
+/// <summary>What became of the debug file (PDB) that a Windows program names.</summary>
+public enum DebugFileState
+{
+    /// <summary>The program names none, or none with a plain file name.</summary>
+    NotRecorded,
+    NotFound,
+
+    /// <summary>Ghidra did not load it, because it belongs to another build or is damaged.</summary>
+    Refused,
+
+    /// <summary>Function names, types and source files are from it.</summary>
+    Used,
+
+    /// <summary>It was found, but it could not be read, or the functions are not from Ghidra.</summary>
+    NotUsed,
+}
+
+/// <param name="Name">The file name only: the recorded folder can hold the name of a person. Empty when none is recorded.</param>
+/// <param name="State">What became of it.</param>
+/// <param name="Sha256">The content of the file that was found; null when there is none or it could not be read.</param>
+public sealed record DebugFileInfo(string Name, DebugFileState State, string? Sha256);
+
 /// <summary>
 /// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob), and
 /// about the other application files that <see cref="Kind"/> names.
@@ -176,6 +198,9 @@ public sealed record NativeBinaryInfo
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
     public int? FunctionTotal { get; init; }
+
+    /// <summary>The debug file that belongs to <see cref="Functions"/>; null for a file that is no Windows program.</summary>
+    public DebugFileInfo? DebugFile { get; init; }
 
     /// <summary>Types of a .NET file, compiler-generated ones left out.</summary>
     public IReadOnlyList<CodeType> Types { get; init; } = [];
