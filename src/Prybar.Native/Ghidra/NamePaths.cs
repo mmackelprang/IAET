@@ -34,7 +34,7 @@ internal sealed partial class NamePaths
     {
         foreach (var name in names)
         {
-            Cut(name, NotInPath, path =>
+            Cut(name, isCode: false, path =>
             {
                 var file = FileName(path);
                 var printed = Printed(path);
@@ -51,8 +51,8 @@ internal sealed partial class NamePaths
         }
     }
 
-    /// <summary>For a name, a signature or a comment, where the path stands as clang wrote it.</summary>
-    public static string CutName(string name) => Cut(name, NotInPath, FileName, LengthInName);
+    /// <summary>For a name or a signature, where the path stands as clang wrote it.</summary>
+    public static string CutName(string name) => Cut(name, isCode: false, FileName, LengthInName);
 
     /// <summary>For a signature. What follows the name in it would hide that the name ends in a path.</summary>
     public static string CutSignature(string signature, string name)
@@ -66,9 +66,11 @@ internal sealed partial class NamePaths
     /// known names are looked up. It leaves the class before that name as it is. Texts of the program stay as they are.
     /// </summary>
     public string CutCode(string code) => !Mark().IsMatch(code) ? code
-        : new PseudocodeLiterals(code).ChangeAllButLiterals((part, isComment) => isComment ? CutName(part) : Cut(part, NotInCodePath, FileNameInCode, LengthInCode));
+        : new PseudocodeLiterals(code).ChangeAllButLiterals((part, isComment) => isComment
+            ? Cut(part, isCode: false, FileName, (_, _) => 0) // A comment can say anything, so only a line and a column show a path.
+            : Cut(part, isCode: true, FileNameInCode, LengthInCode));
 
-    private static string Cut(string text, SearchValues<char> notInPath, Func<string, string> shorten, PathWithoutEnd withoutEnd)
+    private static string Cut(string text, bool isCode, Func<string, string> shorten, PathWithoutEnd withoutEnd)
     {
         var result = new StringBuilder(text.Length);
         var done = 0;
@@ -76,8 +78,10 @@ internal sealed partial class NamePaths
         {
             var start = mark.Index + mark.Length;
             mark = mark.NextMatch();
+            if (isCode && text[start - 1] != '_')
+                continue; // A name in code has no space: this is a variable, and a slash after it divides.
             var rest = text.AsSpan(start, (mark.Success ? mark.Index : text.Length) - start);
-            if (rest.IndexOfAny(notInPath) is var end and >= 0)
+            if (rest.IndexOfAny(isCode ? NotInCodePath : NotInPath) is var end and >= 0)
                 rest = rest[..end];
             var length = LineAndColumn(rest);
             var hasEnd = length > 0;
