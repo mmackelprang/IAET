@@ -73,7 +73,7 @@ prybar --version
 | **Android HCI log** | Android device | — | Bluetooth HCI snoop log capture | Enable in Developer Options → "Enable Bluetooth HCI snoop log" |
 | **Java runtime** (for jadx) | **JDK 11+** | 11+ | Required by jadx | `brew install openjdk@11` / download from [adoptium.net](https://adoptium.net) |
 | **Native code decompilation** | **zword** (optional, third-party) | 0.2.4 (tested) | PE/Mach-O imports and exports, functions and pseudocode for `prybar native analyze` | [github.com/sai2fast/zword/releases](https://github.com/sai2fast/zword/releases); put it on `PATH` or set `PRYBAR_ZWORD_PATH`. No Java needed. Other versions run with a warning |
-| **Native code decompilation** | **Ghidra** (optional) | 11+ | Functions, call graphs and pseudocode for `prybar native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR`. Ghidra 12.2 needs JDK 25; 12.1.4 (tested) needs JDK 21. Static ELF/strings analysis works without it |
+| **Native code decompilation** | **Ghidra** (optional) | 11.3+ | Functions, call graphs and pseudocode for `prybar native analyze` | [github.com/NationalSecurityAgency/ghidra/releases](https://github.com/NationalSecurityAgency/ghidra/releases); set `GHIDRA_INSTALL_DIR`. Ghidra needs a JDK of its own version: 12.1.4 (tested) needs JDK 21, 12.2 needs JDK 25. Set `JAVA_HOME` to it, or put it first on `PATH`. Static ELF/strings analysis works without it |
 | **.NET source** | **ilspycmd** (optional, third-party, the command line of ILSpy) | 9.1.0 (tested) | C# source and HTTP calls of .NET files, and unpacking single-file .NET programs, for `prybar native analyze` with `--app` or `--program`. A specification (`prybar spec`) has no rules without it | `dotnet tool install --global ilspycmd`; or set `PRYBAR_ILSPY_PATH`. Types, P/Invoke calls and texts are read without it |
 | **Electron applications** | none | | `prybar native analyze --app` reads `app.asar` and `resources/app` itself | Nothing to install |
 
@@ -392,7 +392,7 @@ prybar native analyze --project my-app                # best ABI per library, au
 prybar native analyze --project my-app --decompile    # add pseudocode (needs zword or Ghidra)
 ```
 
-Without zword or Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With zword (used first) or Ghidra, functions, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`. Ghidra also stores callers and callees; with zword, `prybar native function` asks for them one function at a time.
+Without zword or Ghidra, the static providers still produce: binary format and architecture, needed libraries, imported/exported symbols, **JNI bindings** (`Java_com_example_Foo_bar` decoded to `com.example.Foo.bar`, so each native entry point is tied to the Java method that calls it), URL literals, BLE UUIDs, and library fingerprints (OpenSSL, BoringSSL, mbedTLS, protobuf, Flutter, React Native, Unity, ...). With zword (used first for these libraries) or Ghidra, functions, referenced strings and pseudocode are added and cached by binary hash under `native/work/cache/`. Ghidra also stores callers and callees; with zword, `prybar native function` asks for them one function at a time.
 
 Results go to `knowledge/native-binaries.json`; open questions (no decompiler, failed import, dynamically registered natives) go to `knowledge/unknowns.json`; a Java ↔ native diagram is written to `output/diagrams/jni-bridge.mmd`.
 
@@ -633,7 +633,7 @@ prybar project rerun --name my-target
 
 ## Use Case 5: Documenting a Windows Application
 
-Start with a folder of program files and end with a document that says what the application is made of. This needs [zword](https://github.com/sai2fast/zword) for the import and export tables, and [ilspycmd](https://github.com/icsharpcode/ILSpy) for the source of .NET files. `prybar doctor` shows whether they are installed. The files are copied into the project and are never run.
+Start with a folder of program files and end with a document that says what the application is made of. This needs [zword](https://github.com/sai2fast/zword) for the import and export tables, and [ilspycmd](https://github.com/icsharpcode/ILSpy) for the source of .NET files. For 32-bit programs in C or C++, install [Ghidra](https://github.com/NationalSecurityAgency/ghidra/releases) too: its code for them is better. `prybar doctor` shows whether they are installed. The files are copied into the project and are never run.
 
 ### Step 1: Create a Project
 
@@ -709,6 +709,12 @@ prybar native function --project sdr --name rtlsdr_set_center_freq
 
 `search` looks in the stored names, addresses and texts, and in the C# source. Lines that start with `Incomplete` say what it could not search, such as packed libraries that were not read.
 
+`function` takes a name with or without its class or namespace, such as `apply` or `Shop::Orders::apply`. When several functions have the name, it lists them with their addresses. Pass one of these addresses as the name:
+
+```bash
+prybar native function --project sdr --name 0x00401000 --binary shop.exe
+```
+
 `explore` needs no capture database for this. Open `http://localhost:9200/dashboard`, choose the project and open the **Native** tab. Select a file, search its functions, and select a function to read its pseudocode.
 
 ### Step 5: Generate a Client Prompt (Optional)
@@ -719,12 +725,126 @@ prybar export smart-client-prompt --project sdr
 
 The native part of the prompt is at most 40,000 characters. It ends with a list of what was left out.
 
+### Programs in C and C++: Use the Debug File
+
+A C or C++ program does not hold the names of its functions. When Visual C++ builds a program, it can write them to a second file, the debug file (PDB), and the program remembers the name and folder of that file. With the debug file, Ghidra gives functions their real names, and knows types and source files. Without it, most names are made up, such as `FUN_00401000`.
+
+Only Ghidra uses debug files; zword does not. For a 32-bit Windows program Prybar uses Ghidra by itself if it is installed. For a 64-bit one, you need `--engine ghidra`, see [Analyze the Program](#analyze-the-program).
+
+#### Set Up Ghidra
+
+1. Install Ghidra 11.3 or later and the JDK that this version needs. The links and the versions are in the row "Native code decompilation, Ghidra" under [Check the installation](#check-the-installation).
+2. Tell Prybar and Ghidra where they are. On Windows, with your own folders:
+
+   ```powershell
+   setx GHIDRA_INSTALL_DIR "C:\tools\ghidra"
+   setx JAVA_HOME "C:\tools\jdk"
+   ```
+
+   Then open a new terminal, because `setx` does not change the open one. On Linux and macOS, use `export` in the profile of your shell instead. Other Java programs, such as jadx, use `JAVA_HOME` too. `JAVA_HOME` also counts when `PATH` leads to an older Java. Without `JAVA_HOME`, the JDK must come first on `PATH`.
+3. Check it:
+
+   ```bash
+   prybar doctor
+   ```
+
+   The line `ghidra` must say `OK`; it says `MISSING` also for a version before 11.3. Its note names the JDK that Ghidra needs, but `doctor` does not check whether you have it. You notice a missing or wrong JDK only in the analysis: the output then has a limitation that starts with `Ghidra run failed` and ends with `Failed to find a supported JDK`, or says that the `java` command could not be found. Correct `JAVA_HOME` then and run the analysis again.
+
+zword is not needed for the names. But only zword reads the import and export tables, which say what the program uses from other libraries. Prybar uses it if it is installed, except with `--engine ghidra`.
+
+#### Analyze the Program
+
+1. Create a project, if you have none for this program, and analyze the program. Name the original file and not a copy of it, so that Prybar can look beside it:
+
+   ```bash
+   prybar project create --name shop --url file://shop --target-type desktop
+   prybar native analyze --project shop --binary D:/tools/Shop.exe --decompile
+   ```
+
+   For a 64-bit program, this uses zword. Run it a second time with `--engine ghidra`:
+
+   ```bash
+   prybar native analyze --project shop --binary D:/tools/Shop.exe --decompile --engine ghidra
+   ```
+
+   Keep this order. The second run takes the functions from Ghidra and keeps the import and export tables of the first one. The output says `64-bit` or `32-bit` behind the name of the processor.
+
+2. Read what the output says about the debug file:
+
+   | Output | Meaning | What to do |
+   |---|---|---|
+   | `debug file: Shop.pdb, used for names, types and source files` | Ghidra loaded it | Nothing |
+   | `The program names a debug file (Shop.pdb) that was not found` | It is in none of the places below | Go on with step 3 |
+   | `... could not be loaded by Ghidra, because it belongs to another build or is damaged` | Every build has a debug file of its own, also when the source is the same | Look for the one that was made together with this program |
+   | `... was found, but only Ghidra can use it` | The functions are from zword | Run the command again with `--engine ghidra` |
+   | `... was found, but Ghidra failed, and only Ghidra can use it` | zword found the functions instead | Read the limitation that starts with `Ghidra run failed`; it gives the reason |
+   | `Ghidra gives better code for 32-bit programs, but it was not found` | zword found the functions instead. It uses no debug file | [Set up Ghidra](#set-up-ghidra) |
+   | `... could not be read` | It was found, but another program has it open, or you may not read it. Ghidra analyzed the program without it | Close the other program or change the permission |
+   | `... is larger than 2 GB` | Prybar does not use files of this size. Ghidra analyzed the program without it | Nothing. Go on without it |
+   | `... is a debug file of .NET, which Ghidra cannot read` | The file has the right name, but belongs to the .NET part of the program | Look for another file of this name, made by the C++ compiler. If there is none, go on without it |
+   | `... made Ghidra fail` | Ghidra failed with it and analyzed the program without it | Get a good copy, and see [Time limit of Ghidra](#prybar-native) |
+   | `... was found since. These functions were made without it` | Functions of an earlier run were kept, because the last run had none or poorer ones | Read the other limitations: they say why. Then run the command again |
+   | `Ghidra run failed` or `No decompiler ran`, and nothing about a debug file | No functions were found, so nothing is said about the debug file | [Set up Ghidra](#set-up-ghidra) |
+   | Nothing about a debug file, but functions were found | The program names none, or not by a plain file name that ends in `.pdb`, or it is the starter of a .NET program | Nothing. The names stay made up |
+
+3. If it was not found, look for a file with exactly this name, for example in the `Release` or `Debug` folder of the old project, in a backup or on the computer that built the program. Put it beside the program, under the same name.
+4. Run `prybar native analyze` from step 1 again, for a 64-bit program the one with `--engine ghidra`. An earlier result is not served from the cache, because the debug file is new.
+
+Prybar looks in this order:
+
+1. a copy in the project that Ghidra has loaded for the same program before
+2. the folder of the program
+3. the folder that the program names, if it is on a fixed drive of this computer, such as `C:`. A USB stick or a network drive does not count. Nothing is opened over the network because of a path in a program, and links on the way are not followed
+4. any other copy in the project, the newest first
+
+The entry that Visual C++ 6 and older versions write is read too. Whether Ghidra can load the old PDB files themselves was not tried.
+
+When Ghidra is the engine, a debug file that was found is copied to `native/debug-files/` in the project, so later runs do not need the original. An empty file named `loaded` beside a copy marks it as one that Ghidra has loaded. These copies can be large, up to 2 GB each, and nothing deletes them. You can delete the folder `native/debug-files/` yourself. The next run copies the file again if it is still in one of the other places. Do the same when Prybar should take the file beside the program instead of its older copy.
+
+### Which Functions Are the Program's Own
+
+Much of the code in a C++ program is not from its author: the compiler builds in parts of its library. When Ghidra did the analysis, Prybar says for each function whose code it seems to be:
+
+```
+  Functions:   120 (9 own, 80 library, 31 unknown)
+               25 of the unknown ones are stubs, which only jump to another function
+```
+
+| Origin | Meaning |
+|---|---|
+| own | The debug file names a source file that is not in a folder of the compiler or of an SDK. It can still be a library of someone else that was built together with the program |
+| library | Its source file is in such a folder, for example `VC\include` or `Windows Kits`; or, without a source file, Ghidra recognized the code of a known library function, or the name begins with `std::` or `_RTC_` |
+| unknown | Nothing shows which of the two it is |
+
+"Unknown" is an honest answer and no error. Without a debug file, only some library functions are recognized, and all others are unknown, the program's own code included. With one, stubs and parts of the runtime are often unknown.
+
+"Library" means "probably not what the program is about". It is no proof: in an optimized build, the compiler can put the program's own code into a library function, for example the comparison that was passed to `std::sort`.
+
+Sometimes only the number is shown. zword does not say whose code a function is: use `--engine ghidra` to get it. Results of an older Prybar do not have it either: run the analysis again. With several files, a line below the counts says how many functions are in files without it.
+
+The report shows the program's own functions first and only counts library functions. `prybar native function` shows the origin with the full name, the signature and the source file:
+
+```
+## apply @ 0x00401000  (Shop.exe, 212 bytes)
+Full name: Shop::Orders::apply
+Signature: int apply(Orders * this, int param_1)
+Source file: orders.cpp
+Origin: own code (its source file is not one of the compiler or an SDK; it can be of another library that was built in)
+```
+
+- The signature is partly inferred. Names like `param_1` are Ghidra's, and `undefined` stands for a type that it does not know.
+- `name made up by the engine` stands behind the name when nothing names the function. Such a name says nothing about its purpose. Look for functions by the texts that they use instead: `prybar native search`.
+- In a debug build, calls often go through a stub with the same name. Prybar shows the function itself, names its stubs and says who calls them. When a stub can also belong to another function of the same name, Prybar names it without its callers. Pass the address of the stub to see them.
+- The Native tab of the dashboard and the client prompt do not show origin, signature and source file yet.
+
+**Do not share the project folder.** For the source of a function, results hold only the name of the file, never its folder. But a text inside the program can be a path, the cache in `native/work/cache/` can hold the full source paths, `knowledge/` holds the path of the program on your computer, and the copy of the debug file has them too. Such a path can name a person or a customer. To pass on results, export the report and read it first.
+
 ### Reading the Results
 
 `analyze` prints what it found and what it could not establish:
 
 ```
-Engine: zword (C:\Users\me\bin\zword.exe)
+Engine: zword (C:\Users\me\bin\zword.exe); for 32-bit Windows programs Ghidra (C:\ghidra\support\analyzeHeadless.bat)
   Pe x86_64 64-bit | imports 57, exports 34, JNI 0, URLs 1, BLE UUIDs 0, libs libusb
   zword: 204 functions with pseudocode
   limitation: 64 of 204 functions were decompiled only partially (status partial).
@@ -732,7 +852,7 @@ Engine: zword (C:\Users\me\bin\zword.exe)
 
 `function` prints callers, callees, strings and pseudocode, and names the engine behind each answer. Read the limitations before you conclude that something is absent:
 
-- Function lists from stripped files are inferred, and some entries are split-off parts of another function.
+- Function lists from files without a debug file are inferred, and some entries are split-off parts of another function.
 - Referenced strings are the ones zword resolved in the pseudocode. A few can be missing.
 - Calls through pointers are not followed, so "none found" does not mean "never called".
 - A .NET file is read as .NET only with `--app`. With `--binary`, you see only its native start-up stub.
@@ -1247,7 +1367,7 @@ prybar native analyze  --project <name> [--binary <path>]... [--app <folder>] [-
                      [--ghidra-path <dir>] [--decompile] [--max-functions <n>] [--no-ghidra] [--no-cache]
                      [--language <ghidra-lang-id>] [--ghidra-timeout <minutes>]
 prybar native search   --project <name> --query <text> [--limit <n>]
-prybar native function --project <name> --name <function|0xaddress> [--binary <file>] [--zword-path <path>] [--zword-timeout <minutes>]
+prybar native function --project <name> --name <name|full name|0xaddress> [--binary <file>] [--zword-path <path>] [--zword-timeout <minutes>]
 ```
 
 `analyze` auto-discovers `lib/<abi>/*.so` under the project's `apk/` directory (one ABI per library, preferring arm64-v8a) unless `--binary` is given; explicit binaries are copied to `native/binaries/`.
@@ -1277,6 +1397,16 @@ Each `--binary` file has one copy and one entry in the project:
 
 If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
 
+Functions from Ghidra also stay when a later run over the same bytes has poorer ones, unless they are from an analysis that reached its time limit. A limitation then gives the reason, and the new import and export tables are used. This is so when
+
+- Ghidra fails or is not found later, and zword stands in for it for a 32-bit Windows program
+- the earlier run used the debug file and the later one did not
+- Ghidra finished its analysis earlier and ran out of time later
+
+They are replaced when you pass `--engine zword` or `--no-ghidra`, except by a run that finds no functions. They are also replaced when you ask for code with `--decompile` and they have none.
+
+When a run without `--decompile` changes the engine, the pseudocode of the earlier engine is removed, and a limitation says so.
+
 Results are saved while a run goes on. If a run is stopped or still going on, also one over single files or an APK, the report, the prompt, the exports and the dashboard say that it is not finished. They say how many files were not reached and how many of those have results of an earlier run. The remark goes away when a later run has analyzed these files.
 
 Several runs can work on one project at the same time. They take turns when they save their results. When a save fails, for example because another program has a file open, Prybar prints a warning, keeps the results and tries again with the next save. The last save waits up to 30 seconds; if it fails too, the run ends with exit code 1 and names the file and the cause. Only one `--app` or `--program` run can work on a project at a time; a second one stops at once.
@@ -1290,16 +1420,27 @@ Paths on your computer, such as the one of zword, are printed on the console but
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
+| `auto`, 32-bit Windows (x86) program | Ghidra if found, because its code for these programs is better: zword leaves out many arguments of calls. This takes longer, about half a minute for a small program. zword, if found, reads the import and export tables. If Ghidra fails or finds no functions, zword looks for them, and the reason is listed as a limitation. Without Ghidra, zword is used, and a limitation says so. A .NET file given with `--binary` does not count as such a program |
 | `zword`, `ghidra` | Only that engine. If it is not found, Prybar prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
 | `none` | Static analysis only. No external tool runs, so .NET files are read without ilspycmd |
 
-`--no-ghidra` means Ghidra is never used, also not as the fallback. A `--zword-path` that does not exist is an error too. A `PRYBAR_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
+`--no-ghidra` means Ghidra is never used, not for 32-bit programs and not as the fallback. `--zword-path` only says where zword is; to use zword for 32-bit programs too, pass `--engine zword`. A `--zword-path` that does not exist is an error too. A `PRYBAR_ZWORD_PATH` without zword gives a warning, and `PATH` is searched instead.
 
 Zword is located via `--zword-path`, `PRYBAR_ZWORD_PATH` (file or folder) or PATH. Its store is `native/work/zword-store/<version>/`. The exported sweep is cached, so later runs with other options are quick; `--no-cache` analyzes again in an empty temporary store, which is deleted afterwards, and leaves the cache as it was. `--zword-timeout` (default 10 minutes) limits each zword command. Large files need more: zword 0.2.4 analyzed a 42 MB program with 87,000 functions in about 2 minutes, but writing the result file was not finished after 10 minutes and would have taken an estimated 25 to 40. Repeating a run that was cut off does not help, because the file is written from the start, so pass for example `--zword-timeout 60`. Without the list, `native function` can still be asked for single functions. `function` prints stored data and asks zword for the parts that are not stored. Without zword it prints what is stored and says what is missing. Callees marked "from the pseudocode" are calls that zword's own list does not have. For the name of a .NET type, `function` names its C# source file. `search` looks only at stored data and names each binary whose data is incomplete. Both hide credentials as an export does, and say when they hid something; the stored files are not changed. In code, a text counts as a credential when it is assigned to, compared with or passed next to a name such as `password` or `apiKey`. Texts that only describe one, such as `passwordLabel = "Password:"`, stay.
 
 Ilspycmd is located via `--ilspy-path`, `PRYBAR_ILSPY_PATH` (file or folder) or PATH, and `--app` and `--program` use it. An `--ilspy-path` that does not exist is an error with exit code 1; the files are still read without source. `--ilspy-timeout` (default 10 minutes) limits each command. Prybar tells ilspycmd not to look for updates, so it does not contact a server. A version that refuses this option runs without it. It can write at most 1 GB or 100,000 files. The source stays in `native/source/<file>/`, and later runs over the same bytes use it again; `--no-cache` makes it again. That is also the way to better source when a limitation says that ILSpy did not look at the other files. So does a higher `--max-packed` for a packed program with more libraries. The source of files that changed or are gone is deleted when a run finishes. An assembly that refers to another one by a path is not given to ILSpy. If you kill Prybar instead of stopping it with Ctrl+C, a running ilspycmd goes on until it is done; the next run deletes what it wrote.
 
-Ghidra is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH. It works on a copy of the file in your temporary folder, which is deleted afterwards. Ghidra refuses a folder path with a part that starts with a dot, and on Windows its launcher also breaks on characters such as `&`, `(` or `,`. Prybar says so when your temporary folder has one; set `TMP` (Linux and macOS: `TMPDIR`) to another folder then. When Ghidra ends with an error, the message quotes the line that most likely names it, and the full output is in `native/work/work/<start of the file's SHA-256>/ghidra.log`. A run that reaches the time limit leaves no log. For 32-bit Windows programs, try `--engine ghidra` when zword's pseudocode has many `/* unknown arguments */`. Writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
+`--max-functions` (default 2,000) limits how many functions of a file are stored. From Ghidra, the program's own functions are stored first, then those of unknown origin, then library code, and stubs that only jump to another function last. So the limit cuts what says least about the program. From zword, they are stored in the order of their addresses.
+
+Ghidra must be version 11.3 or later, with the Java that this version needs (see [Check the installation](#check-the-installation)). It is located via `--ghidra-path`, `PRYBAR_GHIDRA_PATH`, `GHIDRA_INSTALL_DIR`, `GHIDRA_HOME` or PATH. It works on a copy of the file in your temporary folder, which is deleted afterwards. Ghidra refuses a folder path with a part that starts with a dot, and on Windows its launcher also breaks on characters such as `&`, `(` or `,`. Prybar says so when your temporary folder has one; set `TMP` (Linux and macOS: `TMPDIR`) to another folder then. When Ghidra ends with an error, the message quotes the line that most likely names it, and the full output is in `native/work/work/<start of the file's SHA-256>/ghidra.log`. A run that reaches the time limit leaves no log.
+
+**Time limit of Ghidra.** `--ghidra-timeout` is in minutes (default 30) and counts for one run of Ghidra over one file. After this time Ghidra is stopped, and there are no functions from it.
+
+- The analysis gets a third of this time, but at least 10 minutes. The rest is for the start and for writing the functions. So only a value above 30 gives it more: `--ghidra-timeout 90` gives it 30 minutes. A value of 10 or less can stop Ghidra as a whole before the analysis has used its 10 minutes.
+- When the analysis reaches its share, Ghidra writes what it has. A limitation says that functions, calls and names can be missing. Such a result is not cached, so the next run analyzes again.
+- When Ghidra fails with a debug file, or runs out of time before it has loaded it, Prybar runs Ghidra a second time without the file. This run has the full time limit again, so the whole can take twice as long. Each later run tries the file again and loses that time again; only the result without the file comes from the cache. The output of the run with the file is kept in the folder of `ghidra.log` as `ghidra-with-debug-file.log`. To save the time, move the debug file away and delete its copy in `native/debug-files/`.
+
+`analyze` writes `knowledge/native-binaries.json`, merges into `knowledge/unknowns.json` (a question that a later run answered is closed with `resolvedBy: analyzer` and reopens if it comes back; one you closed yourself stays closed), and emits `output/diagrams/jni-bridge.mmd` when JNI exports exist.
 
 ### `prybar spec`
 

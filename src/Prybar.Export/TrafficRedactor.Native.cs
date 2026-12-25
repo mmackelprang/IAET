@@ -120,6 +120,7 @@ public sealed partial class TrafficRedactor
         UnreadLibraries = [.. binary.UnreadLibraries.Select(RedactName)],
         Package = binary.Package is null ? null : Change(binary.Package, t => ReplaceKnown(t)),
         Assemblies = [.. binary.Assemblies.Select(a => Change(a, RedactName))],
+        DebugFile = binary.DebugFile is null ? null : binary.DebugFile with { Name = RedactName(binary.DebugFile.Name) },
     };
 
     private static DotNetAssembly Change(DotNetAssembly assembly, Func<string, string> change) => assembly with
@@ -188,6 +189,9 @@ public sealed partial class TrafficRedactor
         Callees = [.. function.Callees.Select(RedactName)],
         ReferencedStrings = Known(RedactNamed(function.ReferencedStrings, function.Pseudocode)),
         Pseudocode = Known(function.Pseudocode),
+        FullName = function.FullName is null ? null : RedactName(function.FullName),
+        Signature = function.Signature is null ? null : RedactName(function.Signature),
+        SourceFile = function.SourceFile is null ? null : RedactName(function.SourceFile),
     };
 
     private NativeSymbol WithoutKnown(NativeSymbol symbol) => symbol with

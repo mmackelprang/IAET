@@ -43,7 +43,7 @@ internal static class NativeCommand
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then give each to the analyzer for its kind (native code, .NET, Electron), main programs first" };
         var programOption = new Option<FileInfo?>("--program") { Description = "One .NET program in a folder that can hold others: analyzes it, the assemblies next to it that it refers to, and its settings file. All other files are only counted" };
         var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app or --program, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
-        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
+        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only; for 32-bit Windows programs Ghidra first, then zword), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
         engineOption.Validators.Add(RejectNumericEngine);
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
@@ -52,12 +52,12 @@ internal static class NativeCommand
         var maxPackedOption = InRange(new Option<int>("--max-packed") { Description = "With --app or --program, the maximum number of libraries to read of those packed into one .NET program. The application's own come first", DefaultValueFactory = _ => DotNetOptions.DefaultMaxPacked }, 1, 1000);
         var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "With --app or --program, go on when most of the files that were analyzed before are gone, or when the project holds another program, and remove their results" };
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
-        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
+        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, not for 32-bit Windows programs and not as the fallback when zword fails" };
         var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
         var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
         var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
         var languageOption = new Option<string?>("--language") { Description = "Ghidra language id override when auto-detection picks the wrong processor (e.g. ARM:LE:32:v8)" };
-        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
+        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget for one run of Ghidra, in minutes. A file can need two runs: when Ghidra fails with a debug file, it runs again without it", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
 
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
@@ -235,9 +235,16 @@ internal static class NativeCommand
                         var forDotNet = app is null ? dotNet : program is null ? dotNet with { ReferenceDirectory = app.SourceDirectoryOf(path) }
                             : dotNet with { ReferenceDirectory = references?.FullPath, NoReferencesReason = NativeProgram.NoReferences };
                         // On another thread, because parts of the analysis do not wait for anything, and finished files are saved meanwhile.
-                        var analysis = Task.Run(() => file is null
-                            ? NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, options, ct)
-                            : AppFileAnalyzer.AnalyzeAsync(path, rel, file, options, forDotNet, ct), ct);
+                        var analysis = Task.Run(async () =>
+                        {
+                            var forNative = file is { Kind: not AppFileKind.Native } ? options : options with
+                            {
+                                DebugFile = await DebugFiles.ProvideAsync(path, app is null ? copies.SourceFoldersOf(path) : [app.SourceDirectoryOf(path)], nativeDir, options, ct).ConfigureAwait(false),
+                            };
+                            return file is null
+                                ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, forNative, ct).ConfigureAwait(false)
+                                : await AppFileAnalyzer.AnalyzeAsync(path, rel, file, forNative, forDotNet, ct).ConfigureAwait(false);
+                        }, ct);
                         info = await results.WhileAsync(analysis, ct).ConfigureAwait(false);
                         var analyzed = info;
                         info = copies.Describe(EarlierResults.Keep(before, info));
@@ -260,6 +267,8 @@ internal static class NativeCommand
                         Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Prybar.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                     if (info.Functions.Count > 0)
                         Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
+                    if (DescribeDebugFile(info) is { } debugFile)
+                        Console.WriteLine($"  {debugFile}");
                     if (info.Kind != AppFileKind.Native || info.TypeTotal > 0 || info.SourceFolder is not null)
                         Print(DescribeCode(info));
                     foreach (var lim in info.Limitations)
@@ -296,7 +305,7 @@ internal static class NativeCommand
                 Console.WriteLine($"               {results.Dropped} from an earlier run removed: gone or changed");
             Console.WriteLine($"  JNI exports: {results.All.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.All.Sum(r => r.Urls.Count)}");
-            Console.WriteLine($"  Functions:   {results.All.Sum(r => r.Functions.Count)}");
+            Console.WriteLine($"  {DescribeFunctionCount([.. results.All.Select(r => r.Functions)])}");
             var unknowns = results.Unknowns;
             Console.WriteLine($"  Unknowns:    {unknowns.Added} new{(unknowns.Reopened > 0 ? $", {unknowns.Reopened} reopened" : string.Empty)} (knowledge/{UnknownsFile})");
             if (unknowns.KeptClosed > 0)
@@ -354,6 +363,28 @@ internal static class NativeCommand
         await Console.Error.WriteLineAsync(TerminalText.Escape($"Error: {reason}. .NET files are read without their C# source.")).ConfigureAwait(false);
         return (options with { NoToolReason = reason }, reason);
     }
+
+    /// <param name="files">The functions of each file.</param>
+    internal static string DescribeFunctionCount(IReadOnlyCollection<IReadOnlyCollection<NativeFunction>> files)
+    {
+        const string Indent = "               ";
+        // A file whose origins were never determined has no unknown functions, only functions that nobody asked about.
+        List<NativeFunction> known = [.. files.Where(OriginCounts.AreKnown).SelectMany(f => f)];
+        var total = files.Sum(f => f.Count);
+        var stubs = known.Count(f => f is { IsThunk: true, Origin: CodeOrigin.Unknown });
+        return $"Functions:   {total}{OriginCounts.Describe(known)}"
+            + (stubs == 0 ? string.Empty : $"{Environment.NewLine}{Indent}{stubs} of the unknown ones {(stubs == 1 ? "is a stub, which only jumps" : "are stubs, which only jump")} to another function")
+            + (known.Count == 0 || known.Count == total ? string.Empty : $"{Environment.NewLine}{Indent}{total - known.Count} more {(total - known.Count == 1 ? "is" : "are")} in files for which nothing says whose code it is, such as those that zword read");
+    }
+
+    /// <summary>Null when there is nothing to say, or when a limitation says it.</summary>
+    internal static string? DescribeDebugFile(NativeBinaryInfo info) => info.DebugFile switch
+    {
+        { State: DebugFileState.Used } file => $"debug file: {TerminalText.Escape(file.Name)}, used for names, types and source files",
+        { State: DebugFileState.NotUsed } file when info.Functions.Count > 0 && NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(info) =>
+            $"debug file: {TerminalText.Escape(file.Name)} was found, but {(NativeBinaryAnalyzer.GhidraFailed(info) ? "Ghidra failed, and only Ghidra can use it" : "only Ghidra can use it (--engine ghidra)")}",
+        _ => null,
+    };
 
     private static string DescribeCode(NativeBinaryInfo info)
     {
@@ -414,9 +445,9 @@ internal static class NativeCommand
 
     private static Command CreateFunctionCmd(IServiceProvider services)
     {
-        var fnCmd = new Command("function", "Print a function dossier (callers, callees, referenced strings, pseudocode) from knowledge, asking zword for what is not stored");
+        var fnCmd = new Command("function", "Print a function dossier (origin, signature, callers, callees, referenced strings, pseudocode) from knowledge, asking zword for what is not stored");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
-        var nameOption = new Option<string>("--name") { Description = "Function name, sub_<address> or 0x address", Required = true };
+        var nameOption = new Option<string>("--name") { Description = "Function name, with or without its class or namespace, sub_<address> or 0x address. When several functions have the name, they are listed with their addresses", Required = true };
         var binaryOption = new Option<string?>("--binary") { Description = "Restrict to one binary file name (e.g. libnative.so)" };
         fnCmd.Add(projectOption);
         fnCmd.Add(nameOption);
@@ -537,15 +568,22 @@ internal static class NativeCommand
     {
         if (options.Engine == NativeEngine.None)
             return "Engine: none (static providers only)";
+        var ghidraNotFound = options is { Engine: NativeEngine.Auto, UseGhidra: true } && !string.IsNullOrWhiteSpace(options.GhidraPath) && selection.GhidraLauncher is null
+            ? $"{Environment.NewLine}Note: Ghidra was not found at '{options.GhidraPath}', so it is not used." : null;
         if (selection.Zword is null)
         {
             return selection.GhidraLauncher is null
-                ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode)."
+                ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode).{ghidraNotFound}"
                 : $"Engine: Ghidra ({selection.GhidraLauncher})";
         }
-        var ghidraOptionsUnused = options.GhidraPath is not null || options.GhidraLanguageId is not null;
+        var hasGhidraOptions = options.GhidraPath is not null || options.GhidraLanguageId is not null;
+        if (selection.GhidraLauncher is not null)
+        {
+            return $"Engine: zword ({selection.Zword.ExecutablePath}); for 32-bit Windows programs Ghidra ({selection.GhidraLauncher})"
+                + (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only to 32-bit Windows programs and to files on which zword fails. Pass --engine ghidra to use Ghidra for all files." : string.Empty);
+        }
         return $"Engine: zword ({selection.Zword.ExecutablePath})"
-            + (ghidraOptionsUnused ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty);
+            + (ghidraNotFound ?? (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty));
     }
 
     /// <param name="binaries">What is stored.</param>
@@ -572,10 +610,11 @@ internal static class NativeCommand
                 yield return (name, "ble-uuid", u);
             foreach (var f in b.Functions)
             {
-                if (f.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    yield return (name, "function", $"{hide("function", f.Name)} @ {f.EntryAddress}");
+                var function = f.FullName ?? f.Name;
+                if (f.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || function.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    yield return (name, "function", $"{hide("function", function)} @ {f.EntryAddress}");
                 foreach (var s in f.ReferencedStrings.Where(s => s.Contains(query, StringComparison.OrdinalIgnoreCase)))
-                    yield return (name, "string", $"\"{CStringEscapes.Encode(hide("string", s))}\" in {hide("function", f.Name)}");
+                    yield return (name, "string", $"\"{CStringEscapes.Encode(hide("string", s))}\" in {hide("function", function)}");
             }
         }
     }

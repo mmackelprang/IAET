@@ -69,6 +69,61 @@ public class NativeAndDoctorCommandTests
     }
 
     [Fact]
+    public void Analyze_prints_origin_counts()
+    {
+        static IEnumerable<NativeFunction> Functions(int count, CodeOrigin origin) =>
+            Enumerable.Range(0, count).Select(i => new NativeFunction { Name = $"f{i}", EntryAddress = $"0x{i:x}", Origin = origin });
+
+        List<NativeFunction> known = [.. Functions(9, CodeOrigin.Own), .. Functions(80, CodeOrigin.Library), .. Functions(31, CodeOrigin.Unknown)];
+        List<NativeFunction> never = [.. Functions(120, CodeOrigin.Unknown)];
+        List<NativeFunction> unknown = [.. Functions(4, CodeOrigin.Unknown).Select(f => f with { Signature = "undefined f(void)" })];
+
+        NativeCommand.DescribeFunctionCount([known]).Should().Be("Functions:   120 (9 own, 80 library, 31 unknown)");
+        NativeCommand.DescribeFunctionCount([never]).Should().Be("Functions:   120", "nothing tells where they are from, as in older knowledge and with zword");
+        NativeCommand.DescribeFunctionCount([unknown]).Should().Be("Functions:   4 (0 own, 0 library, 4 unknown)", "Ghidra looked and could not tell");
+        NativeCommand.DescribeFunctionCount([known, never, []]).Should().Be("Functions:   240 (9 own, 80 library, 31 unknown)" + Environment.NewLine
+            + "               120 more are in files for which nothing says whose code it is, such as those that zword read");
+        NativeCommand.DescribeFunctionCount([[.. Functions(2, CodeOrigin.Own), .. Functions(3, CodeOrigin.Unknown).Select(f => f with { IsThunk = f.Name != "f0" })]])
+            .Should().Be("Functions:   5 (2 own, 0 library, 3 unknown)" + Environment.NewLine + "               2 of the unknown ones are stubs, which only jump to another function");
+        NativeCommand.DescribeFunctionCount([]).Should().Be("Functions:   0");
+    }
+
+    [Theory]
+    [InlineData("ghidra", DebugFileState.Used, null, "debug file: Shop\\u{1b}.pdb, used for names, types and source files")]
+    [InlineData("zword", DebugFileState.NotUsed, null, "debug file: Shop\\u{1b}.pdb was found, but only Ghidra can use it (--engine ghidra)")]
+    [InlineData("zword", DebugFileState.NotUsed, "The debug file Shop.pdb made Ghidra fail and was not used.", null)]
+    [InlineData("zword", DebugFileState.NotUsed, "Ghidra run failed: exit code 1", "debug file: Shop\\u{1b}.pdb was found, but Ghidra failed, and only Ghidra can use it")]
+    [InlineData("ghidra", DebugFileState.NotFound, null, null)]
+    [InlineData("ghidra", DebugFileState.Refused, null, null)]
+    [InlineData("ghidra", DebugFileState.NotRecorded, null, null)]
+    public void Analyze_names_a_debug_file_unless_a_limitation_does(string engine, DebugFileState state, string? limitation, string? expected) =>
+        NativeCommand.DescribeDebugFile(new NativeBinaryInfo
+        {
+            Path = "shop.exe",
+            Sha256 = "x",
+            Format = BinaryFormat.Pe,
+            Providers = [engine],
+            Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }],
+            DebugFile = new DebugFileInfo("Shop\u001b.pdb", state, null),
+            Limitations = limitation is null ? [] : [limitation],
+        }).Should().Be(expected);
+
+    [Fact]
+    public void Search_finds_the_full_name_of_a_function()
+    {
+        var binary = new NativeBinaryInfo
+        {
+            Path = "shop.exe",
+            Sha256 = "x",
+            Format = BinaryFormat.Pe,
+            Functions = [new NativeFunction { Name = "apply", FullName = "Shop::Orders::apply", EntryAddress = "0x1000", ReferencedStrings = ["order %d"] }],
+        };
+
+        NativeCommand.Search([binary], "orders", (_, text) => text).Should().Equal(("shop.exe", "function", "Shop::Orders::apply @ 0x1000"));
+        NativeCommand.Search([binary], "order %d", (_, text) => text).Should().Equal(("shop.exe", "string", "\"order %d\" in Shop::Orders::apply"));
+    }
+
+    [Fact]
     public async Task MergeUnknowns_appends_new_and_keeps_existing()
     {
         var dir = Path.Combine(Path.GetTempPath(), "prybar-unknowns-" + Guid.NewGuid().ToString("N"));
@@ -255,6 +310,32 @@ public class NativeAndDoctorCommandTests
         NativeCommand.SearchGaps(truncated).Should().HaveCount(2).And.Contain(g => g.Contains("only 1 of 6352")).And.Contain(g => g.Contains("page 2"));
         NativeCommand.SearchGaps(noEngine).Should().HaveCount(2).And.Contain(g => g.Contains("no functions are stored")).And.Contain(g => g.Contains("not read"));
         NativeCommand.SearchGaps(full).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Engine_line_names_the_engine_for_32_bit_programs()
+    {
+        var folder = Directory.CreateTempSubdirectory("prybar-engine-line-").FullName;
+        try
+        {
+            string zword = Path.Combine(folder, "zword.exe"), ghidra = Path.Combine(folder, "analyzeHeadless");
+            File.WriteAllText(zword, string.Empty);
+            File.WriteAllText(ghidra, string.Empty);
+            var both = new NativeAnalysisOptions { ZwordPath = zword, GhidraPath = ghidra };
+
+            Line(both).Should().StartWith($"Engine: zword ({zword}); for 32-bit Windows programs Ghidra ({ghidra})").And.Contain("Ghidra options apply only to 32-bit Windows programs");
+            Line(both with { Engine = NativeEngine.Zword }).Should().StartWith($"Engine: zword ({zword})").And.NotContain("32-bit");
+            Line(both with { UseGhidra = false }).Should().NotContain("32-bit");
+            var missing = Path.Combine(folder, "missing");
+            Line(both with { GhidraPath = missing }).Should().StartWith($"Engine: zword ({zword})").And.Contain($"Ghidra was not found at '{missing}'").And.NotContain("apply only");
+            Line(both with { ZwordPath = null, Engine = NativeEngine.Ghidra }).Should().Be($"Engine: Ghidra ({ghidra})");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static string Line(NativeAnalysisOptions options) => NativeCommand.DescribeSelection(options, NativeEngineSelection.Select(options));
     }
 
     [Fact]

@@ -78,8 +78,8 @@ prybar native function --project my-device --name Java_com_vendor_radio_NativeBr
 
 Static providers (ELF symbol tables, strings, URL/BLE-UUID extraction, JNI name decoding, library fingerprints) always run. Functions and pseudocode need one optional decompiler engine:
 
-- **[zword](https://github.com/sai2fast/zword)** (used first when found on `PATH`, in `PRYBAR_ZWORD_PATH` or by `--zword-path`): one executable, no Java. It also reads the import and export tables of PE and Mach-O files. Zword is a young third-party project; Prybar is tested with version 0.2.4 and warns about any other.
-- **Ghidra** (`GHIDRA_INSTALL_DIR` or `--ghidra-path`): used when zword is not found or fails, or when you pass `--engine ghidra`.
+- **[zword](https://github.com/sai2fast/zword)** (used first, except for 32-bit Windows programs, when found on `PATH`, in `PRYBAR_ZWORD_PATH` or by `--zword-path`): one executable, no Java. It also reads the import and export tables of PE and Mach-O files. Zword is a young third-party project; Prybar is tested with version 0.2.4 and warns about any other.
+- **Ghidra** 11.3 or later with the Java it needs (`GHIDRA_INSTALL_DIR` or `--ghidra-path`): used first for 32-bit Windows (x86) programs, because its code for them is better; zword then reads the tables, and finds the functions if Ghidra fails. Also used when zword is not found or fails, or when you pass `--engine ghidra`. With the debug file (PDB) of a C or C++ program, functions get their real names, and Prybar tells the program's own code from library code as far as the source files show it. See [the user guide](docs/user-guide.md#programs-in-c-and-c-use-the-debug-file).
 
 With `--app`, other kinds of files go to their own analyzers: .NET files to **[ilspycmd](https://github.com/icsharpcode/ILSpy)** (optional: `dotnet tool install --global ilspycmd`, `PRYBAR_ILSPY_PATH` or `--ilspy-path`; types and P/Invoke calls are read without it), and Electron applications to Prybar's own reader. APKs are listed with the `prybar apk` commands to run.
 

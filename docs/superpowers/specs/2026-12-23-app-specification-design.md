@@ -139,31 +139,59 @@ example runs. The specification lists them as missing and asks the owner for the
    answers, both agents, and plain-language tests. Trial on a program whose original source is known.
 2. **Native programs** (C and C++): see below.
 3. **Compare** two specifications.
-4. **Recordings by the owner:** a checklist per test. The owner runs the application; Prybar takes in console output,
+4. **Rebuild checklist:** which requirements of the old application the new one already meets, see below. Added by the
+   owner on 2026-12-25.
+5. **Recordings by the owner:** a checklist per test. The owner runs the application; Prybar takes in console output,
    exit code, files before and after, database rows before and after, and screenshots. Inferred expectations become
    observed ones, or are corrected. Recordings can hold personal data, so they stay in the project like captures.
-5. **Screens and flows** for programs with windows, then websites, then Android.
+6. **Screens and flows** for programs with windows, then websites, then Android.
 
 Each step is a pull request of its own, usable without the next one.
 
 ## Native programs
 
-For native programs, some things are missing today:
+Step 2a brought what the analysis itself was missing:
 
-- Prybar copies only the program, so zword never finds a debug file (PDB). With one, zword can name functions, global
-  variables and structures. Copy a debug file that lies next to the program or in its recorded folder, and use it only
-  when its identity matches.
-- Functions can be decompiled partially, with call arguments that are not known. Texts can appear as addresses.
-  Replace an address of a text by the text, and say when an argument is not known.
-- In a debug build, calls can go through a jump table, and the start of a function can be missed. The debug file has
-  these starts.
-- Many functions can belong to the C++ library. Tell the program's own functions from library code by the names and
-  source files in the debug file; without one, say that this was not possible.
+- Ghidra is used first for 32-bit x86 programs, zword for the others. Ghidra 12.1.4 and zword 0.2.4 were compared on a
+  32-bit debug program and on a Windows tool in 32 and 64 bits. For 32 bits, Ghidra gives calls with their arguments and
+  texts, and finds functions behind jump tables; zword had 477 calls with unknown arguments in 106 functions, and missed
+  `main` of the debug program. For 64 bits, both are usable, and zword needs 1 second instead of 25.
+- A debug file (PDB) beside the program or in its recorded folder is copied and given to Ghidra, which refuses one of
+  another build. zword's export ignores debug files.
+- Functions are own, library or unknown code, by the source files in the debug file. Without one, only known library
+  functions are recognized, and the rest is unknown.
+
+Still open for the specification: a function can be decompiled partially, with call arguments that are not known, and
+texts can appear as addresses. Replace an address of a text by the text, and say when an argument is not known. An
+optimized library function can hold the program's own code, so the specification counts and names library functions
+that it does not cover instead of leaving them out.
 
 The specification additionally needs the external interfaces that native code reaches through system calls, and the
 messages sent through them. Facts from partial pseudocode have low confidence and say
 so. Where the order of the parts of a message cannot be established from the code, that is a question or a recording,
-not a requirement. Whether Ghidra gives better code for such programs is tested before this step is planned.
+not a requirement.
+
+## Rebuild checklist
+
+For an owner who replaces an old application. It starts from the specification of the old application and shows, for
+each requirement, how far the new one is. A requirement is only **done** when all of this holds:
+
+- it is named where the new application implements it
+- its tests cover normal, invalid and damaged input, or a reason says why one of these does not apply
+- all of these tests passed on the build that is checked, named by its SHA-256
+- no question about it is open, and nothing found contradicts it
+
+Otherwise it is **open**, and the checklist names what is missing. The owner's decision counts: **drop** needs no
+implementation, **change** needs the wanted behaviour and tests for it, and **undecided** stays open. A new build makes
+the passed tests of the old build outdated, so its requirements are open again until the tests are repeated.
+
+Prybar starts neither application. The owner, or a test run of the new project, supplies the results. Until step 5 the
+expected results of the old application come from its code or from the owner; the checklist shows which of them were
+never seen running. The number of requirements that are done is always shown with the total and the number of open
+questions, because a requirement that nobody found cannot be on the list.
+
+The commands, the file format of test results and how requirements are matched to the new application are designed
+before this step is planned, after step 3 has shown how well two specifications can be matched.
 
 ## How we know that it works
 

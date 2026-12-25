@@ -12,7 +12,10 @@ namespace Prybar.Native;
 /// <summary>Which decompiler engine recovers functions. Static header and strings analysis always runs.</summary>
 public enum NativeEngine
 {
-    /// <summary>Zword when found, else Ghidra, else static analysis only.</summary>
+    /// <summary>
+    /// Zword when found, else Ghidra, else static analysis only. For 32-bit x86 Windows programs Ghidra comes first, and
+    /// zword reads their tables.
+    /// </summary>
     Auto,
     Zword,
     Ghidra,
@@ -49,6 +52,9 @@ public sealed record NativeAnalysisOptions
     /// <summary>Ghidra language id override (e.g. <c>ARM:LE:32:v8</c>) when auto-detection picks the wrong processor.</summary>
     public string? GhidraLanguageId { get; init; }
 
+    /// <summary>The debug file (PDB) of the program, as <see cref="DebugFiles.ProvideAsync"/> returns it; null for none.</summary>
+    public ProvidedDebugFile? DebugFile { get; init; }
+
     /// <summary>Wall-clock budget for one headless Ghidra run.</summary>
     public TimeSpan GhidraTimeout { get; init; } = TimeSpan.FromMinutes(30);
 }
@@ -72,6 +78,7 @@ public static class NativeBinaryAnalyzer
     /// <summary>The limitation of a file for which no engine is needed. It states what was checked, not more.</summary>
     public const string NoCode = "No section or segment of this file is marked as code and it has no entry point, so there are no functions to recover. Code inside resources or data was not looked for.";
 
+    // Part of a text that is stored in knowledge and compared later; do not reword. The CLI looks for it too.
     internal const string TablesNotRead = "import and export tables were not read";
 
     private static readonly string[] PreferredAbiOrder = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "armeabi"];
@@ -203,15 +210,16 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, bytes, options, providers, evidence, unknowns, limitations);
+        var debugFile = detection.Format == BinaryFormat.Pe ? await RecordedDebugFile.ReadAsync(bytes, options.DebugFile?.Path, ct).ConfigureAwait(false) : null;
+        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection, bytes, debugFile, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
         var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
-            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, .. run.EnginePaths]);
+            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, options.DebugFile?.Path, .. run.EnginePaths]);
 
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
         if (tables is null && detection.Format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
-            limitations.Add($"{detection.Format} {TablesNotRead} (this needs zword), so empty lists do not mean there are none.");
+            limitations.Add($"{detection.Format} {TablesNotRead} ({(options.Engine == NativeEngine.Ghidra ? "--engine ghidra does not use zword; run once without --engine to read them" : "this needs zword")}), so empty lists do not mean there are none.");
         var exports = elf?.Exports ?? tables?.Exports ?? [];
         var jni = NativeArtifactExtractor.ExtractJniBindings(exports);
 
@@ -248,6 +256,7 @@ public static class NativeBinaryAnalyzer
             StringCount = strings.Count,
             Functions = run.Functions,
             FunctionTotal = run.FunctionTotal,
+            DebugFile = run.DebugFile ?? (detection.Format == BinaryFormat.Pe ? new DebugFileInfo(string.Empty, DebugFileState.NotRecorded, null) : null),
             Providers = providers,
             Evidence = evidence,
             Unknowns = unknowns,
@@ -278,12 +287,31 @@ public static class NativeBinaryAnalyzer
         return report with
         {
             Gaps = report.Gaps.Select(g => new EngineGap(Hide(g.Limitation), g.Reason is null ? null : Hide(g.Reason))).ToList(),
+            FunctionNotes = report.FunctionNotes.Select(Hide).ToList(),
             FullMessages = full,
         };
     }
 
     /// <summary>One store per zword version, because a new version cannot always reuse old sweeps.</summary>
     public static string ZwordStorePath(string workDirectory, string zwordVersion) => Path.Combine(workDirectory, "zword-store", zwordVersion);
+
+    /// <summary>
+    /// Whether a debug file that was found was left aside only because the functions are not from Ghidra. When the file
+    /// itself was the reason, a limitation says so.
+    /// </summary>
+    public static bool OnlyGhidraCouldUseDebugFile(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        return binary.DebugFile?.State == DebugFileState.NotUsed && FunctionEngine(binary) != "ghidra"
+            && !binary.Limitations.Any(l => l.StartsWith(RecordedDebugFile.NoteStart, StringComparison.Ordinal));
+    }
+
+    /// <summary>Whether the last run tried Ghidra without success. Advice to use Ghidra would then lead nowhere.</summary>
+    public static bool GhidraFailed(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        return binary.Limitations.Any(l => l.StartsWith(EngineRun.GhidraRunFailed, StringComparison.Ordinal));
+    }
 
     /// <summary>
     /// The engine the functions of <paramref name="binary"/> came from ("zword" or "ghidra"), or null when no engine
@@ -309,7 +337,7 @@ public static class NativeBinaryAnalyzer
         }
         if (binary.Limitations.Any(l => l.StartsWith(ElfFailed, StringComparison.Ordinal)))
             return "its structure could not be read";
-        return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith("zword run failed", StringComparison.Ordinal) || l.StartsWith("Ghidra run failed", StringComparison.Ordinal))
+        return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith(EngineRun.ZwordRunFailed, StringComparison.Ordinal) || l.StartsWith(EngineRun.GhidraRunFailed, StringComparison.Ordinal))
             ? "the decompiler failed on it" : null;
     }
 

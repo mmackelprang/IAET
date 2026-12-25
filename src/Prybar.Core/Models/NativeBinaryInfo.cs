@@ -86,6 +86,18 @@ public sealed record LibraryFingerprint
     public IReadOnlyList<string> MatchedIndicators { get; init; } = [];
 }
 
+/// <summary>Whose code a function is, as far as its source path, its name or a known library function shows.</summary>
+public enum CodeOrigin
+{
+    Unknown,
+
+    /// <summary>Its source file is not one of the compiler or of an SDK. It can still be a third-party library that was built with the program.</summary>
+    Own,
+
+    /// <summary>The compiler or an SDK brought it.</summary>
+    Library,
+}
+
 /// <summary>A function recovered by a decompiler engine (zword or Ghidra).</summary>
 public sealed record NativeFunction
 {
@@ -105,7 +117,43 @@ public sealed record NativeFunction
 
     /// <summary>How far the engine got ("complete", "partial", "failed", ...); null when the engine does not say.</summary>
     public string? Status { get; init; }
+
+    /// <summary>The name with its namespace or class, when it differs from <see cref="Name"/>. Ghidra only.</summary>
+    public string? FullName { get; init; }
+
+    /// <summary>Return type, name and parameters, partly inferred. Ghidra only.</summary>
+    public string? Signature { get; init; }
+
+    /// <summary>The engine made the name up from the address (<c>FUN_00401000</c>, <c>sub_401000</c>).</summary>
+    public bool IsGeneratedName { get; init; }
+
+    public CodeOrigin Origin { get; init; }
+
+    /// <summary>Name of the source file without its folder, which can hold the name of a person.</summary>
+    public string? SourceFile { get; init; }
 }
+
+/// <summary>What became of the debug file (PDB) that a Windows program names.</summary>
+public enum DebugFileState
+{
+    /// <summary>The program names none, or none with a plain file name.</summary>
+    NotRecorded,
+    NotFound,
+
+    /// <summary>Ghidra did not load it, because it belongs to another build or is damaged.</summary>
+    Refused,
+
+    /// <summary>Function names, types and source files are from it.</summary>
+    Used,
+
+    /// <summary>It was found, but it could not be read, Ghidra failed with it, or the functions are not from Ghidra.</summary>
+    NotUsed,
+}
+
+/// <param name="Name">The file name only: the recorded folder can hold the name of a person. Empty when none is recorded.</param>
+/// <param name="State">What became of it.</param>
+/// <param name="Sha256">The content of the file that was found; null when there is none or it could not be read.</param>
+public sealed record DebugFileInfo(string Name, DebugFileState State, string? Sha256);
 
 /// <summary>
 /// Everything Prybar knows about one native binary (an APK <c>lib/*.so</c>, a desktop executable, a firmware blob), and
@@ -142,11 +190,17 @@ public sealed record NativeBinaryInfo
     public IReadOnlyList<LibraryFingerprint> Libraries { get; init; } = [];
     public int StringCount { get; init; }
 
-    /// <summary>Functions from the decompiler provider; empty when only static header analysis ran.</summary>
+    /// <summary>
+    /// Functions from the decompiler provider; empty when only static header analysis ran. Zword's are in address order;
+    /// Ghidra's stand by origin: own, unknown, library, and last the stubs that only jump to another function.
+    /// </summary>
     public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
     public int? FunctionTotal { get; init; }
+
+    /// <summary>The debug file that belongs to <see cref="Functions"/>; null for a file that is no Windows program.</summary>
+    public DebugFileInfo? DebugFile { get; init; }
 
     /// <summary>Types of a .NET file, compiler-generated ones left out.</summary>
     public IReadOnlyList<CodeType> Types { get; init; } = [];

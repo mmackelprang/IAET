@@ -18,30 +18,73 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.StringJoiner;
 
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.script.GhidraScript;
+import ghidra.framework.options.Options;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.data.StringDataInstance;
+import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.DataIterator;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.Program;
 import ghidra.program.model.mem.MemoryBlock;
+import ghidra.program.model.sourcemap.SourceMapEntry;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceIterator;
+import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import ghidra.program.model.symbol.SymbolType;
 
 public class PrybarGhidraExport extends GhidraScript {
 
-    public static final String SCRIPT_VERSION = "2";
+    public static final String SCRIPT_VERSION = "3";
+
+    // The same marks as in FunctionOrigin.cs, where a test compares them.
+    private static final String[] LIBRARY_FOLDERS = {
+        "/vc/include/", "/vc/tools/msvc/", "/crt_bld/", "/vc/crt/src/", "/vc98/crt/src/", "/vctools/crt", "/crts/ucrt/",
+        "/windows kits/", "/microsoft sdks/", "/public/sdk/inc/",
+        "/vc/atlmfc/", "/vc98/atl/", "/vc98/mfc/", "/vc98/include/"
+    };
+    private static final String[] LIBRARY_NAMES = { "std::", "_RTC_" };
+
+    /** A function with what decides its place in the output. */
+    private record Candidate(Function function, Set<String> sourcePaths, boolean functionId) {
+        /** The program's own code, code of unknown origin, library code, stubs that only jump to another function. */
+        int place() {
+            if (function.isThunk()) return 3;
+            for (String path : sourcePaths) {
+                if (!isInLibraryFolder(path)) return 0;
+            }
+            if (!sourcePaths.isEmpty() || functionId) return 2;
+            String name = function.getName(true);
+            for (String start : LIBRARY_NAMES) {
+                if (name.startsWith(start)) return 2;
+            }
+            return 1;
+        }
+
+        private static boolean isInLibraryFolder(String sourcePath) {
+            String path = sourcePath.replace('\\', '/').toLowerCase(Locale.ROOT);
+            for (String folder : LIBRARY_FOLDERS) {
+                if (path.contains(folder)) return true;
+            }
+            return false;
+        }
+    }
 
     @Override
     protected void run() throws Exception {
@@ -86,7 +129,8 @@ public class PrybarGhidraExport extends GhidraScript {
             w.write("\"languageId\":" + q(currentProgram.getLanguageID().getIdAsString()) + ",");
             w.write("\"compilerSpecId\":" + q(currentProgram.getCompilerSpec().getCompilerSpecID().getIdAsString()) + ",");
             w.write("\"imageBase\":" + q("0x" + currentProgram.getImageBase().toString(false)) + ",");
-            w.write("\"sha256\":" + q(nullToEmpty(currentProgram.getExecutableSHA256())));
+            w.write("\"sha256\":" + q(nullToEmpty(currentProgram.getExecutableSHA256())) + ",");
+            w.write("\"pdbLoaded\":" + isPdbLoaded());
             w.write("},");
 
             writeMemoryBlocks(w);
@@ -159,20 +203,40 @@ public class PrybarGhidraExport extends GhidraScript {
     }
 
     private void writeFunctions(Writer w, DecompInterface decomp, int maxFunctions, int maxPseudocodeChars) throws IOException {
-        w.write("\"functions\":[");
-        boolean first = true;
-        int count = 0;
-        int total = 0;
+        // The limit cuts from the end, so what says least about the program comes last.
+        List<Candidate> ordered = new ArrayList<>();
+        w.write("\"starts\":[");
         FunctionIterator it = currentProgram.getFunctionManager().getFunctions(true);
+        boolean first = true;
         while (it.hasNext() && !monitor.isCancelled()) {
             Function f = it.next();
-            total++;
-            if (count >= maxFunctions) continue;
+            if (!f.isExternal()) {
+                if (!first) w.write(",");
+                first = false;
+                w.write(q("0x" + f.getEntryPoint().toString(false)));
+            }
+            ordered.add(new Candidate(f, sourcePaths(f), hasFunctionId(f)));
+        }
+        w.write("],");
+        // Functions with the same place stay in the order of their addresses.
+        ordered.sort(Comparator.comparingInt(Candidate::place));
+
+        w.write("\"functions\":[");
+        first = true;
+        int count = 0;
+        int total = ordered.size();
+        for (Candidate c : ordered) {
+            if (count >= maxFunctions || monitor.isCancelled()) break;
+            Function f = c.function();
             count++;
             if (!first) w.write(",");
             first = false;
 
             w.write("{\"name\":" + q(f.getName())
+                + ",\"fullName\":" + q(f.getName(true))
+                + ",\"nameSource\":" + q(nameSource(f))
+                + ",\"sourcePaths\":" + list(c.sourcePaths())
+                + ",\"functionId\":" + c.functionId()
                 + ",\"entry\":" + q("0x" + f.getEntryPoint().toString(false))
                 + ",\"size\":" + f.getBody().getNumAddresses()
                 + ",\"isThunk\":" + f.isThunk()
@@ -193,7 +257,16 @@ public class PrybarGhidraExport extends GhidraScript {
                     ? res.getDecompiledFunction().getC() : null;
                 if (code != null) {
                     if (code.length() > maxPseudocodeChars) {
-                        code = code.substring(0, maxPseudocodeChars) + "\n/* ... truncated by Prybar (maxPseudocodeChars) ... */";
+                        // At the end of a line, because half a name could show a part of a path that is cut elsewhere.
+                        int end = code.lastIndexOf('\n', maxPseudocodeChars);
+                        if (end <= maxPseudocodeChars / 2) {
+                            // The line is very long. No path in a name holds one of these characters.
+                            end = maxPseudocodeChars;
+                            while (end > 0 && !Character.isWhitespace(code.charAt(end - 1)) && "<>".indexOf(code.charAt(end - 1)) < 0) {
+                                end--;
+                            }
+                        }
+                        code = code.substring(0, end > 0 ? end : maxPseudocodeChars) + "\n/* ... truncated by Prybar (maxPseudocodeChars) ... */";
                     }
                     w.write(",\"pseudocode\":" + q(code));
                 } else {
@@ -208,18 +281,61 @@ public class PrybarGhidraExport extends GhidraScript {
         w.write("\"truncated\":" + (total > count));
     }
 
+    /** Where the shown name is from. A stub without a name of its own shows the name of the function it jumps to. */
+    private static String nameSource(Function f) {
+        Function named = f;
+        if (f.isThunk() && f.getSymbol().getSource() == SourceType.DEFAULT) {
+            Function target = f.getThunkedFunction(true);
+            if (target != null) named = target;
+        }
+        return named.getSymbol().getSource().toString();
+    }
+
+    /**
+     * The source files at the start of the function, as the debug file states them. An inlined header can be among them,
+     * or the file of another function that the linker merged with this one.
+     */
+    private Set<String> sourcePaths(Function f) {
+        Set<String> paths = new LinkedHashSet<>();
+        try {
+            for (SourceMapEntry e : currentProgram.getSourceFileManager().getSourceMapEntries(f.getEntryPoint())) {
+                String path = e.getSourceFile().getPath();
+                if (path != null && !path.isEmpty()) paths.add(path);
+            }
+        } catch (RuntimeException e) {
+            // One damaged entry must not cost the whole export. A cancellation is a checked exception.
+        }
+        return paths;
+    }
+
+    /** Whether Ghidra recognized the code of a library function. */
+    private boolean hasFunctionId(Function f) {
+        try {
+            for (Bookmark b : currentProgram.getBookmarkManager().getBookmarks(f.getEntryPoint())) {
+                if (b.getCategory() != null && b.getCategory().contains("Function ID")) return true;
+            }
+        } catch (RuntimeException e) {
+            // As above: the function then has no mark.
+        }
+        return false;
+    }
+
+    private boolean isPdbLoaded() {
+        Options info = currentProgram.getOptions(Program.PROGRAM_INFO);
+        return info.contains("PDB Loaded") && "true".equalsIgnoreCase(info.getValueAsString("PDB Loaded"));
+    }
+
     private void writeNameList(Writer w, Set<Function> functions) throws IOException {
-        w.write("[");
-        boolean first = true;
         List<String> names = new ArrayList<>();
         for (Function f : functions) names.add(f.getName());
         java.util.Collections.sort(names);
-        for (String n : names) {
-            if (!first) w.write(",");
-            first = false;
-            w.write(q(n));
-        }
-        w.write("]");
+        w.write(list(names));
+    }
+
+    private static String list(Collection<String> texts) {
+        StringJoiner joined = new StringJoiner(",", "[", "]");
+        for (String text : texts) joined.add(q(text));
+        return joined.toString();
     }
 
     private void writeReferencedStrings(Writer w, Function f) throws IOException {

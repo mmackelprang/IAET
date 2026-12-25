@@ -471,6 +471,74 @@ public sealed class NativeGeneratorTests
         report.Should().Contain("Texts of 3 more files are in the knowledge files").And.Contain("Functions of 3 more files are in the knowledge files");
     }
 
+    private static string ReportOn(NativeBinaryInfo binary) => NativeReportGenerator.Generate("x", new NativeKnowledge { Binaries = [binary] });
+
+    [Fact]
+    public void Report_lists_own_functions_first_and_library_functions_only_as_a_count()
+    {
+        var unknown = Function("sub_2000", null, "order %d was saved", "cannot open the file") with { Size = 9000 };
+        var own = Function("apply") with { FullName = "Shop::Orders::apply", Signature = "int apply(Orders * this)", SourceFile = "orders.cpp", Origin = CodeOrigin.Own };
+        var library = Function("sort", null, "vector is too long", "bad array length") with { FullName = "std::sort", Origin = CodeOrigin.Library, Size = 9000 };
+
+        var report = ReportOn(Binary(functions: [library, unknown, own]));
+
+        report.Should().Contain("3 functions (1 own, 1 library, 1 unknown), 2 shown").And.Contain("Not in the table: 1 library function.")
+            .And.Contain("| `Shop::Orders::apply` | `int apply(Orders * this)` | `orders.cpp` |").And.NotContain("`std::sort`");
+        report.IndexOf("`Shop::Orders::apply`", StringComparison.Ordinal).Should().BeLessThan(report.IndexOf("`sub_2000`", StringComparison.Ordinal));
+
+        ReportOn(Binary(functions: [library, own, Function("stub") with { IsThunk = true }, Function("stub2") with { IsThunk = true }])).Should()
+            .Contain("Not in the table: 1 library function; 2 other stubs, which only jump to another function.");
+        ReportOn(Binary(functions: library)).Should().Contain("1 function (0 own, 1 library, 0 unknown), 0 shown").And.NotContain("| Function |");
+        ReportOn(Binary(functions: unknown)).Should().Contain("1 function, 1 shown").And.NotContain(" own, ").And.NotContain("| Source file |", "nothing is known about it");
+    }
+
+    [Theory]
+    [InlineData(DebugFileState.Used, null, "Names, types and source files are from the debug file `Shop.pdb`")]
+    [InlineData(DebugFileState.NotFound, null, "The program names the debug file `Shop.pdb`, which was not found. Put it beside the program and run the analysis again with `--engine ghidra`.")]
+    [InlineData(DebugFileState.Refused, null, "The debug file `Shop.pdb` was not used: it belongs to another build or is damaged")]
+    [InlineData(DebugFileState.NotUsed, null, "The debug file `Shop.pdb` was found, but only Ghidra can use it")]
+    [InlineData(DebugFileState.NotUsed, "The debug file Shop.pdb made Ghidra fail and was not used.", "The debug file `Shop.pdb` was found, but not used; see [What is not known](#what-is-not-known)")]
+    [InlineData(DebugFileState.NotRecorded, null, "The program names no debug file that Prybar can look for.")]
+    [InlineData(DebugFileState.NotUsed, "Ghidra run failed: exit code 1", "The debug file `Shop.pdb` was found, but not used, because Ghidra failed; see [What is not known](#what-is-not-known).")]
+    [InlineData(DebugFileState.NotFound, "Ghidra run failed: exit code 1", "Put it beside the program and run the analysis again. Without")]
+    public void Report_names_the_state_of_the_debug_file(DebugFileState state, string? limitation, string expected)
+    {
+        var binary = Binary(functions: Function("f")) with { DebugFile = new DebugFileInfo(state == DebugFileState.NotRecorded ? string.Empty : "Shop.pdb", state, null), Limitations = limitation is null ? [] : [limitation] };
+
+        ReportOn(binary).Should().Contain(expected);
+        ReportOn(binary with { DebugFile = null }).Should().NotContain("debug file `").And.NotContain("no debug file", "older knowledge does not say");
+    }
+
+    [Fact]
+    public void Signatures_and_source_files_cannot_break_the_markdown()
+    {
+        const string text = "a\u001b[2J|b`c\n# Title\n| x |";
+        var hostile = Function("f") with { FullName = text, Signature = text, SourceFile = text, Origin = CodeOrigin.Own };
+
+        var report = ReportOn(Binary(functions: [hostile, Function("g") with { Signature = "int g(char|x)" }]) with { DebugFile = new DebugFileInfo(text, DebugFileState.Used, null) });
+
+        report.Should().NotContain("\u001b").And.NotContain("\n# Title").And.Contain(@"`int g(char\|x)`");
+        report.Split('\n').SkipWhile(l => !l.StartsWith("| Function |", StringComparison.Ordinal)).TakeWhile(l => l.StartsWith('|')).Should().HaveCount(4)
+            .And.OnlyContain(l => Regex.Count(l, @"(?<!\\)\|") == 7);
+    }
+
+    [Fact]
+    public void Decompiled_column_says_yes_or_no_when_the_engine_gives_no_status()
+    {
+        var functions = new[] { Function("with", "int with(void)") with { Status = null }, Function("without") with { Status = null }, Function("broken") with { Status = "failed" } };
+
+        ReportOn(Binary(functions: functions)).Should().MatchRegex(@"`with` .*\| yes \|").And.MatchRegex(@"`without` .*\| no \|").And.MatchRegex(@"`broken` .*\| failed \|");
+    }
+
+    [Fact]
+    public void Prompt_works_with_the_details_of_a_function()
+    {
+        var function = Function("apply", "int apply(void)") with { FullName = "Shop::apply", Signature = "int apply(void)", SourceFile = "orders.cpp", Origin = CodeOrigin.Own };
+
+        NativePromptSection.Generate(new NativeKnowledge { Binaries = [Binary(functions: function) with { SourcePath = @"C:\work\shop.exe", DebugFile = new DebugFileInfo("Shop.pdb", DebugFileState.Used, "x") }] })
+            .Should().Contain("function: apply").And.NotContain("C:\\");
+    }
+
     [Fact]
     public void Truncated_function_lists_state_the_total()
     {
@@ -603,6 +671,17 @@ public sealed class NativeGeneratorTests
         var file = """{"binaries":[{"path":"a.dll","functions":[{"name":"login","pseudocode":"password = \"hunter2x\";","referencedStrings":["hunter2x","hello you"]}]}]}""";
         new TrafficRedactor([]).RedactFile("native-binaries.json", file).Should().NotContain("hunter2x").And.Contain("hello you").And.Contain("login");
         new TrafficRedactor([]).RedactFile("native-binaries.json", "{ nope").Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Stored_secrets_are_hidden_in_every_name_of_a_function()
+    {
+        const string secret = "plain-words-only";
+        var binary = Binary() with { Functions = [Function("f") with { FullName = $"Shop::{secret}::f", Signature = $"int f({secret} * this)", SourceFile = $"{secret}.cpp" }] };
+
+        var function = new TrafficRedactor([new("SHOP_KEY", secret)]).Redact(new NativeKnowledge { Binaries = [binary] }).Binaries[0].Functions[0];
+
+        new[] { function.FullName, function.Signature, function.SourceFile }.Should().OnlyContain(t => !string.IsNullOrEmpty(t) && !t.Contains(secret));
     }
 
     [Fact]

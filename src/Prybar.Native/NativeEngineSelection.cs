@@ -11,7 +11,7 @@ public sealed record NativeEngineSelection
 {
     public IZwordRunner? Zword { get; private init; }
 
-    /// <summary>Ghidra launcher. When <see cref="Zword"/> is also set, Ghidra is the fallback.</summary>
+    /// <summary>Ghidra launcher. When <see cref="Zword"/> is also set, <see cref="EngineRun"/> decides per file which one comes first.</summary>
     public string? GhidraLauncher { get; private init; }
 
     /// <summary>Name of the engine that was asked for and not found.</summary>

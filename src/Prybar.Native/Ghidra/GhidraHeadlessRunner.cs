@@ -21,8 +21,15 @@ public sealed record GhidraRunOptions
     /// <summary>Optional Ghidra language id (e.g. <c>ARM:LE:32:v8</c>) when auto-detection picks the wrong processor.</summary>
     public string? LanguageId { get; init; }
 
+    /// <summary>The program's debug file (PDB). Ghidra gets a copy under the name recorded in the program.</summary>
+    public string? DebugFilePath { get; init; }
+
+    /// <summary>The content of the file at <see cref="DebugFilePath"/>, which must be given with it.</summary>
+    public string? DebugFileSha256 { get; init; }
+
     public string ParameterKey() => string.Create(CultureInfo.InvariantCulture,
-        $"decompile={Decompile};maxFunctions={MaxFunctions};maxPseudocodeChars={MaxPseudocodeChars};lang={LanguageId}");
+        $"decompile={Decompile};maxFunctions={MaxFunctions};maxPseudocodeChars={MaxPseudocodeChars};lang={LanguageId}")
+        + (DebugFilePath is null ? string.Empty : $";pdb={DebugFileSha256 ?? throw new InvalidOperationException($"{nameof(DebugFileSha256)} is missing.")}");
 }
 
 public sealed record GhidraRunResult
@@ -34,6 +41,18 @@ public sealed record GhidraRunResult
 
     public long DurationMs { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>The debug file could not be copied or was changed in the meantime, so Ghidra was not started.</summary>
+    public bool DebugFileFailed { get; init; }
+
+    /// <summary>Ghidra stopped its analysis at <see cref="GhidraRunOptions.AnalysisTimeoutSeconds"/> and exported what it had.</summary>
+    public bool AnalysisTimedOut { get; init; }
+
+    /// <summary>The run failed for a reason that another debug file, or none, does not change.</summary>
+    public bool CannotWork { get; init; }
+
+    /// <summary>What Ghidra and its launcher wrote; null when they were not started.</summary>
+    public string? Log { get; init; }
 }
 
 /// <summary>
@@ -46,11 +65,20 @@ public sealed record GhidraRunResult
 public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
 {
     public const string ScriptFileName = "PrybarGhidraExport.java";
-    public const string ScriptVersion = "2";
+    public const string ScriptVersion = "3";
     public const string LogFileName = "ghidra.log";
+    public const string DebugFileLogName = "ghidra-with-debug-file.log";
+
+    /// <summary>The first version with the source file map, which the script needs to compile.</summary>
+    internal const string MinVersion = "11.3";
+    private const string TooOld = "package ghidra.program.model.sourcemap does not exist";
+    private const string TimedOut = "Analysis timed out at ";
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
     private const int DeleteAttempts = 5;
+
+    /// <summary>What the launcher says when it finds no Java that this Ghidra can run with.</summary>
+    private static readonly string[] NoJava = ["ERROR: The 'java' command could not be found", "ERROR: Failed to find a supported JDK", "ERROR: Unable to prompt user for JDK path"];
 
     /// <summary>Lines of a stack trace, of <c>java -showversion</c> and of the launcher's <c>pause</c>.</summary>
     private static readonly string[] NoReason = ["at ", "... ", "openjdk ", "java version ", "Java(TM) ", "Java HotSpot(TM) ", "INFO ", "Press any key "];
@@ -136,21 +164,23 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             File.Copy(binaryPath, program);
             // A read-only copy could not be deleted on Windows.
             File.SetAttributes(program, FileAttributes.Normal);
+            if (options.DebugFilePath is { } debugFile && !await TryCopyDebugFileAsync(debugFile, options.DebugFileSha256, program, ct).ConfigureAwait(false))
+                return Failed("The debug file could not be copied.") with { DebugFileFailed = true };
             await MaterializeScriptAsync(scriptDir, ct).ConfigureAwait(false);
 
             var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, scriptDir, export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
             if (exitCode is null)
-                return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.");
+                return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.") with { Log = log };
 
             if (exitCode == 0 && File.Exists(export))
             {
                 var json = await File.ReadAllTextAsync(export, ct).ConfigureAwait(false);
-                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds };
+                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds, Log = log, AnalysisTimedOut = log.Contains(TimedOut, StringComparison.Ordinal) };
             }
 
             var message = $"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}";
             await TryWriteLogAsync(logPath, log, ct).ConfigureAwait(false);
-            return Failed(message);
+            return Failed(message) with { Log = log, CannotWork = CannotWork(log) };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -164,6 +194,25 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         }
 
         GhidraRunResult Failed(string message) => new() { Success = false, DurationMs = sw.ElapsedMilliseconds, ErrorMessage = message };
+    }
+
+    /// <summary>
+    /// Puts the debug file beside the program under the name that the program gives it, where Ghidra finds it. False when
+    /// that failed, or when the content is not the one that the result will be stored for.
+    /// </summary>
+    private static async Task<bool> TryCopyDebugFileAsync(string debugFile, string? sha256, string program, CancellationToken ct)
+    {
+        if (DebugFiles.NameOf(DebugFiles.RecordedPath(program)) is not { } name)
+            return true;
+        var copy = Path.Combine(Path.GetDirectoryName(program)!, name);
+        try
+        {
+            return DebugFiles.HasContent(new FileInfo(debugFile)) && await DebugFiles.CopyAsync(debugFile, copy, DebugFiles.MaxBytes, ct).ConfigureAwait(false) is { } copied && copied == sha256;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Runs the launcher to its end. The exit code is null when the time limit was reached.</summary>
@@ -217,6 +266,8 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     /// </summary>
     internal static string Reason(string log)
     {
+        if (log.Contains(TooOld, StringComparison.Ordinal))
+            return $": this Ghidra is too old, Prybar needs version {MinVersion} or later";
         var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal))
             ?? lines.FirstOrDefault(l => l.StartsWith("Exception in thread", StringComparison.Ordinal))
@@ -225,6 +276,18 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             return string.Empty;
         return ": " + (line.Length <= MaxReasonChars ? line : line[..MaxReasonChars] + "...");
     }
+
+    /// <summary>True when this Ghidra is too old or has no Java to run with.</summary>
+    internal static bool CannotWork(string log) =>
+        log.Contains(TooOld, StringComparison.Ordinal)
+        || log.Split('\n').Any(line => NoJava.Any(start => line.StartsWith(start, StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Keeps what a run with the debug file wrote, because the run that follows without it removes the log. Replaces
+    /// the one of an earlier run.
+    /// </summary>
+    internal static Task KeepDebugFileLogAsync(string workDir, string? reason, string log, CancellationToken ct) =>
+        TryWriteLogAsync(Path.Combine(workDir, DebugFileLogName), reason + Environment.NewLine + Environment.NewLine + log, ct);
 
     private static void TryDeleteLog(string path)
     {

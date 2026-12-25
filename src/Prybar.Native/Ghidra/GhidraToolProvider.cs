@@ -10,9 +10,10 @@ public sealed class GhidraToolProvider : IToolProvider
 
     public IReadOnlyList<string> Capabilities { get; } = ["native analyze --decompile", "native function", "native search (function names)"];
 
-    public async Task<ToolHealth> CheckAsync(CancellationToken ct = default)
+    public Task<ToolHealth> CheckAsync(CancellationToken ct = default) => CheckAsync(GhidraLocator.FindAnalyzeHeadless(), ct);
+
+    internal async Task<ToolHealth> CheckAsync(string? launcher, CancellationToken ct)
     {
-        var launcher = GhidraLocator.FindAnalyzeHeadless();
         if (launcher is null)
         {
             return new ToolHealth
@@ -41,6 +42,19 @@ public sealed class GhidraToolProvider : IToolProvider
             }
         }
 
+        if (IsTooOld(version))
+        {
+            return new ToolHealth
+            {
+                Name = Name,
+                Capabilities = Capabilities,
+                Available = false,
+                ResolvedPath = launcher,
+                Version = version,
+                Message = $"This is Ghidra {version}, which is too old: Prybar needs version {GhidraHeadlessRunner.MinVersion} or later.",
+            };
+        }
+
         return new ToolHealth
         {
             Name = Name,
@@ -51,4 +65,8 @@ public sealed class GhidraToolProvider : IToolProvider
             Message = $"Headless analyzer available{(string.IsNullOrEmpty(java) ? string.Empty : $"; it needs JDK {java} or later, which is not checked here")}. Static ELF/strings analysis works without it; decompilation and call graphs need it.",
         };
     }
+
+    /// <summary>False when the version cannot be read; then the analysis says whether it works.</summary>
+    private static bool IsTooOld(string? version) =>
+        Version.TryParse(new string([.. (version ?? string.Empty).TakeWhile(c => char.IsAsciiDigit(c) || c == '.')]), out var found) && found < Version.Parse(GhidraHeadlessRunner.MinVersion);
 }
