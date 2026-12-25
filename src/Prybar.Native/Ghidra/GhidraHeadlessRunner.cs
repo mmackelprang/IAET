@@ -28,10 +28,12 @@ public sealed record GhidraRunOptions
 public sealed record GhidraRunResult
 {
     public required bool Success { get; init; }
-    public required string OutputJsonPath { get; init; }
+
+    /// <summary>The JSON that the post-script wrote; null when the run failed.</summary>
+    public string? ExportJson { get; init; }
+
     public long DurationMs { get; init; }
     public string? ErrorMessage { get; init; }
-    public string? LogExcerpt { get; init; }
 }
 
 /// <summary>
@@ -48,7 +50,9 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     public const string LogFileName = "ghidra.log";
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
-    private static readonly SearchValues<char> LauncherCharacters = SearchValues.Create("&|<>^%!\"");
+    private const int DeleteAttempts = 5;
+    private static readonly TimeSpan DeletePause = TimeSpan.FromMilliseconds(200);
+    private static readonly SearchValues<char> BatchCharacters = SearchValues.Create("&|<>^%!\"(),;=");
     private const string ResourceName = "Prybar.Native.Ghidra.PrybarGhidraExport.java";
 
     public string AnalyzeHeadlessPath { get; } = analyzeHeadlessPath;
@@ -96,61 +100,67 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         return target;
     }
 
-    /// <summary>Whether Ghidra accepts a project in this folder and its launcher can be given the path.</summary>
-    internal static bool IsUsableFolder(string folder) =>
-        !folder.AsSpan().ContainsAny(LauncherCharacters)
+    /// <summary>
+    /// Whether Ghidra accepts a project in this folder and its launcher can be given the path. On Windows the
+    /// launcher is a batch file, and an argument is quoted only when it holds a space, so more characters break it.
+    /// </summary>
+    internal static bool IsUsableFolder(string folder, bool windows) =>
+        !(windows && folder.AsSpan().ContainsAny(BatchCharacters))
         && !folder.Split('/', '\\').Any(part => part.StartsWith('.'));
 
     public async Task<GhidraRunResult> RunAsync(string binaryPath, string workDir, GhidraRunOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         var sw = Stopwatch.StartNew();
-
-        Directory.CreateDirectory(workDir);
-        var outputJson = Path.Combine(workDir, Path.GetFileName(binaryPath) + ".ghidra.json");
-        var logPath = Path.Combine(workDir, LogFileName);
-        File.Delete(outputJson);
-        File.Delete(logPath);
-
-        var scratch = Directory.CreateTempSubdirectory("prybar-ghidra-").FullName;
+        string? scratch = null;
         try
         {
-            if (!IsUsableFolder(scratch))
-                return Failed($"Ghidra cannot work in the temporary folder {scratch}: no folder in its path may start with a dot or contain one of & | < > ^ % !. Set {(OperatingSystem.IsWindows() ? "TMP" : "TMPDIR")} to another folder.");
+            Directory.CreateDirectory(workDir);
+            var logPath = Path.Combine(workDir, LogFileName);
+            File.Delete(logPath);
+
+            scratch = Directory.CreateTempSubdirectory("prybar-ghidra-").FullName;
+            if (!IsUsableFolder(scratch, OperatingSystem.IsWindows()))
+                return Failed(OperatingSystem.IsWindows()
+                    ? $"Ghidra cannot work in the temporary folder {scratch}: no folder in its path may start with a dot or contain one of & | < > ^ % ! ( ) , ; =. Set TMP to another folder."
+                    : $"Ghidra cannot work in the temporary folder {scratch}: no folder in its path may start with a dot. Set TMPDIR to another folder.");
 
             var projectDir = Path.Combine(scratch, "project");
+            var scriptDir = Path.Combine(scratch, "scripts");
             var program = Path.Combine(scratch, "program.bin");
             var export = Path.Combine(scratch, "export.json");
             Directory.CreateDirectory(projectDir);
             File.Copy(binaryPath, program);
-            await MaterializeScriptAsync(Path.Combine(scratch, "scripts"), ct).ConfigureAwait(false);
+            // A read-only copy could not be deleted on Windows.
+            File.SetAttributes(program, FileAttributes.Normal);
+            await MaterializeScriptAsync(scriptDir, ct).ConfigureAwait(false);
 
-            var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, Path.Combine(scratch, "scripts"), export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
+            var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, scriptDir, export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
             if (exitCode is null)
                 return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.");
 
             if (exitCode == 0 && File.Exists(export))
             {
-                File.Move(export, outputJson);
-                return new GhidraRunResult { Success = true, OutputJsonPath = outputJson, DurationMs = sw.ElapsedMilliseconds, LogExcerpt = Tail(log, 4000) };
+                var json = await File.ReadAllTextAsync(export, ct).ConfigureAwait(false);
+                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds };
             }
 
-            await File.WriteAllTextAsync(logPath, log, ct).ConfigureAwait(false);
-            return Failed($"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}", log);
+            var message = $"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}";
+            await TryWriteLogAsync(logPath, log, ct).ConfigureAwait(false);
+            return Failed(message);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            // What the other providers found stays usable, as after any failed run.
+            return Failed($"Ghidra could not be run: {ex.Message}");
         }
         finally
         {
-            DeleteScratch(scratch);
+            if (scratch is not null)
+                await DeleteScratchAsync(scratch).ConfigureAwait(false);
         }
 
-        GhidraRunResult Failed(string message, string? log = null) => new()
-        {
-            Success = false,
-            OutputJsonPath = outputJson,
-            DurationMs = sw.ElapsedMilliseconds,
-            ErrorMessage = message,
-            LogExcerpt = log is null ? null : Tail(log, 4000),
-        };
+        GhidraRunResult Failed(string message) => new() { Success = false, DurationMs = sw.ElapsedMilliseconds, ErrorMessage = message };
     }
 
     /// <summary>Runs the launcher to its end. The exit code is null when the time limit was reached.</summary>
@@ -198,22 +208,44 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         }
     }
 
-    /// <summary>The first line in which Ghidra or its launcher names an error, for the message to the user.</summary>
+    /// <summary>
+    /// The first line in which Ghidra or its launcher names an error, for the message to the user. The command
+    /// interpreter does not mark its own errors, so without such a line the last one is used.
+    /// </summary>
     private static string Reason(string log)
     {
-        var line = log.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal));
+        var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal)) ?? lines.LastOrDefault();
         if (line is null)
             return string.Empty;
         return ": " + (line.Length <= MaxReasonChars ? line : line[..MaxReasonChars] + "...");
     }
 
-    private static void DeleteScratch(string folder)
+    private static async Task TryWriteLogAsync(string path, string log, CancellationToken ct)
     {
-        try { Directory.Delete(folder, recursive: true); }
-        catch (IOException) { /* still in use; it lies in the temporary files */ }
-        catch (UnauthorizedAccessException) { /* the same */ }
+        try { await File.WriteAllTextAsync(path, log, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the reason in the message matters more */ }
     }
 
-    private static string Tail(string text, int maxChars) =>
-        text.Length <= maxChars ? text : text[^maxChars..];
+    private static async Task DeleteScratchAsync(string folder)
+    {
+        for (var attempt = 1; attempt <= DeleteAttempts; attempt++)
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A Java process that was just stopped can hold it a moment longer.
+                if (attempt < DeleteAttempts)
+                    await Task.Delay(DeletePause).ConfigureAwait(false);
+            }
+        }
+    }
 }

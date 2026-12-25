@@ -402,10 +402,9 @@ internal sealed class EngineRun(
 
         var runner = new GhidraHeadlessRunner(launcher);
         var result = await runner.RunAsync(binaryPath, Path.Combine(_workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
-        if (!result.Success)
+        if (!result.Success || result.ExportJson is not { } json)
             return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error");
 
-        var json = await File.ReadAllTextAsync(result.OutputJsonPath, ct).ConfigureAwait(false);
         GhidraExport export;
         try
         {

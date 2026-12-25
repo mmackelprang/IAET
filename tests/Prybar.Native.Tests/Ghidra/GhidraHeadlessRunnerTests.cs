@@ -69,8 +69,7 @@ public sealed class GhidraHeadlessRunnerTests
         var result = await new GhidraHeadlessRunner(files.Launcher).RunAsync(program, work, new GhidraRunOptions { Decompile = true });
 
         result.Success.Should().BeTrue(result.ErrorMessage);
-        result.OutputJsonPath.Should().StartWith(work);
-        (await File.ReadAllTextAsync(result.OutputJsonPath)).Should().Contain("scriptVersion");
+        result.ExportJson.Should().Contain("scriptVersion");
         var args = files.Arguments();
         args.Should().Contain("decompile:true");
         args.Should().NotContain(a => a.Contains(".prybar-projects") || a.Contains('&') || a.Contains('%'));
@@ -94,12 +93,69 @@ public sealed class GhidraHeadlessRunnerTests
     }
 
     [Theory]
-    [InlineData("/tmp/prybar-ghidra-1", true)]
-    [InlineData("/home/a/.cache/prybar-ghidra-1", false)]
-    [InlineData("/tmp/a&b/prybar-ghidra-1", false)]
-    [InlineData("/tmp/a%b/prybar-ghidra-1", false)]
-    public void Temporary_folder_must_suit_Ghidra_and_its_launcher(string folder, bool usable) =>
-        GhidraHeadlessRunner.IsUsableFolder(folder).Should().Be(usable);
+    [InlineData("/tmp/a (b) & c/prybar-ghidra-1", false, true)]
+    [InlineData("/home/a/.cache/prybar-ghidra-1", false, false)]
+    [InlineData(@"C:\Users\Jürgen B\Temp\prybar-ghidra-1", true, true)]
+    [InlineData(@"C:\.tmp\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a&b\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a%b\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a (b)\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a,b\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a;b\prybar-ghidra-1", true, false)]
+    [InlineData(@"C:\a=b\prybar-ghidra-1", true, false)]
+    public void Temporary_folder_must_suit_Ghidra_and_its_launcher(string folder, bool windows, bool usable) =>
+        GhidraHeadlessRunner.IsUsableFolder(folder, windows).Should().Be(usable);
+
+    [Fact]
+    public async Task Two_runs_of_the_same_file_do_not_disturb_each_other()
+    {
+        using var first = new FakeGhidra(succeeds: true);
+        using var second = new FakeGhidra(succeeds: true);
+        var program = first.AddProgram("a.exe");
+        var work = Path.Combine(first.Root, "work");
+
+        var results = await Task.WhenAll(new[] { first, second }.Select(f =>
+            new GhidraHeadlessRunner(f.Launcher).RunAsync(program, work, new GhidraRunOptions())));
+
+        results.Should().OnlyContain(r => r.Success && r.ExportJson != null);
+    }
+
+    [Fact]
+    public async Task Launcher_that_cannot_start_is_a_failed_run()
+    {
+        using var files = new FakeGhidra(succeeds: true);
+
+        var result = await new GhidraHeadlessRunner(Path.Combine(files.Root, "missing")).RunAsync(files.AddProgram("a.exe"), files.Root, new GhidraRunOptions());
+
+        result.Success.Should().BeFalse();
+        result.ErrorMessage.Should().StartWith("Ghidra could not be run: ");
+    }
+
+    [Fact]
+    public async Task Input_that_cannot_be_read_is_a_failed_run()
+    {
+        using var files = new FakeGhidra(succeeds: true);
+
+        var result = await new GhidraHeadlessRunner(files.Launcher).RunAsync(Path.Combine(files.Root, "gone.exe"), files.Root, new GhidraRunOptions());
+
+        result.Success.Should().BeFalse();
+        result.ErrorMessage.Should().StartWith("Ghidra could not be run: ");
+    }
+
+    [Fact]
+    public async Task Copy_of_a_read_only_file_is_deleted()
+    {
+        using var files = new FakeGhidra(succeeds: true);
+        var program = files.AddProgram("a.exe");
+        File.SetAttributes(program, FileAttributes.ReadOnly);
+
+        var result = await new GhidraHeadlessRunner(files.Launcher).RunAsync(program, files.Root, new GhidraRunOptions());
+
+        File.GetAttributes(program).Should().HaveFlag(FileAttributes.ReadOnly);
+        File.SetAttributes(program, FileAttributes.Normal);
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        Directory.Exists(Path.GetDirectoryName(files.Arguments()[0])).Should().BeFalse();
+    }
 
     [Fact]
     public void ParameterKey_changes_with_options()
