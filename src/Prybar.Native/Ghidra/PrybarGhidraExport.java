@@ -5,7 +5,9 @@
 //
 //   analyzeHeadless <projDir> <projName> -import <binary> -deleteProject \
 //       -scriptPath <dir containing this file> \
-//       -postScript PrybarGhidraExport.java <output.json> [decompile=true|false] [maxFunctions=N] [maxPseudocodeChars=N]
+//       -postScript PrybarGhidraExport.java <output.json> [decompile:true|false] [maxFunctions:N] [maxPseudocodeChars:N]
+//
+// The options use a colon because analyzeHeadless.bat splits its arguments at an equals sign.
 //
 // The script is read-only with respect to the binary: Ghidra works on its own ephemeral project
 // database and never modifies the input file.
@@ -39,7 +41,7 @@ import ghidra.program.model.symbol.SymbolType;
 
 public class PrybarGhidraExport extends GhidraScript {
 
-    public static final String SCRIPT_VERSION = "1";
+    public static final String SCRIPT_VERSION = "2";
 
     @Override
     protected void run() throws Exception {
@@ -54,12 +56,12 @@ public class PrybarGhidraExport extends GhidraScript {
         int maxPseudocodeChars = 20000;
         for (int i = 1; i < args.length; i++) {
             String a = args[i];
-            if (a.startsWith("decompile=")) {
-                decompile = Boolean.parseBoolean(a.substring("decompile=".length()));
-            } else if (a.startsWith("maxFunctions=")) {
-                maxFunctions = Integer.parseInt(a.substring("maxFunctions=".length()));
-            } else if (a.startsWith("maxPseudocodeChars=")) {
-                maxPseudocodeChars = Integer.parseInt(a.substring("maxPseudocodeChars=".length()));
+            if (a.startsWith("decompile:")) {
+                decompile = Boolean.parseBoolean(a.substring("decompile:".length()));
+            } else if (a.startsWith("maxFunctions:")) {
+                maxFunctions = Integer.parseInt(a.substring("maxFunctions:".length()));
+            } else if (a.startsWith("maxPseudocodeChars:")) {
+                maxPseudocodeChars = Integer.parseInt(a.substring("maxPseudocodeChars:".length()));
             }
         }
 

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -34,13 +36,19 @@ public sealed record GhidraRunResult
 
 /// <summary>
 /// Drives Ghidra's headless analyzer against one binary and collects the JSON written by the
-/// packaged <c>PrybarGhidraExport.java</c> post-script. The project is created in a scratch
-/// directory and deleted afterwards (<c>-deleteProject</c>), and the input file is never modified.
+/// packaged <c>PrybarGhidraExport.java</c> post-script. Ghidra works on a copy in a temporary folder, which is
+/// deleted afterwards, and every path it gets lies in that folder. Two reasons: it refuses a project below a
+/// folder that starts with a dot, such as <c>.prybar-projects</c>, and on Windows its launcher is a batch file,
+/// where a name with <c>&amp;</c> could run as a command.
 /// </summary>
 public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
 {
     public const string ScriptFileName = "PrybarGhidraExport.java";
-    public const string ScriptVersion = "1";
+    public const string ScriptVersion = "2";
+    public const string LogFileName = "ghidra.log";
+    private const int MaxReasonChars = 300;
+    private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
+    private static readonly SearchValues<char> LauncherCharacters = SearchValues.Create("&|<>^%!\"");
     private const string ResourceName = "Prybar.Native.Ghidra.PrybarGhidraExport.java";
 
     public string AnalyzeHeadlessPath { get; } = analyzeHeadlessPath;
@@ -58,9 +66,9 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             "-scriptPath", scriptDir,
             "-postScript", ScriptFileName,
             outputJson,
-            string.Create(CultureInfo.InvariantCulture, $"decompile={(options.Decompile ? "true" : "false")}"),
-            string.Create(CultureInfo.InvariantCulture, $"maxFunctions={options.MaxFunctions}"),
-            string.Create(CultureInfo.InvariantCulture, $"maxPseudocodeChars={options.MaxPseudocodeChars}"),
+            string.Create(CultureInfo.InvariantCulture, $"decompile:{(options.Decompile ? "true" : "false")}"),
+            string.Create(CultureInfo.InvariantCulture, $"maxFunctions:{options.MaxFunctions}"),
+            string.Create(CultureInfo.InvariantCulture, $"maxPseudocodeChars:{options.MaxPseudocodeChars}"),
         };
         if (!string.IsNullOrWhiteSpace(options.LanguageId))
         {
@@ -88,86 +96,122 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         return target;
     }
 
+    /// <summary>Whether Ghidra accepts a project in this folder and its launcher can be given the path.</summary>
+    internal static bool IsUsableFolder(string folder) =>
+        !folder.AsSpan().ContainsAny(LauncherCharacters)
+        && !folder.Split('/', '\\').Any(part => part.StartsWith('.'));
+
     public async Task<GhidraRunResult> RunAsync(string binaryPath, string workDir, GhidraRunOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         var sw = Stopwatch.StartNew();
 
         Directory.CreateDirectory(workDir);
-        var projectDir = Path.Combine(workDir, "ghidra-project");
-        var scriptDir = Path.Combine(workDir, "ghidra-scripts");
         var outputJson = Path.Combine(workDir, Path.GetFileName(binaryPath) + ".ghidra.json");
-        // A killed or crashed earlier run leaves a locked project behind; start clean so -import never
-        // collides with an existing program.
-        if (Directory.Exists(projectDir))
-            Directory.Delete(projectDir, recursive: true);
-        Directory.CreateDirectory(projectDir);
-        await MaterializeScriptAsync(scriptDir, ct).ConfigureAwait(false);
-        if (File.Exists(outputJson))
-            File.Delete(outputJson);
+        var logPath = Path.Combine(workDir, LogFileName);
+        File.Delete(outputJson);
+        File.Delete(logPath);
 
+        var scratch = Directory.CreateTempSubdirectory("prybar-ghidra-").FullName;
+        try
+        {
+            if (!IsUsableFolder(scratch))
+                return Failed($"Ghidra cannot work in the temporary folder {scratch}: no folder in its path may start with a dot or contain one of & | < > ^ % !. Set {(OperatingSystem.IsWindows() ? "TMP" : "TMPDIR")} to another folder.");
+
+            var projectDir = Path.Combine(scratch, "project");
+            var program = Path.Combine(scratch, "program.bin");
+            var export = Path.Combine(scratch, "export.json");
+            Directory.CreateDirectory(projectDir);
+            File.Copy(binaryPath, program);
+            await MaterializeScriptAsync(Path.Combine(scratch, "scripts"), ct).ConfigureAwait(false);
+
+            var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, Path.Combine(scratch, "scripts"), export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
+            if (exitCode is null)
+                return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.");
+
+            if (exitCode == 0 && File.Exists(export))
+            {
+                File.Move(export, outputJson);
+                return new GhidraRunResult { Success = true, OutputJsonPath = outputJson, DurationMs = sw.ElapsedMilliseconds, LogExcerpt = Tail(log, 4000) };
+            }
+
+            await File.WriteAllTextAsync(logPath, log, ct).ConfigureAwait(false);
+            return Failed($"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}", log);
+        }
+        finally
+        {
+            DeleteScratch(scratch);
+        }
+
+        GhidraRunResult Failed(string message, string? log = null) => new()
+        {
+            Success = false,
+            OutputJsonPath = outputJson,
+            DurationMs = sw.ElapsedMilliseconds,
+            ErrorMessage = message,
+            LogExcerpt = log is null ? null : Tail(log, 4000),
+        };
+    }
+
+    /// <summary>Runs the launcher to its end. The exit code is null when the time limit was reached.</summary>
+    private async Task<(int? ExitCode, string Log)> RunLauncherAsync(IReadOnlyList<string> arguments, string workingDirectory, TimeSpan timeout, CancellationToken ct)
+    {
         var psi = new ProcessStartInfo(AnalyzeHeadlessPath)
         {
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = workDir,
+            WorkingDirectory = workingDirectory,
         };
-        foreach (var a in BuildArguments(projectDir, "prybar", binaryPath, scriptDir, outputJson, options))
+        foreach (var a in arguments)
             psi.ArgumentList.Add(a);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start Ghidra at: {AnalyzeHeadlessPath}");
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(options.ProcessTimeout);
-
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-        string stdout = string.Empty, stderr = string.Empty;
-        var timedOut = false;
+        timeoutCts.CancelAfter(timeout);
         try
         {
+            // The launcher asks for a Java folder or a key press when something is wrong; nobody can answer.
+            proc.StandardInput.Close();
+            var stdout = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var stderr = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
             await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            stdout = await stdoutTask.ConfigureAwait(false);
-            stderr = await stderrTask.ConfigureAwait(false);
+            return (proc.ExitCode, await stdout.ConfigureAwait(false) + Environment.NewLine + await stderr.ConfigureAwait(false));
         }
         catch (OperationCanceledException)
         {
             // Timeout or caller cancellation: never leave a headless JVM running against the scratch project.
             try { proc.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { /* already exited */ }
+            catch (Win32Exception) { /* exiting or access denied; nothing more to do */ }
 
-            if (ct.IsCancellationRequested)
-                throw;
-            timedOut = true;
+            // Its files can only be deleted once it is really gone.
+            try { await proc.WaitForExitAsync(CancellationToken.None).WaitAsync(ExitGrace, CancellationToken.None).ConfigureAwait(false); }
+            catch (TimeoutException) { /* the folder stays in the temporary files */ }
+
+            ct.ThrowIfCancellationRequested();
+            return (null, string.Empty);
         }
+    }
 
-        sw.Stop();
-        var excerpt = Tail(stdout + Environment.NewLine + stderr, 4000);
+    /// <summary>The first line in which Ghidra or its launcher names an error, for the message to the user.</summary>
+    private static string Reason(string log)
+    {
+        var line = log.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal));
+        if (line is null)
+            return string.Empty;
+        return ": " + (line.Length <= MaxReasonChars ? line : line[..MaxReasonChars] + "...");
+    }
 
-        if (timedOut)
-        {
-            return new GhidraRunResult
-            {
-                Success = false,
-                OutputJsonPath = outputJson,
-                DurationMs = sw.ElapsedMilliseconds,
-                ErrorMessage = $"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.",
-                LogExcerpt = excerpt,
-            };
-        }
-
-        var ok = proc.ExitCode == 0 && File.Exists(outputJson);
-        return new GhidraRunResult
-        {
-            Success = ok,
-            OutputJsonPath = outputJson,
-            DurationMs = sw.ElapsedMilliseconds,
-            ErrorMessage = ok ? null : $"analyzeHeadless exited with code {proc.ExitCode}" + (File.Exists(outputJson) ? string.Empty : " and produced no export file"),
-            LogExcerpt = excerpt,
-        };
+    private static void DeleteScratch(string folder)
+    {
+        try { Directory.Delete(folder, recursive: true); }
+        catch (IOException) { /* still in use; it lies in the temporary files */ }
+        catch (UnauthorizedAccessException) { /* the same */ }
     }
 
     private static string Tail(string text, int maxChars) =>

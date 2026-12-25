@@ -20,11 +20,11 @@ public sealed class GhidraToolProvider : IToolProvider
                 Name = Name,
                 Capabilities = Capabilities,
                 Available = false,
-                Message = "Ghidra not found. Install from https://github.com/NationalSecurityAgency/ghidra/releases and set GHIDRA_INSTALL_DIR (or PRYBAR_GHIDRA_PATH) to the install directory. Requires a JDK 21+.",
+                Message = "Ghidra not found. Install from https://github.com/NationalSecurityAgency/ghidra/releases and set GHIDRA_INSTALL_DIR (or PRYBAR_GHIDRA_PATH) to the install directory. Ghidra 12.2 needs JDK 25, 12.1 needs JDK 21.",
             };
         }
 
-        string? version = null;
+        string? version = null, java = null;
         var root = Path.GetDirectoryName(Path.GetDirectoryName(launcher));
         if (root is not null)
         {
@@ -34,10 +34,9 @@ public sealed class GhidraToolProvider : IToolProvider
                 foreach (var line in await File.ReadAllLinesAsync(props, ct).ConfigureAwait(false))
                 {
                     if (line.StartsWith("application.version=", StringComparison.Ordinal))
-                    {
                         version = line["application.version=".Length..].Trim();
-                        break;
-                    }
+                    else if (line.StartsWith("application.java.min=", StringComparison.Ordinal))
+                        java = line["application.java.min=".Length..].Trim();
                 }
             }
         }
@@ -49,7 +48,7 @@ public sealed class GhidraToolProvider : IToolProvider
             Available = true,
             ResolvedPath = launcher,
             Version = version,
-            Message = "Headless analyzer available. Static ELF/strings analysis works without it; decompilation and call graphs need it.",
+            Message = $"Headless analyzer available{(string.IsNullOrEmpty(java) ? string.Empty : $"; it needs JDK {java} or later, which is not checked here")}. Static ELF/strings analysis works without it; decompilation and call graphs need it.",
         };
     }
 }

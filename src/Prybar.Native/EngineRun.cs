@@ -349,6 +349,8 @@ internal sealed class EngineRun(
                 limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
             if (!options.Decompile)
                 limitations.Add(NoPseudocode);
+            else if (Functions.All(f => f.Pseudocode is null))
+                limitations.Add("Ghidra exported no pseudocode for any function.");
         }
         else
         {
@@ -356,7 +358,7 @@ internal sealed class EngineRun(
             AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
                 format == BinaryFormat.Unknown
                     ? FailureAction(null, string.Empty, string.Empty)
-                    : "Check the log excerpt in native/work, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
+                    : $"Read {GhidraHeadlessRunner.LogFileName} in native/work/work/{sha[..12]} when it exists, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
         }
     }
 
