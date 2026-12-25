@@ -19,6 +19,8 @@ public sealed class DebugFilesTests : IDisposable
     private const string GhidraFailed = "The debug file Shop.pdb made Ghidra fail and was not used.";
     private const string NotReadable = "The debug file Shop.pdb could not be read and was not used.";
 
+    private const string TimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. Raise --ghidra-timeout and run the analysis again.";
+
     private readonly string _dir = Directory.CreateTempSubdirectory("prybar-debug-files-").FullName;
 
     private string Native => Path.Combine(_dir, "project", "native");
@@ -419,19 +421,24 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
-    public async Task Rebuilt_debug_file_does_not_replace_the_one_that_Ghidra_loaded()
+    public async Task Copy_that_Ghidra_loaded_comes_before_a_newer_file()
     {
         var program = Program(Recorded);
         Write("app/Shop.pdb", "good");
         using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var refuses = new FakeGhidra(succeeds: true);
         var good = (await ProvideAsync(program))!;
-        var first = await AnalyzeAsync(program, loads, good);
+        await AnalyzeAsync(program, loads, good);
         Write("app/Shop.pdb", "of the next build");
 
-        (await ProvideAsync(program, first)).Should().Be(good);
-        (await ProvideAsync(program, first with { Sha256 = "other" })).Should().NotBe(good, "that was another program");
+        (await ProvideAsync(program)).Should().Be(good);
+        await AnalyzeAsync(program, loads, good, NativeEngine.Zword);
+        (await ProvideAsync(program)).Should().Be(good, "zword does not use it, which says nothing about it");
+        var other = Program(Recorded, "other.exe", Machine.Amd64);
+        (await ProvideAsync(other)).Should().NotBe(good, "that is another program");
 
-        // Nothing is known, as after the knowledge was deleted: the new file comes first, and both stay.
+        // It was loaded once, but not any more: the new file comes first, and both stay.
+        await AnalyzeAsync(program, refuses, good, useCache: false);
         var rebuilt = (await ProvideAsync(program))!;
         (await File.ReadAllTextAsync(rebuilt)).Should().Be("of the next build");
         (await File.ReadAllTextAsync(good)).Should().Be("good");
@@ -440,9 +447,59 @@ public sealed class DebugFilesTests : IDisposable
         (await ProvideAsync(program)).Should().Be(rebuilt, "it is the newest copy");
         File.SetLastWriteTimeUtc(rebuilt, DateTime.UtcNow.AddHours(-2));
         (await ProvideAsync(program)).Should().Be(good);
+
+        await AnalyzeAsync(program, loads, good);
         await File.WriteAllTextAsync(good, "changed by hand");
         Write("app/Shop.pdb", "good");
-        (await File.ReadAllTextAsync((await ProvideAsync(program, first))!)).Should().Be("good", "a copy with another hash is not the one that was used");
+        (await File.ReadAllTextAsync((await ProvideAsync(program))!)).Should().Be("good", "a copy with another hash is not the one that was loaded");
+    }
+
+    [Fact]
+    public async Task Of_two_loaded_copies_the_last_one_comes_first()
+    {
+        var program = Program(Recorded);
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        Write("app/Shop.pdb", "one");
+        var one = (await ProvideAsync(program))!;
+        Write("app/Shop.pdb", "two");
+        var two = (await ProvideAsync(program))!;
+        await AnalyzeAsync(program, loads, two);
+        await AnalyzeAsync(program, loads, one);
+        File.SetLastWriteTimeUtc(Path.Combine(Path.GetDirectoryName(two)!, "loaded"), DateTime.UtcNow.AddHours(-1));
+
+        (await ProvideAsync(program)).Should().Be(one);
+        Directory.GetFiles(Path.Combine(_dir, "app")).Should().BeEquivalentTo(program, Path.Combine(_dir, "app", "Shop.pdb"));
+    }
+
+    [Theory]
+    [InlineData("fail", true, false)]
+    [InlineData("time out", true, false)]
+    [InlineData(null, false, true)]
+    public async Task Copy_that_makes_Ghidra_fail_is_not_preferred_any_more(string? how, bool worksWithoutIt, bool stays)
+    {
+        var program = Program(Recorded);
+        Write("app/Shop.pdb", "x");
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var fails = new FakeGhidra(succeeds: worksWithoutIt, withDebugFile: how);
+        var copy = (await ProvideAsync(program))!;
+        await AnalyzeAsync(program, loads, copy);
+        Write("app/Shop.pdb", "of the next build");
+
+        await AnalyzeAsync(program, fails, copy, useCache: false);
+
+        (await ProvideAsync(program) == copy).Should().Be(stays, "it is not to blame when Ghidra fails without it too");
+    }
+
+    [Fact]
+    public async Task File_outside_the_project_gets_no_marker()
+    {
+        var program = Program(Recorded);
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        var beside = Write("app/Shop.pdb", "x");
+
+        (await AnalyzeAsync(program, loads, beside)).DebugFile!.State.Should().Be(DebugFileState.Used);
+
+        Directory.GetFiles(Path.Combine(_dir, "app")).Should().BeEquivalentTo(program, beside);
     }
 
     [Fact]
@@ -451,7 +508,7 @@ public sealed class DebugFilesTests : IDisposable
         var program = Program(Recorded);
         Write("second/Shop.pdb", "x");
 
-        (await DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app"), Path.Combine(_dir, "second")], Native, new NativeAnalysisOptions { Engine = NativeEngine.None }, []))
+        (await DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app"), Path.Combine(_dir, "second")], Native, new NativeAnalysisOptions { Engine = NativeEngine.None }))
             .Should().Be(Path.Combine(_dir, "second", "Shop.pdb"));
     }
 
@@ -469,7 +526,7 @@ public sealed class DebugFilesTests : IDisposable
         using var ghidra = new FakeGhidra(succeeds: true);
 
         var path = await DebugFiles.ProvideAsync(program, [], Native,
-            new NativeAnalysisOptions { Engine = engine, ZwordRunner = Zword(), GhidraPath = hasGhidra ? ghidra.Launcher : Path.Combine(_dir, "none"), UseGhidra = hasGhidra }, []);
+            new NativeAnalysisOptions { Engine = engine, ZwordRunner = Zword(), GhidraPath = hasGhidra ? ghidra.Launcher : Path.Combine(_dir, "none"), UseGhidra = hasGhidra });
 
         path.Should().Match(p => copied ? p.StartsWith(Native, StringComparison.Ordinal) : p == original);
         Directory.Exists(Path.Combine(Native, "debug-files")).Should().Be(copied);
@@ -508,6 +565,136 @@ public sealed class DebugFilesTests : IDisposable
 
         ghidra.Runs.Should().Be(1);
         info.DebugFile!.State.Should().Be(DebugFileState.Used);
+    }
+
+    [Theory]
+    [InlineData(true, true, 1)]
+    [InlineData(true, false, 2)]
+    [InlineData(false, false, 1)]
+    public async Task Result_of_an_analysis_that_timed_out_says_so_and_is_not_stored(bool hasDebugFile, bool loadsIt, int runs)
+    {
+        var program = Program(Recorded);
+        var debug = hasDebugFile ? Write("app/Shop.pdb", "x") : null;
+        using var slow = new FakeGhidra(succeeds: true, loadsDebugFile: loadsIt, timesOut: true);
+        using var complete = new FakeGhidra(succeeds: true, loadsDebugFile: loadsIt);
+
+        var first = await AnalyzeAsync(program, slow, debug);
+        var later = await AnalyzeAsync(program, complete, debug);
+
+        slow.Runs.Should().Be(runs);
+        first.Functions.Should().ContainSingle();
+        first.Limitations.Should().ContainSingle(l => l == TimedOut);
+        first.Evidence.Single(e => e.Provider == "ghidra").Limitations.Should().Contain(TimedOut);
+        complete.Runs.Should().Be(1, "an incomplete result must not stand in for one with more time");
+        later.Limitations.Should().NotContain(TimedOut);
+        later.Evidence.Single(e => e.Provider == "ghidra").Limitations.Should().NotContain(TimedOut);
+    }
+
+    [Fact]
+    public async Task Analysis_that_timed_out_without_functions_is_no_proof_that_there_are_none()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true, timesOut: true, findsFunction: false);
+
+        var info = await AnalyzeAsync(Program(null), ghidra, null);
+
+        info.Engine!.Outcome.Should().Be(EngineOutcome.Failed);
+        info.Limitations.Should().ContainSingle(l => l == "Ghidra run failed: it stopped its analysis at the time limit and had found no functions");
+    }
+
+    [Theory]
+    [InlineData(null, NativeEngine.Ghidra)]
+    [InlineData("other", NativeEngine.Ghidra)]
+    [InlineData(null, NativeEngine.Auto)]
+    public async Task Complete_functions_replace_those_of_an_analysis_that_timed_out(string? debugFile, NativeEngine engine)
+    {
+        var program = Program(Recorded, machine: engine == NativeEngine.Auto ? Machine.Amd64 : Machine.I386);
+        using var slow = new FakeGhidra(succeeds: true, loadsDebugFile: true, timesOut: true);
+        using var complete = new FakeGhidra(succeeds: true);
+        var first = await AnalyzeAsync(program, slow, Write("app/Shop.pdb", "x"));
+        var second = await AnalyzeAsync(program, complete, debugFile is null ? null : Write("app/Shop.pdb", debugFile), engine);
+
+        var once = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        foreach (var info in new[] { once, EarlierResults.Keep(once, once) })
+        {
+            info.Functions.Should().BeSameAs(second.Functions);
+            info.DebugFile.Should().Be(second.DebugFile);
+            info.Limitations.Should().NotContain(TimedOut).And.NotContain(l => l.Contains("earlier run"));
+        }
+    }
+
+    [Fact]
+    public async Task Functions_with_names_stay_when_the_later_analysis_timed_out_too()
+    {
+        var program = Program(Recorded);
+        using var slow = new FakeGhidra(succeeds: true, loadsDebugFile: true, timesOut: true);
+        using var slowWithout = new FakeGhidra(succeeds: true, timesOut: true);
+        var first = await AnalyzeAsync(program, slow, Write("app/Shop.pdb", "x"));
+        var second = await AnalyzeAsync(program, slowWithout, null);
+
+        var kept = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        kept.DebugFile!.State.Should().Be(DebugFileState.Used);
+        kept.Limitations.Should().ContainSingle(l => l == TimedOut, "it is also true for the functions that stay");
+        EarlierResults.Keep(kept, second with { Functions = [], Evidence = [], Limitations = [] }).Limitations.Should().Contain(TimedOut);
+    }
+
+    [Theory]
+    [InlineData("ERROR: Failed to find a supported JDK.")]
+    [InlineData("ERROR: The 'java' command could not be found in your PATH or with JAVA_HOME.")]
+    [InlineData("ERROR: Unable to prompt user for JDK path, no TTY detected.")]
+    [InlineData("PrybarGhidraExport.java:3: error: package ghidra.program.model.sourcemap does not exist")]
+    public async Task Run_is_not_repeated_when_the_debug_file_cannot_be_the_reason(string error)
+    {
+        using var ghidra = new FakeGhidra(succeeds: false, error: error);
+
+        var info = await AnalyzeAsync(Program(Recorded), ghidra, Write("app/Shop.pdb", "x"));
+
+        ghidra.Runs.Should().Be(1);
+        info.DebugFile!.State.Should().Be(DebugFileState.NotUsed);
+        info.Limitations.Should().NotContain(GhidraFailed).And.ContainSingle(l => l.StartsWith("Ghidra run failed"));
+    }
+
+    [Theory]
+    [InlineData("fail", "the project folder is not permitted")]
+    [InlineData("time out", "Analysis timed out at")]
+    public async Task Output_of_the_run_with_the_debug_file_is_kept(string how, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(how);
+        var program = Program(Recorded);
+        var debug = Write("app/Shop.pdb", "damaged");
+        using var ghidra = new FakeGhidra(succeeds: true, withDebugFile: how);
+        await AnalyzeAsync(program, ghidra, debug);
+        var log = Directory.GetFiles(Path.Combine(_dir, "analysis"), "ghidra-with-debug-file.log", SearchOption.AllDirectories).Should().ContainSingle().Subject;
+        Path.GetDirectoryName(log).Should().EndWith((await NativeAnalysisCache.HashFileAsync(program))[..12]);
+        (await File.ReadAllTextAsync(log)).Should().Contain(reason);
+
+        await File.WriteAllTextAsync(log, "leftover");
+        using var failsAlways = new FakeGhidra(succeeds: false);
+        await AnalyzeAsync(program, failsAlways, debug, useCache: false);
+
+        (await File.ReadAllTextAsync(log)).Should().NotContain("leftover").And.Contain("not permitted");
+        File.Exists(Path.Combine(Path.GetDirectoryName(log)!, "ghidra.log")).Should().BeTrue("it is the log of the second run");
+    }
+
+    [Theory]
+    [InlineData(1, 600)]
+    [InlineData(30, 600)]
+    [InlineData(60, 1200)]
+    [InlineData(10080, 201600)]
+    public async Task Raising_the_time_limit_gives_the_analysis_more_time(int minutes, int seconds)
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+
+        await NativeBinaryAnalyzer.AnalyzeAsync(Program(null), "native/binaries/shop.exe", null, new NativeAnalysisOptions
+        {
+            Engine = NativeEngine.Ghidra,
+            GhidraPath = ghidra.Launcher,
+            GhidraTimeout = TimeSpan.FromMinutes(minutes),
+            WorkDirectory = Path.Combine(_dir, "analysis"),
+        });
+
+        ghidra.Arguments().Should().ContainInConsecutiveOrder("-analysisTimeoutPerFile", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -690,8 +877,8 @@ public sealed class DebugFilesTests : IDisposable
     private FileInfo? Find(string program, string? folder) => DebugFiles.Find(program, folder, letter => letter == 'C' ? Drive : null);
 
     /// <summary>With a launcher that is only looked for, not started.</summary>
-    private Task<string?> ProvideAsync(string program, params NativeBinaryInfo[] stored) => DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app")], Native,
-        new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Write("analyzeHeadless", "x") }, stored);
+    private Task<string?> ProvideAsync(string program) => DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app")], Native,
+        new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Write("analyzeHeadless", "x") });
 
     private Task<NativeBinaryInfo> AnalyzeAsync(string program, FakeGhidra ghidra, string? debugFile, NativeEngine engine = NativeEngine.Ghidra, bool useCache = true, CancellationToken ct = default) =>
         NativeBinaryAnalyzer.AnalyzeAsync(program, "native/binaries/shop.exe", null, new NativeAnalysisOptions

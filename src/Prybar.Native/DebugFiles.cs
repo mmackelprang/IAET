@@ -23,6 +23,9 @@ public static class DebugFiles
     private const int MaxEntryBytes = 4096;
     private const int SignatureLength = 4;
     private const string Extension = ".pdb";
+
+    /// <summary>An empty file beside a copy that Ghidra has loaded. The name cannot be that of a debug file.</summary>
+    private const string Marker = "loaded";
     private static readonly SearchValues<char> NotInFolders = SearchValues.Create("<>:\"|?*");
 
     /// <summary>The path that the linker wrote into the program (CodeView entry); null when there is none or it is damaged.</summary>
@@ -222,10 +225,9 @@ public static class DebugFiles
     /// <param name="sourceFolders">The folders the program came from; none for the one it is in.</param>
     /// <param name="nativeDirectory">The folder <c>native</c> of the project.</param>
     /// <param name="options">The options of the analysis, which decide the engine.</param>
-    /// <param name="stored">What the project knows from earlier runs.</param>
     /// <param name="ct">Cancels reading and copying.</param>
     public static async Task<string?> ProvideAsync(string programPath, IReadOnlyList<string> sourceFolders, string nativeDirectory,
-        NativeAnalysisOptions options, IEnumerable<NativeBinaryInfo> stored, CancellationToken ct = default)
+        NativeAnalysisOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(programPath);
         ArgumentNullException.ThrowIfNull(sourceFolders);
@@ -236,10 +238,10 @@ public static class DebugFiles
         var image = await File.ReadAllBytesAsync(programPath, ct).ConfigureAwait(false);
         var sha = Convert.ToHexStringLower(SHA256.HashData(image));
 
-        foreach (var used in stored.Where(b => b.Sha256 == sha && b.DebugFile is { State: DebugFileState.Used }).Select(b => b.DebugFile!.Sha256))
+        foreach (var loaded in LoadedCopies(name, sha, nativeDirectory))
         {
-            if (used?.Length >= HashDigits && PathInProject(name, sha, used, nativeDirectory) is var copy && await HasHashAsync(copy, used, ct).ConfigureAwait(false))
-                return copy;
+            if (await FitsFolderAsync(loaded, ct).ConfigureAwait(false))
+                return loaded.FullName;
         }
 
         var folders = sourceFolders.Count > 0 ? sourceFolders : [Path.GetDirectoryName(Path.GetFullPath(programPath))!];
@@ -254,17 +256,63 @@ public static class DebugFiles
     private static string PathInProject(string name, string programSha256, string sha256, string nativeDirectory) =>
         Path.Combine(nativeDirectory, Folder, programSha256[..HashDigits], sha256[..HashDigits], name);
 
-    private static string? NewestCopy(string name, string programSha256, string nativeDirectory)
+    private static string? NewestCopy(string name, string programSha256, string nativeDirectory) =>
+        Copies(name, programSha256, nativeDirectory).MaxBy(f => f.LastWriteTimeUtc)?.FullName;
+
+    /// <summary>The copies that Ghidra has loaded for this program, the last one first.</summary>
+    private static IEnumerable<FileInfo> LoadedCopies(string name, string programSha256, string nativeDirectory) =>
+        Copies(name, programSha256, nativeDirectory)
+            .Select(copy => (Copy: copy, Marker: new FileInfo(Path.Combine(copy.DirectoryName!, Marker))))
+            .Where(c => c.Marker.Exists)
+            .OrderByDescending(c => c.Marker.LastWriteTimeUtc)
+            .Select(c => c.Copy);
+
+    private static List<FileInfo> Copies(string name, string programSha256, string nativeDirectory)
     {
         try
         {
             var folder = new DirectoryInfo(Path.Combine(nativeDirectory, Folder, programSha256[..HashDigits]));
-            return !folder.Exists ? null : folder.EnumerateDirectories().Select(d => PlainFile(Path.Combine(d.FullName, name))).OfType<FileInfo>()
-                .MaxBy(f => f.LastWriteTimeUtc)?.FullName;
+            return !folder.Exists ? [] : folder.EnumerateDirectories().Select(d => PlainFile(Path.Combine(d.FullName, name))).OfType<FileInfo>().ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return null;
+            return [];
+        }
+    }
+
+    /// <summary>Whether a copy still has the content that its folder is named after.</summary>
+    private static async Task<bool> FitsFolderAsync(FileInfo copy, CancellationToken ct)
+    {
+        try
+        {
+            return await HashAsync(copy.FullName, MaxBytes, ct).ConfigureAwait(false) is { } sha && sha[..HashDigits] == copy.Directory!.Name;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Remembers for a copy in the project whether Ghidra loaded it, so that later runs take it before any other. Does
+    /// nothing for a file that is not such a copy, because nothing is written beside the user's own files.
+    /// </summary>
+    internal static void SetLoaded(string path, string sha256, string programSha256, bool loaded)
+    {
+        var folder = new FileInfo(path).Directory!;
+        if (folder.Name != sha256[..HashDigits] || folder.Parent?.Name != programSha256[..HashDigits] || folder.Parent.Parent?.Name != Folder)
+            return;
+        var marker = Path.Combine(folder.FullName, Marker);
+        try
+        {
+            if (loaded)
+                File.WriteAllBytes(marker, []);
+            else
+                File.Delete(marker);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Another run does the same, or the folder is read-only. Then the copy is only not preferred.
         }
     }
 
@@ -363,6 +411,13 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
 
     /// <summary>Ghidra gave no useful result with it.</summary>
     public RecordedDebugFile Harmful() => this with { Problem = "made Ghidra fail" };
+
+    /// <summary>Remembers for later runs how Ghidra got on with the file. One that could not be read says nothing about that.</summary>
+    public void Remember(string programSha256, bool loaded)
+    {
+        if (Path is not null && Sha256 is not null)
+            DebugFiles.SetLoaded(Path, Sha256, programSha256, loaded && Problem is null);
+    }
 
     /// <param name="loaded">Whether Ghidra loaded a debug file; null when the functions are not from Ghidra.</param>
     public DebugFileInfo InfoFor(bool? loaded) => new(Name, StateFor(loaded), Sha256);

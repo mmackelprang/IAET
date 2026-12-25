@@ -239,7 +239,7 @@ internal static class NativeCommand
                         {
                             var forNative = file is { Kind: not AppFileKind.Native } ? options : options with
                             {
-                                DebugFilePath = await DebugFiles.ProvideAsync(path, app is null ? copies.SourceFoldersOf(path) : [app.SourceDirectoryOf(path)], nativeDir, options, existing, ct).ConfigureAwait(false),
+                                DebugFilePath = await DebugFiles.ProvideAsync(path, app is null ? copies.SourceFoldersOf(path) : [app.SourceDirectoryOf(path)], nativeDir, options, ct).ConfigureAwait(false),
                             };
                             return file is null
                                 ? await NativeBinaryAnalyzer.AnalyzeAsync(path, rel, abi, forNative, ct).ConfigureAwait(false)

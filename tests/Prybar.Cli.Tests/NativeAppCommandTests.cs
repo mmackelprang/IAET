@@ -122,7 +122,7 @@ public sealed class NativeAppCommandTests : IDisposable
         var first = (await LoadAsync())!.Binaries.Single();
         first.DebugFile!.Name.Should().Be("Shop.pdb");
         first.DebugFile.State.Should().Be(DebugFileState.Used);
-        var copy = Directory.GetFiles(Path.Combine(Project, "native", "debug-files"), "*", SearchOption.AllDirectories).Should().ContainSingle().Subject;
+        var copy = Directory.GetFiles(Path.Combine(Project, "native", "debug-files"), "*.pdb", SearchOption.AllDirectories).Should().ContainSingle().Subject;
         (await File.ReadAllTextAsync(copy)).Should().Be("first");
         first.DebugFile.Sha256.Should().Be(await NativeAnalysisCache.HashFileAsync(copy));
 

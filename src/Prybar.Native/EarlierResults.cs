@@ -18,12 +18,13 @@ public static class EarlierResults
             return fresh;
 
         // Zword only stood in for Ghidra, whose earlier functions of the same bytes are better. So are functions with the
-        // names of the debug file. But code that was asked for is worth more than functions without any.
+        // names of the debug file. But code that was asked for is worth more than functions without any, and a run to the
+        // end is worth more than one that Ghidra stopped at the time limit.
         var onlyFreshHasCode = fresh.Functions.Any(f => f.Pseudocode is not null) && earlier.Functions.All(f => f.Pseudocode is null);
         var standIn = fresh.Engine?.ZwordStoodIn == true && NativeBinaryAnalyzer.FunctionEngine(fresh) == "zword";
         var lostDebugFile = !standIn && fresh.Engine?.GhidraRuledOut == false && fresh.Functions.Count > 0
             && UsedDebugFile(earlier) && !UsedDebugFile(fresh) ? fresh : null;
-        var ghidraStays = (standIn || lostDebugFile is not null) && !onlyFreshHasCode && NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra";
+        var ghidraStays = (standIn || lostDebugFile is not null) && !onlyFreshHasCode && (!TimedOut(earlier) || TimedOut(fresh)) && NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra";
         fresh = ghidraStays ? WithoutFunctions(fresh) : KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
@@ -88,6 +89,9 @@ public static class EarlierResults
     }
 
     private static bool UsedDebugFile(NativeBinaryInfo info) => info.DebugFile?.State == DebugFileState.Used;
+
+    /// <summary>Whether the functions are from an analysis that Ghidra did not finish.</summary>
+    private static bool TimedOut(NativeBinaryInfo info) => info.Evidence.Any(e => IsFunctions(e) && e.Limitations.Contains(EngineRun.AnalysisTimedOut, StringComparer.Ordinal));
 
     private static string WhyPoorer(NativeBinaryInfo fresh) =>
         $" A later run did not {(fresh.DebugFile?.State == DebugFileState.NotFound ? "find" : "use")} the debug file, so its functions, which have fewer names, were not taken."

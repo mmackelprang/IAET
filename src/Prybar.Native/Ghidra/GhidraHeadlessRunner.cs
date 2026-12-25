@@ -47,6 +47,12 @@ public sealed record GhidraRunResult
 
     /// <summary>Ghidra stopped its analysis at <see cref="GhidraRunOptions.AnalysisTimeoutSeconds"/> and exported what it had.</summary>
     public bool AnalysisTimedOut { get; init; }
+
+    /// <summary>The run failed for a reason that another debug file, or none, does not change.</summary>
+    public bool CannotWork { get; init; }
+
+    /// <summary>What Ghidra and its launcher wrote; null when they were not started.</summary>
+    public string? Log { get; init; }
 }
 
 /// <summary>
@@ -61,10 +67,15 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     public const string ScriptFileName = "PrybarGhidraExport.java";
     public const string ScriptVersion = "3";
     public const string LogFileName = "ghidra.log";
+    public const string DebugFileLogName = "ghidra-with-debug-file.log";
+    private const string TooOld = "package ghidra.program.model.sourcemap does not exist";
     private const string TimedOut = "Analysis timed out at ";
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
     private const int DeleteAttempts = 5;
+
+    /// <summary>What the launcher says when it finds no Java that this Ghidra can run with.</summary>
+    private static readonly string[] NoJava = ["ERROR: The 'java' command could not be found", "ERROR: Failed to find a supported JDK", "ERROR: Unable to prompt user for JDK path"];
 
     /// <summary>Lines of a stack trace, of <c>java -showversion</c> and of the launcher's <c>pause</c>.</summary>
     private static readonly string[] NoReason = ["at ", "... ", "openjdk ", "java version ", "Java(TM) ", "Java HotSpot(TM) ", "INFO ", "Press any key "];
@@ -156,17 +167,17 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
 
             var (exitCode, log) = await RunLauncherAsync(BuildArguments(projectDir, "prybar", program, scriptDir, export, options), scratch, options.ProcessTimeout, ct).ConfigureAwait(false);
             if (exitCode is null)
-                return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.");
+                return Failed($"Ghidra headless run exceeded {options.ProcessTimeout.TotalMinutes:0} minutes and was terminated.") with { Log = log };
 
             if (exitCode == 0 && File.Exists(export))
             {
                 var json = await File.ReadAllTextAsync(export, ct).ConfigureAwait(false);
-                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds, AnalysisTimedOut = log.Contains(TimedOut, StringComparison.Ordinal) };
+                return new GhidraRunResult { Success = true, ExportJson = json, DurationMs = sw.ElapsedMilliseconds, Log = log, AnalysisTimedOut = log.Contains(TimedOut, StringComparison.Ordinal) };
             }
 
             var message = $"analyzeHeadless exited with code {exitCode}{(File.Exists(export) ? string.Empty : " and produced no export file")}{Reason(log)}";
             await TryWriteLogAsync(logPath, log, ct).ConfigureAwait(false);
-            return Failed(message);
+            return Failed(message) with { Log = log, CannotWork = CannotWork(log) };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -252,7 +263,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     /// </summary>
     internal static string Reason(string log)
     {
-        if (log.Contains("package ghidra.program.model.sourcemap does not exist", StringComparison.Ordinal))
+        if (log.Contains(TooOld, StringComparison.Ordinal))
             return ": this Ghidra is too old, Prybar needs version 11.3 or later";
         var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal))
@@ -262,6 +273,18 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
             return string.Empty;
         return ": " + (line.Length <= MaxReasonChars ? line : line[..MaxReasonChars] + "...");
     }
+
+    /// <summary>True when this Ghidra is too old or has no Java to run with.</summary>
+    internal static bool CannotWork(string log) =>
+        log.Contains(TooOld, StringComparison.Ordinal)
+        || log.Split('\n').Any(line => NoJava.Any(start => line.StartsWith(start, StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Keeps what a run with the debug file wrote, because the run that follows without it removes the log. Replaces
+    /// the one of an earlier run.
+    /// </summary>
+    internal static Task KeepDebugFileLogAsync(string workDir, string? reason, string log, CancellationToken ct) =>
+        TryWriteLogAsync(Path.Combine(workDir, DebugFileLogName), reason + Environment.NewLine + Environment.NewLine + log, ct);
 
     private static void TryDeleteLog(string path)
     {

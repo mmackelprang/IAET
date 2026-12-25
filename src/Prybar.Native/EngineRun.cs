@@ -26,6 +26,8 @@ internal sealed class EngineRun(
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
+    internal const string AnalysisTimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. Raise --ghidra-timeout and run the analysis again.";
+
     private readonly string _fileName = Path.GetFileName(binaryPath);
     private readonly List<string> _zwordNotes = [];
     private readonly List<EngineGap> _gaps = [];
@@ -472,8 +474,9 @@ internal sealed class EngineRun(
         var ghidra = await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
         if (ghidra.Export is { Functions.Count: 0 })
         {
-            _outcome = EngineOutcome.NothingFound;
-            ghidra = new GhidraOutcome(null, false, "the export has no functions");
+            // An analysis that was stopped does not show that there are none.
+            _outcome = ghidra.TimedOut ? EngineOutcome.Failed : EngineOutcome.NothingFound;
+            ghidra = new GhidraOutcome(null, false, ghidra.TimedOut ? "it stopped its analysis at the time limit and had found no functions" : "the export has no functions");
         }
         if (ghidra.Export is null)
         {
@@ -487,9 +490,12 @@ internal sealed class EngineRun(
         FunctionTotal = ghidra.Export.FunctionCount;
         MarkExports(ghidra.Export.Starts);
         _debugFileLoaded = ghidra.Export.DebugFileLoaded;
+        _debugFile?.Remember(sha, ghidra.Export.DebugFileLoaded);
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
-            ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
+            ConfidenceLevel.High, BuildGhidraLimitations(ghidra));
         var notes = new List<string>();
+        if (ghidra.TimedOut)
+            notes.Add(AnalysisTimedOut);
         if (_debugFile?.NoteFor(_debugFileLoaded) is { } note)
             notes.Add(note);
         if (ghidra.Export.Truncated)
@@ -508,9 +514,13 @@ internal sealed class EngineRun(
             ? FailureAction(null, string.Empty, string.Empty)
             : $"Read {GhidraHeadlessRunner.LogFileName} in native/work/work/{sha[..12]} when it exists, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
 
-    private List<string> BuildGhidraLimitations(GhidraExport export, bool fromCache)
+    private List<string> BuildGhidraLimitations(GhidraOutcome ghidra)
     {
+        var export = ghidra.Export!;
         var list = new List<string> { "Static analysis — call graph edges are resolved calls only; indirect/virtual calls are not followed" };
+        // A later run finds this statement here and knows that its own functions may replace these.
+        if (ghidra.TimedOut)
+            list.Add(AnalysisTimedOut);
         if (export.Truncated)
             list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}; library code and stubs are left out first"));
         if (!options.Decompile)
@@ -518,7 +528,7 @@ internal sealed class EngineRun(
         // A later run that keeps these functions finds the statement here.
         if (_debugFile?.NoteFor(export.DebugFileLoaded) is { } note)
             list.Add(note);
-        if (fromCache)
+        if (ghidra.FromCache)
             list.Add("Served from snapshot cache (same bytes, options and script version)");
         return list;
     }
@@ -527,6 +537,11 @@ internal sealed class EngineRun(
     {
         /// <summary>Set when the program should be analyzed again without the debug file.</summary>
         public RecordedDebugFile? Without { get; init; }
+
+        /// <summary>The analysis was stopped at its time limit, so the export can lack functions.</summary>
+        public bool TimedOut { get; init; }
+
+        public string? Log { get; init; }
 
         public bool HasFunctions => Export is { Functions.Count: > 0 };
     }
@@ -542,12 +557,22 @@ internal sealed class EngineRun(
         if (first.Without is null)
             return first;
         _debugFile = first.Without;
+        if (first.Log is { } log)
+            await GhidraHeadlessRunner.KeepDebugFileLogAsync(RunFolder, first.Error, log, ct).ConfigureAwait(false);
         var second = await ExportOnceAsync(launcher, null, ct).ConfigureAwait(false);
         // When Ghidra fails without it too, the debug file is not the reason.
         if (!second.HasFunctions)
             _debugFile = given;
         return second;
     }
+
+    private string RunFolder => Path.Combine(_workDir, "work", sha[..12]);
+
+    /// <summary>
+    /// A third of the time limit for the analysis, the rest for the start and the export. No less than ten minutes, so
+    /// that a limit of up to half an hour changes only when Ghidra is stopped from outside.
+    /// </summary>
+    private static int AnalysisSeconds(TimeSpan limit) => (int)Math.Clamp(limit.TotalSeconds / 3, 600, int.MaxValue);
 
     private async Task<GhidraOutcome> ExportOnceAsync(string launcher, RecordedDebugFile? debugFile, CancellationToken ct)
     {
@@ -558,6 +583,7 @@ internal sealed class EngineRun(
             MaxFunctions = options.MaxFunctions,
             LanguageId = options.GhidraLanguageId,
             ProcessTimeout = options.GhidraTimeout,
+            AnalysisTimeoutSeconds = AnalysisSeconds(options.GhidraTimeout),
             DebugFilePath = debugFile?.Path,
             DebugFileSha256 = debugFile?.Sha256,
         };
@@ -577,10 +603,11 @@ internal sealed class EngineRun(
         }
 
         var runner = new GhidraHeadlessRunner(launcher);
-        var result = await runner.RunAsync(binaryPath, Path.Combine(_workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
-        var withoutDebugFile = result.DebugFileFailed ? debugFile?.Unreadable() : debugFile?.Harmful();
+        var result = await runner.RunAsync(binaryPath, RunFolder, runOptions, ct).ConfigureAwait(false);
+        // Without Java or with an old Ghidra, a second run would only fail again.
+        var withoutDebugFile = result.CannotWork ? null : result.DebugFileFailed ? debugFile?.Unreadable() : debugFile?.Harmful();
         if (!result.Success || result.ExportJson is not { } json)
-            return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error") { Without = withoutDebugFile };
+            return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error") { Without = withoutDebugFile, Log = result.Log };
 
         GhidraExport export;
         try
@@ -589,12 +616,13 @@ internal sealed class EngineRun(
         }
         catch (JsonException ex)
         {
-            return new GhidraOutcome(null, false, $"export JSON unreadable: {ex.Message}") { Without = withoutDebugFile };
+            return new GhidraOutcome(null, false, $"export JSON unreadable: {ex.Message}") { Without = withoutDebugFile, Log = result.Log };
         }
         if (debugFile is not null && (export.Functions.Count == 0 || (result.AnalysisTimedOut && !export.DebugFileLoaded)))
-            return new GhidraOutcome(null, false, "the analysis with the debug file did not finish") { Without = withoutDebugFile };
+            return new GhidraOutcome(null, false, "the analysis with the debug file did not finish") { Without = withoutDebugFile, Log = result.Log };
 
-        if (options.UseCache)
+        // Stored, it would also be served to a run with more time.
+        if (options.UseCache && !result.AnalysisTimedOut)
         {
             try
             {
@@ -605,6 +633,6 @@ internal sealed class EngineRun(
                 // Another run uses the same entry, or it cannot be stored. This run already has its result.
             }
         }
-        return new GhidraOutcome(export, false, null);
+        return new GhidraOutcome(export, false, null) { TimedOut = result.AnalysisTimedOut };
     }
 }
