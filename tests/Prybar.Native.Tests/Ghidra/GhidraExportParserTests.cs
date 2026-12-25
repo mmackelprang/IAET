@@ -198,6 +198,54 @@ public sealed class GhidraExportParserTests
         function.Callers.Should().Equal(name);
     }
 
+    [Theory]
+    [InlineData(@"C:\Users\someone\shopfill\", true)]
+    [InlineData(@"C:\Users\someone\shopfill\", false)]
+    [InlineData("C:/Users/someone/shopfill/", false)]
+    [InlineData("C://Users/someone/shopfill/", false)]
+    [InlineData(@"\\server\someone\shopfill\", false)]
+    [InlineData("//server/someone/shopfill/", false)]
+    [InlineData("/home/someone/shopfill/", true)]
+    [InlineData("/home/someone/shopfill/", false)]
+    [InlineData(@"C:\Users\someone\O'Neil\", true)]
+    [InlineData(@"C:\Users\someone\O'Neil\", false)]
+    [InlineData("/home/someone/O'N/", false)]
+    public void Path_that_the_decompiler_leaves_as_it_is_in_the_class_of_a_function_is_cut(string folder, bool known)
+    {
+        // Ghidra changes the characters of the function's own name only.
+        string Class(string path) => $"Pair<`lambda_at_{path}deep.cpp:10:11',`lambda_at_{path}deep.cpp:10:55'>";
+        string Code(string path) => $"\r\nint __thiscall\r\n{Class(path)}::run\r\n          ({Class(path)} *this,char c)\r\n{{\r\n  if ((c == '\\'') || (c == '\"')) return {Class(path)}::run(this,'a');\r\n  puts(\"/home/x\"); // {Class(path)}\r\n}}\r\n";
+
+        var function = GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name = "run", fullName = known ? Class(folder) + "::run" : "run", pseudocode = Code(folder) } } })).Functions[0];
+
+        function.FullName.Should().Be(known ? Class(string.Empty) + "::run" : null);
+        function.Pseudocode.Should().Be(Code(string.Empty));
+    }
+
+    [Theory]
+    [InlineData("/home/some")]
+    [InlineData("//server/some")]
+    [InlineData("C:/Users/some...$1f2e3d$")]
+    [InlineData(@"C:\Users\some")]
+    [InlineData(@"\\server\some")]
+    [InlineData("C:/Users/someone/orders.cpp:7")]
+    public void Path_that_lost_its_line_with_the_end_of_a_long_name_goes(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var (name, cut) = ("apply<(lambda_at_orders.cpp:1:2),(lambda_at_" + path, "apply<(lambda_at_orders.cpp:1:2),(lambda_at_path");
+        var inCode = Regex.Replace(name, "[^A-Za-z0-9_:<>(),]", "_");
+
+        var function = GhidraExportParser.Parse(JsonSerializer.Serialize(new
+        {
+            functions = new[] { new { name, signature = $"int {name}(Box<int> * box)", callees = new[] { name }, pseudocode = $"int {inCode}(Box<int> *box)\n{{\n  {inCode}\n    (box);\n}}" } },
+        })).Functions[0];
+
+        function.Name.Should().Be(cut);
+        function.Signature.Should().Be($"int {cut}(Box<int> * box)");
+        function.Callees.Should().Equal(cut);
+        function.Pseudocode.Should().NotContain("some").And.Contain("lambda_at_path(Box<int> *box)").And.Contain("lambda_at_path\n    (box);");
+    }
+
     [Fact]
     public void Every_path_in_a_name_is_cut()
     {

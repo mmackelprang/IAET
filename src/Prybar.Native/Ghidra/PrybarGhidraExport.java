@@ -259,6 +259,13 @@ public class PrybarGhidraExport extends GhidraScript {
                     if (code.length() > maxPseudocodeChars) {
                         // At the end of a line, because half a name could show a part of a path that is cut elsewhere.
                         int end = code.lastIndexOf('\n', maxPseudocodeChars);
+                        if (end <= maxPseudocodeChars / 2) {
+                            // The line is very long. No path in a name holds one of these characters.
+                            end = maxPseudocodeChars;
+                            while (end > 0 && !Character.isWhitespace(code.charAt(end - 1)) && "<>".indexOf(code.charAt(end - 1)) < 0) {
+                                end--;
+                            }
+                        }
                         code = code.substring(0, end > 0 ? end : maxPseudocodeChars) + "\n/* ... truncated by Prybar (maxPseudocodeChars) ... */";
                     }
                     w.write(",\"pseudocode\":" + q(code));

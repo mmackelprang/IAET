@@ -13,6 +13,9 @@ internal sealed class PseudocodeLiterals(string code)
     /// <summary>How many literals can follow the first one and still be the same text.</summary>
     private const int MaxParts = 64;
 
+    /// <summary>The longest character literal, between its quotes, in code that can hold names with a quote. An escape such as <c>\U0001F600</c> fits.</summary>
+    private const int MaxCharacter = 12;
+
     /// <param name="Parts">Start and end of the text between the quotes of each literal.</param>
     /// <param name="Length">The length that zword states when it cut the text.</param>
     public sealed record Resolved(IReadOnlyList<(int Start, int End)> Parts, bool IsWide, ulong? Address, bool IsCut, int? Length);
@@ -68,12 +71,13 @@ internal sealed class PseudocodeLiterals(string code)
     /// <summary>
     /// The code with every comment and every part between literals and comments changed. The function is told whether it
     /// gets a comment. A text that does not end, because the code was cut in it, stays to the end of its line.
+    /// Names in the code can hold a path, and with it single quotes and two slashes.
     /// </summary>
     public string ChangeAllButLiterals(Func<string, bool, string> change)
     {
         var result = new StringBuilder(code.Length);
         var done = 0;
-        foreach (var (start, end) in LiteralsAndComments(withCutTexts: true))
+        foreach (var (start, end) in LiteralsAndComments(withPaths: true))
         {
             result.Append(change(code[done..start], false));
             result.Append(code[start] == '/' ? change(code[start..end], true) : code[start..end]);
@@ -82,8 +86,9 @@ internal sealed class PseudocodeLiterals(string code)
         return result.Append(change(code[done..], false)).ToString();
     }
 
-    /// <summary>Where each literal and comment starts, and the position after it. One that does not end is left out, unless texts that were cut are wanted.</summary>
-    private IEnumerable<(int Start, int End)> LiteralsAndComments(bool withCutTexts = false)
+    /// <summary>Where each literal and comment starts, and the position after it. One that does not end is left out.</summary>
+    /// <param name="withPaths">Quotes and slashes of a path in a name are left out, and a text that was cut is not.</param>
+    private IEnumerable<(int Start, int End)> LiteralsAndComments(bool withPaths = false)
     {
         int[]? texts = null;
         int[]? characters = null;
@@ -94,12 +99,16 @@ internal sealed class PseudocodeLiterals(string code)
             if (code[i] == '"')
             {
                 end = (texts ??= LiteralEnds('"'))[i + 1] + 1; // Is 0 when it does not end.
-                if (end == 0 && withCutTexts)
+                if (end == 0 && withPaths)
                     end = code.IndexOf('\n', i) is var cut and >= 0 ? cut : code.Length;
             }
             else if (code[i] == '\'')
+            {
                 end = (characters ??= LiteralEnds('\''))[i + 1] + 1;
-            else if (Follows(i, "//"))
+                if (withPaths && (end - i - 2 > MaxCharacter || IsInName(i)))
+                    end = -1;
+            }
+            else if (Follows(i, "//") && !(withPaths && i > 0 && !char.IsWhiteSpace(code[i - 1]) && code[i - 1] is not (';' or '{' or '}')))
                 end = code.IndexOf('\n', i) is var line and >= 0 ? line : code.Length;
             else if (commentsEnd && Follows(i, "/*"))
             {
@@ -117,6 +126,13 @@ internal sealed class PseudocodeLiterals(string code)
                 i++;
             }
         }
+    }
+
+    /// <summary>Whether the quote follows a letter, a digit or an underscore that is not the prefix of a literal, such as <c>L'a'</c>.</summary>
+    private bool IsInName(int quote)
+    {
+        bool IsNamePart(int i) => i >= 0 && (char.IsLetterOrDigit(code[i]) || code[i] == '_');
+        return IsNamePart(quote - 1) && (code[quote - 1] is not ('L' or 'u' or 'U') || IsNamePart(quote - 2));
     }
 
     /// <summary>For each position, where a literal ends whose text goes on from there, or -1 when the line ends first.</summary>

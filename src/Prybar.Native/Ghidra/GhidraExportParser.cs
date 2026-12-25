@@ -109,7 +109,7 @@ public static class GhidraExportParser
         {
             Name = NamePaths.CutName(f.Name),
             FullName = f.FullName is null ? null : NamePaths.CutName(f.FullName),
-            Signature = f.Signature is null ? null : NamePaths.CutName(f.Signature),
+            Signature = f.Signature is null ? null : NamePaths.CutSignature(f.Signature, f.Name),
             Callers = [.. f.Callers.Select(NamePaths.CutName)],
             Callees = [.. f.Callees.Select(NamePaths.CutName)],
             Pseudocode = f.Pseudocode is null ? null : paths.CutCode(f.Pseudocode),
