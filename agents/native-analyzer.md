@@ -26,18 +26,19 @@ prybar native analyze --project <project> --engine ghidra --language ARM:LE:32:v
 # After --program: the facts for a specification (PRD, design document, test plan). The Lead goes on from there
 prybar spec facts --project <project>
 
-# Bounded search across exports, imports, JNI bindings, URLs, BLE UUIDs, function names and function-referenced strings
+# Bounded search across exports, imports, JNI bindings, URLs, BLE UUIDs, function names (with class or namespace) and function-referenced strings
 prybar native search --project <project> --query <text> [--limit 50]
 
-# Function dossier; for a .NET type name, the path of its C# source file (zword answers on demand what is not stored): callers, callees, referenced strings, JNI mapping, pseudocode
-prybar native function --project <project> --name <function-or-0xaddress> [--binary libfoo.so]
+# Function dossier; for a .NET type name, the path of its C# source file (zword answers on demand what is not stored): origin, signature, source file, callers, callees, referenced strings, JNI mapping, pseudocode
+# Several functions can share a name (overloads, lambdas). Then it lists them: ask again with the address
+prybar native function --project <project> --name <name, full name or 0xaddress> [--binary libfoo.so]
 
 # Readable document about the application (output/native-report.md)
 prybar export native-report --project <project>
 ```
 
 `native analyze` writes:
-- `knowledge/native-binaries.json` — per binary: format, architecture, ABI, needed libraries, imports, exports, JNI bindings (`Java_*` symbols decoded to `class.method`), URL literals, BLE UUIDs, library fingerprints (OpenSSL, protobuf, Flutter, ...), functions from zword or Ghidra (when available), plus `evidence`, `unknowns` and `limitations`. `kind` says what an entry is. Entries of kind `dotNet` have `assemblies` (target framework, references with versions), `types`, P/Invoke calls as `imports` with `declaredBy`, and `sourceFolder`. In .NET and Electron entries, `urls` have `httpMethod`, `sourceFile` and `lineNumber`
+- `knowledge/native-binaries.json` — per binary: format, architecture, ABI, needed libraries, imports, exports, JNI bindings (`Java_*` symbols decoded to `class.method`), URL literals, BLE UUIDs, library fingerprints (OpenSSL, protobuf, Flutter, ...), functions from zword or Ghidra (when available), `debugFile` (name and state of the PDB), plus `evidence`, `unknowns` and `limitations`. `kind` says what an entry is. Entries of kind `dotNet` have `assemblies` (target framework, references with versions), `types`, P/Invoke calls as `imports` with `declaredBy`, and `sourceFolder`. In .NET and Electron entries, `urls` have `httpMethod`, `sourceFile` and `lineNumber`
 - `native/source/<file>/` (with `--app` and ilspycmd): C# source of .NET files. In a packed program, `source/<library>/`; `unreadLibraries` in the results names what was not read (raise `--max-packed`). Never build it
 - If `--app` or `--program` stops because files are missing, ask the user whether the drive is connected. If it stops because the project holds another program or a whole folder, use a project of its own. Do not add `--accept-missing` yourself: it removes earlier results
 - `knowledge/app-inventory.json` (with `--app`): every file with its kind (`native`, `dotNet`, `electronArchive`, `electronFolder`, `android`, `java`, `script`, `other`, `unreadable`), which ones look like main programs, which analyzer read a file (`analyzedBy`) or why none did, and `isUnfinished` when the run was stopped
@@ -51,6 +52,16 @@ What to know about zword results (tested with zword 0.2.4):
 - `status` on a function is `complete` or `partial`. Even `complete` has inferred types and call arguments.
 - Callers and callees are empty in the knowledge file because they are not stored. That does not mean there are none: ask with `prybar native function`.
 - A function without a symbol is named `sub_<address>`. Some entries are split-off parts of another function; their pseudocode starts with `// unwind part:`.
+
+What to know about Ghidra results (used first for 32-bit Windows programs, version 11.3 or later):
+- `origin` of a function is `own`, `library` or `unknown`. Start with `own`, then read `unknown`. `own` can still be a third-party library that was built in.
+- **`library` means "probably not the program's behaviour". It is never proof.** In an optimized build, a library function can hold the program's own code, such as the body of a lambda. When own code passes a function to one, or behaviour is missing, read the library function too. Count the library functions you did not read, and say so in the report.
+- `unknown` is normal, and without a debug file it is the answer for all own code. Do not report it as library code or as own code.
+- `isGeneratedName` marks a name that the engine made up from the address (`FUN_...`, `sub_...`). It is a label and says nothing about the purpose.
+- `debugFile.state` is `used`, `notFound`, `refused`, `notUsed` or `notRecorded`. With `used`, names, types and `sourceFile` are those of the build itself: cite them as the build's own names. A name is still no proof of what a function does. With `notFound`, tell the Lead the name of the file and ask the owner for it. With `refused`, the file is of another build or damaged.
+- `signature` is partly inferred: `param_1` is Ghidra's name, and `undefined` a type that it does not know.
+- When a limitation says that Ghidra stopped at the time limit, functions can be missing. Run again with `--ghidra-timeout` above 30; a lower value does not give the analysis more time.
+- Give findings with the address, because names can repeat. Never copy full source paths from `native/work/cache/` or a PDB into a report: they can name a person.
 
 ## Your Job
 

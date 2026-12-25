@@ -150,22 +150,26 @@ Each step is a pull request of its own, usable without the next one.
 
 ## Native programs
 
-For native programs, some things are missing today:
+Step 2a brought what the analysis itself was missing:
 
-- Prybar copies only the program, so zword never finds a debug file (PDB). With one, zword can name functions, global
-  variables and structures. Copy a debug file that lies next to the program or in its recorded folder, and use it only
-  when its identity matches.
-- Functions can be decompiled partially, with call arguments that are not known. Texts can appear as addresses.
-  Replace an address of a text by the text, and say when an argument is not known.
-- In a debug build, calls can go through a jump table, and the start of a function can be missed. The debug file has
-  these starts.
-- Many functions can belong to the C++ library. Tell the program's own functions from library code by the names and
-  source files in the debug file; without one, say that this was not possible.
+- Ghidra is used first for 32-bit x86 programs, zword for the others. Ghidra 12.1.4 and zword 0.2.4 were compared on a
+  32-bit debug program and on a Windows tool in 32 and 64 bits. For 32 bits, Ghidra gives calls with their arguments and
+  texts, and finds functions behind jump tables; zword had 477 calls with unknown arguments in 106 functions, and missed
+  `main` of the debug program. For 64 bits, both are usable, and zword needs 1 second instead of 25.
+- A debug file (PDB) beside the program or in its recorded folder is copied and given to Ghidra, which refuses one of
+  another build. zword's export ignores debug files.
+- Functions are own, library or unknown code, by the source files in the debug file. Without one, only known library
+  functions are recognized, and the rest is unknown.
+
+Still open for the specification: a function can be decompiled partially, with call arguments that are not known, and
+texts can appear as addresses. Replace an address of a text by the text, and say when an argument is not known. An
+optimized library function can hold the program's own code, so the specification counts and names library functions
+that it does not cover instead of leaving them out.
 
 The specification additionally needs the external interfaces that native code reaches through system calls, and the
 messages sent through them. Facts from partial pseudocode have low confidence and say
 so. Where the order of the parts of a message cannot be established from the code, that is a question or a recording,
-not a requirement. Whether Ghidra gives better code for such programs is tested before this step is planned.
+not a requirement.
 
 ## Rebuild checklist
 

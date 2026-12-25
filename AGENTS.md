@@ -99,7 +99,7 @@ Each investigation lives in `.prybar-projects/{name}/` with:
 - `knowledge/unknowns.json` — residual-unknowns ledger: open questions with suggested actions, merged by id, never silently dropped
 - `spec/`: the specification of one program. `spec.json` is written by Prybar, `evidence/` holds redacted copies of source and settings, and `answers.json` the words of the owner, exactly as given
 - `spec-draft.json`: the last draft of the Spec Writer
-- `native/` — copied binaries, C# source of .NET files, zword and Ghidra working data and the content-addressed analysis cache
+- `native/` — copied binaries and debug files (PDB), C# source of .NET files, zword and Ghidra working data and the content-addressed analysis cache
 - `output/` — final exports and diagrams (canonical filenames when using `--project` flag)
 - `apk/` — decompiled source (android projects)
 - `captures/` — compressed `.prybar.json.gz` archives
