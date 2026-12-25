@@ -623,6 +623,77 @@ public sealed class DebugFilesTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Complete_functions_are_not_replaced_by_an_analysis_that_timed_out(bool usedDebugFile, bool usesDebugFile)
+    {
+        var program = Program(Recorded);
+        var debug = Write("app/Shop.pdb", "x");
+        using var complete = new FakeGhidra(succeeds: true, loadsDebugFile: usedDebugFile);
+        using var slow = new FakeGhidra(succeeds: true, loadsDebugFile: usesDebugFile, timesOut: true);
+        var first = await AnalyzeAsync(program, complete, usedDebugFile ? debug : null);
+        var second = await AnalyzeAsync(program, slow, usesDebugFile ? debug : null, useCache: false);
+        var secondWithCode = second with
+        {
+            Functions = [.. second.Functions.Select(f => f with { Pseudocode = "new" })],
+            Limitations = [.. second.Limitations.Where(l => l != EngineRun.NoPseudocode)],
+        };
+        var firstWithCode = first with { Functions = [.. first.Functions.Select(f => f with { Pseudocode = "old" })] };
+
+        var once = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        foreach (var kept in new[] { once, EarlierResults.Keep(once, second) })
+        {
+            kept.Functions.Should().BeSameAs(first.Functions);
+            kept.DebugFile.Should().Be(first.DebugFile);
+            kept.Evidence.Count(e => e.Provider == "ghidra").Should().Be(1);
+            kept.Limitations.Should().NotContain(TimedOut, "it is not true for the functions that stay").And.OnlyHaveUniqueItems();
+            kept.Limitations.Should().ContainSingle(l => l.Contains("Raise --ghidra-timeout")).Which.Should().StartWith("Functions (1, by ghidra) are from an earlier run").And.Contain("time limit");
+        }
+
+        EarlierResults.Keep(firstWithCode, secondWithCode).Functions.Should().BeSameAs(firstWithCode.Functions);
+        var withCode = EarlierResults.Keep(first, EarlierResults.Keep(first, secondWithCode));
+        withCode.Functions.Should().BeSameAs(secondWithCode.Functions, "code was asked for and there was none");
+        withCode.Limitations.Should().ContainSingle(l => l == TimedOut);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Functions_of_an_analysis_that_timed_out_replace_others_that_did(bool usedDebugFile, bool usesDebugFile)
+    {
+        var program = Program(Recorded);
+        var debug = Write("app/Shop.pdb", "x");
+        using var before = new FakeGhidra(succeeds: true, loadsDebugFile: usedDebugFile, timesOut: true);
+        using var after = new FakeGhidra(succeeds: true, loadsDebugFile: usesDebugFile, timesOut: true);
+        var first = await AnalyzeAsync(program, before, usedDebugFile ? debug : null);
+        var second = await AnalyzeAsync(program, after, usesDebugFile ? debug : null);
+
+        var info = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        info.Functions.Should().BeSameAs(second.Functions);
+        info.Limitations.Should().ContainSingle(l => l == TimedOut);
+    }
+
+    [Fact]
+    public async Task Ghidra_is_used_for_a_32_bit_program_after_zword_also_when_it_timed_out()
+    {
+        var program = Program(Recorded);
+        using var slow = new FakeGhidra(succeeds: true, timesOut: true);
+        var first = await AnalyzeAsync(program, slow, null, NativeEngine.Zword);
+        NativeBinaryAnalyzer.FunctionEngine(first).Should().Be("zword");
+        var second = await AnalyzeAsync(program, slow, null, NativeEngine.Auto);
+
+        var info = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("ghidra");
+        info.Limitations.Should().ContainSingle(l => l == TimedOut);
+    }
+
     [Fact]
     public async Task Functions_with_names_stay_when_the_later_analysis_timed_out_too()
     {

@@ -9,6 +9,7 @@ public static class EarlierResults
     private const string Marker = "From an earlier run of Prybar on the same bytes";
     private const string FormerMarker = "From an earlier run of IAET on the same bytes";
     private const string OtherNames = " Names in it can differ, because only one of the two runs used the debug file.";
+    private const string StoppedEarly = " In a later run Ghidra stopped its analysis at the time limit, so those functions, which can be incomplete, were not taken. Raise --ghidra-timeout and run the analysis again.";
     private static readonly string[] EngineProviders = ["zword", "ghidra"];
 
     public static NativeBinaryInfo Keep(NativeBinaryInfo? earlier, NativeBinaryInfo fresh)
@@ -24,7 +25,8 @@ public static class EarlierResults
         var standIn = fresh.Engine?.ZwordStoodIn == true && NativeBinaryAnalyzer.FunctionEngine(fresh) == "zword";
         var lostDebugFile = !standIn && fresh.Engine?.GhidraRuledOut == false && fresh.Functions.Count > 0
             && UsedDebugFile(earlier) && !UsedDebugFile(fresh) ? fresh : null;
-        var ghidraStays = (standIn || lostDebugFile is not null) && !onlyFreshHasCode && (!TimedOut(earlier) || TimedOut(fresh)) && NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra";
+        var stoppedEarly = TimedOut(fresh) && !TimedOut(earlier);
+        var ghidraStays = (standIn || stoppedEarly || lostDebugFile is not null) && !onlyFreshHasCode && (!TimedOut(earlier) || TimedOut(fresh)) && NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra";
         fresh = ghidraStays ? WithoutFunctions(fresh) : KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
@@ -43,6 +45,7 @@ public static class EarlierResults
             .Where(l => !keepTables || !l.Contains(NativeBinaryAnalyzer.TablesNotRead, StringComparison.Ordinal))
             .Except(gaps.Select(g => g.Limitation), StringComparer.Ordinal)
             .ToList();
+        var whyPoorer = (lostDebugFile is null ? string.Empty : WhyPoorer(lostDebugFile)) + (stoppedEarly ? StoppedEarly : string.Empty);
         // One statement, because "not recovered" next to functions reads like a contradiction.
         var what = keepFunctions ? $"Functions ({earlier.Functions.Count}, by {NativeBinaryAnalyzer.FunctionEngine(earlier)})" : null;
         var tables = keepTables ? "import and export tables" : null;
@@ -51,7 +54,7 @@ public static class EarlierResults
             // Functions that were found speak against this statement.
             .Where(r => r != NativeBinaryAnalyzer.NoCode).Select(r => r.EndsWith('.') ? r : r + "."));
         limitations.Add($"{subject} are from an earlier run on the same bytes."
-            + (!keepFunctions ? string.Empty : ghidraStays && lostDebugFile is not null ? WhyPoorer(lostDebugFile) + (reasons.Length > 0 ? " " + reasons : string.Empty) : $" A later run did not recover them again{(reasons.Length > 0 ? ": " + reasons : ".")}"));
+            + (!keepFunctions ? string.Empty : ghidraStays && whyPoorer.Length > 0 ? whyPoorer + (reasons.Length > 0 ? " " + reasons : string.Empty) : $" A later run did not recover them again{(reasons.Length > 0 ? ": " + reasons : ".")}"));
         limitations.AddRange(kept.SelectMany(e => e.Limitations).Where(l => l != Marker).Distinct(StringComparer.Ordinal).Except(limitations, StringComparer.Ordinal).ToList());
 
         var result = fresh with
