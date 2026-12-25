@@ -20,7 +20,7 @@ internal static partial class SecretRedactor
     /// secret. It knows no language: it only follows brackets and a few operators that C#, C and JavaScript share, so
     /// it also reads one line or a part that was cut. Each token is looked at once.
     /// </summary>
-    private sealed class CodeNames(List<(int Start, int End)> secrets, ISet<string>? found)
+    private sealed class CodeNames(List<(int Start, int End)> secrets, ISet<string>? found, bool isTraffic = false)
     {
         /// <summary>What is inside one pair of brackets.</summary>
         private sealed class Frame
@@ -267,7 +267,7 @@ internal static partial class SecretRedactor
             else if (c == '[')
             {
                 var isAttribute = _before is '\0' or '{' or '}' or ';' or '(' or ',' || (_before == ']' && _wasAttribute);
-                frame = new Frame { Open = c, Callee = _in.Last, IsAttribute = isAttribute, IsNew = _in.NewNext };
+                frame = new Frame { Open = c, Callee = _in.Last, IsAttribute = isAttribute, IsNew = _in.NewNext, Base = isTraffic && _before is '=' or ':' ? value : null };
             }
             else
             {
@@ -435,7 +435,7 @@ internal static partial class SecretRedactor
 
         private bool Check(string? name, Literal text)
         {
-            if (name is null || !IsSecretInCode(name, text))
+            if (name is null || !IsSecretInCode(name, text, isTraffic))
                 return false;
             foreach (var part in text.Parts)
                 Add(part);
@@ -496,10 +496,11 @@ internal static partial class SecretRedactor
     private static partial Regex SentenceWord();
 
     /// <summary>Whether code that gives this text to this name shows a secret.</summary>
-    private static bool IsSecretInCode(string name, Literal literal)
+    /// <param name="isTraffic">A script that a server sends can have the token of this session in it, however short.</param>
+    private static bool IsSecretInCode(string name, Literal literal, bool isTraffic = false)
     {
         var words = SecretNames.WordsOf(name);
-        var kind = SecretNames.Of(name);
+        var kind = SecretNames.Of(name, isParameter: isTraffic);
         // A userSecretsId names a file.
         if (kind is not (NameKind.Secret or NameKind.Unsure) || (words is [.., var kindOfId, "id"] && kindOfId is not ("session" or "sess")) || CodeDescriptions.Contains(words[^1]) || OtherStarts.Contains(words[0]) || name == "accesskey"
             // The parts of a connection string say more than the one that is a secret, which has a name of its own.
@@ -511,16 +512,18 @@ internal static partial class SecretRedactor
             value = Hole().Replace(value, string.Empty).Trim();
         if (value.Length == 0 || !value.Any(char.IsLetterOrDigit))
             return false;
-        if (value.Length <= DecisionLength && (IsPlaceholder(value) || AlgorithmOrShortcut().IsMatch(value) || SecretNames.IsNameFor(name, value) || AuthScheme().IsMatch(value) || NumberOrHeader().IsMatch(value) || IsIdentifier(value)))
+        if (value.Length <= DecisionLength && ((isTraffic ? SecretValues.IsNoValue(value) : IsPlaceholder(value)) || AlgorithmOrShortcut().IsMatch(value) || SecretNames.IsNameFor(name, value) || AuthScheme().IsMatch(value) || NumberOrHeader().IsMatch(value) || IsIdentifier(value)))
             return false;
         // Web addresses are searched for their own secrets.
         if (value.Contains("://", StringComparison.Ordinal) || value.StartsWith("urn:", StringComparison.Ordinal) || value.StartsWith(Mark, StringComparison.Ordinal))
             return false;
         if (kind == NameKind.Unsure)
-            return SecretValues.IsLongRandom(value);
+            return isTraffic ? SecretValues.IsSecret(kind, value) : SecretValues.IsLongRandom(value);
         var isStrong = words.Exists(StrongWords.Contains) || (words is [.., var owner, "token" or "tokens"] && TokenOwners.Contains(owner)) || HasSecretKey(words);
         if (!isStrong)
-            return SecretValues.LooksRandom(value) && SecretNames.Of(value) == NameKind.Ordinary;
+            return isTraffic
+                ? SecretValues.LooksRandom(value) || (SecretValues.IsUnusualWord(value) && SecretNames.Of(value) == NameKind.Ordinary)
+                : SecretValues.LooksRandom(value) && SecretNames.Of(value) == NameKind.Ordinary;
         return !IsMessage(value);
     }
 

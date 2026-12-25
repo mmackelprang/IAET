@@ -307,7 +307,7 @@ public sealed partial class TrafficRedactor
     public string RedactText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return LooksLikeMarkup().IsMatch(text) ? RedactMarkup(text, isXml: false, 0) : RedactPlain(text, 0);
+        return LooksLikeMarkup().IsMatch(text) ? RedactMarkup(HideInScript(text), isXml: false, 0) : RedactPlain(text, 0);
     }
 
     private string? RedactOptional(string? value) => value is null ? null : RedactAny(value, null, 1);
@@ -357,7 +357,7 @@ public sealed partial class TrafficRedactor
         if (PartLineOf(text, type) is { } partLine)
             return RedactParts(text, partLine, depth);
         if (FormType().IsMatch(type) || Form().IsMatch(text))
-            return RedactParameters(ReplaceKnown(text, UrlMark), depth);
+            return RedactParameters(ReplaceKnown(HideInScript(text), UrlMark), depth);
         if (WholeUrl().IsMatch(text))
             return RedactUrl(text, depth);
         if (Escaped().IsMatch(text))
@@ -366,9 +366,11 @@ public sealed partial class TrafficRedactor
             var redacted = decoded == text ? text : RedactAny(decoded, null, depth + 1);
             return redacted == decoded ? KnownForms.Replace(ReplaceKnown(text), Mark) : Uri.EscapeDataString(redacted);
         }
-        if (MarkupType().IsMatch(type) || LooksLikeMarkup().IsMatch(text))
-            return RedactMarkup(text, isXml: type.Contains("xml", StringComparison.OrdinalIgnoreCase) && !type.Contains("html", StringComparison.OrdinalIgnoreCase), depth);
-        return RedactPlain(text, depth, isScript: type.Contains("script", StringComparison.OrdinalIgnoreCase));
+        // A script can have HTML in its texts.
+        var isScript = type.Contains("script", StringComparison.OrdinalIgnoreCase);
+        if (MarkupType().IsMatch(type) || (LooksLikeMarkup().IsMatch(text) && (!isScript || text.AsSpan().TrimStart().StartsWith("<"))))
+            return RedactMarkup(HideInScript(text), isXml: type.Contains("xml", StringComparison.OrdinalIgnoreCase) && !type.Contains("html", StringComparison.OrdinalIgnoreCase), depth);
+        return RedactPlain(text, depth, isScript);
     }
 
     private static readonly SearchValues<char> Signs = SearchValues.Create("=:<\"%&{[|/");

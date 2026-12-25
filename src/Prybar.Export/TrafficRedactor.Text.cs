@@ -447,7 +447,22 @@ public sealed partial class TrafficRedactor
     /// </summary>
     private string RedactPlain(string text, int depth, bool isScript = false)
     {
-        text = SecretRedactor.RedactSql(ReplaceKnown(text));
+        text = ReplaceKnown(text);
+        SecretRedactor.ScriptParts? parts = null;
+        if (!isScript && !Script().IsMatch(text))
+        {
+            text = SecretRedactor.RedactSql(text);
+        }
+        else
+        {
+            text = SecretRedactor.RedactSqlInScript(HideNamed(text));
+            parts = SecretRedactor.PartsOf(text);
+            if (isScript && LooksLikeMarkup().IsMatch(text))
+            {
+                text = RedactMarkupIn(text, parts, depth);
+                parts = SecretRedactor.PartsOf(text);
+            }
+        }
         var result = new StringBuilder(text.Length);
         var copied = 0;
         (string Name, int Until) pair = ("", 0);
@@ -465,14 +480,19 @@ public sealed partial class TrafficRedactor
             }
             else if (match.Groups["literal"].Success)
             {
-                var end = QuotedEnd(text, next, 0);
-                next = RedactLiteral(text, next, end, ref copied, result, depth);
+                if (parts?.IsClosing(text, match.Index) != true)
+                {
+                    var end = QuotedEnd(text, next, 0);
+                    if (parts?.At(match.Index) is { } part)
+                        end = Math.Min(end, part.End);
+                    next = RedactLiteral(text, next, end, ref copied, result, depth);
+                }
             }
             else
             {
                 var name = match.Groups["name"].Value;
                 var isPart = match.Groups["cell"].Success && IsTableHead(text, next, scan);
-                if (!isPart && FindValue(text, match, name, isScript, scan) is var (start, end))
+                if (!isPart && FindValue(text, match, name, isScript, scan, parts) is var (start, end))
                 {
                     // Names that follow each other without a space are all in the value of the first.
                     var value = text[start..Math.Min(end, start + MaxJudged)];
@@ -499,7 +519,38 @@ public sealed partial class TrafficRedactor
             match = Candidate().Match(text, next);
         }
         text = copied == 0 ? text : result.Append(text, copied, text.Length - copied).ToString();
-        return SecretRedactor.Redact(KnownForms.Replace(text, Mark));
+        text = KnownForms.Replace(text, Mark);
+        return parts is null ? SecretRedactor.Redact(text) : SecretRedactor.RedactInScript(text);
+    }
+
+    /// <summary>Hides the texts of a script that the names around them show to be secrets.</summary>
+    private string HideNamed(string script)
+    {
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        var redacted = SecretRedactor.RedactScript(script, found);
+        foreach (var secret in found)
+            Learn(secret);
+        return redacted;
+    }
+
+    /// <summary>A script without a type that has HTML in its texts is read as HTML, so its own names are looked at first.</summary>
+    private string HideInScript(string text) =>
+        !text.AsSpan().TrimStart().StartsWith("<") && Script().IsMatch(text) ? HideNamed(text) : text;
+
+    /// <summary>Reads the HTML in the texts of a script. Texts with escapes are read later, when they are decoded.</summary>
+    private string RedactMarkupIn(string script, SecretRedactor.ScriptParts parts, int depth)
+    {
+        var result = new StringBuilder(script.Length);
+        var copied = 0;
+        foreach (var (start, end) in parts.Texts)
+        {
+            var text = script[start..end];
+            if (text.Contains('\\', StringComparison.Ordinal) || !LooksLikeMarkup().IsMatch(text))
+                continue;
+            result.Append(script, copied, start - copied).Append(RedactAny(text, "text/html", depth + 1));
+            copied = end;
+        }
+        return result.Append(script, copied, script.Length - copied).ToString();
     }
 
     /// <summary>
@@ -566,7 +617,7 @@ public sealed partial class TrafficRedactor
     }
 
     /// <summary>Where the value after a name begins and ends.</summary>
-    private static (int Start, int End)? FindValue(string text, Match match, string name, bool isScript, Scan scan)
+    private static (int Start, int End)? FindValue(string text, Match match, string name, bool isScript, Scan scan, SecretRedactor.ScriptParts? parts)
     {
         var start = match.Index + match.Length;
         if (match.Groups["cell"].Success)
@@ -579,6 +630,8 @@ public sealed partial class TrafficRedactor
             return cellEnd > start ? (start, cellEnd) : null;
         }
 
+        if (parts?.IsClosing(text, start) == true)
+            return null;
         if (SecretRedactor.SqlTextAt(text, start) is { } sql)
             return sql.End > sql.Start ? sql : null;
 
@@ -594,7 +647,11 @@ public sealed partial class TrafficRedactor
         if (start + slashes < text.Length && text[start + slashes] is '"' or '\'' or '`')
         {
             start += slashes + 1;
+            if (slashes == 0 && parts?.IsClosing(text, start - 1) == true)
+                return null;
             var quotedEnd = QuotedEnd(text, start, slashes);
+            if (parts?.At(match.Index) is { } part && start <= part.End)
+                quotedEnd = Math.Min(quotedEnd, part.End);
             return quotedEnd > start ? (start, quotedEnd) : null;
         }
         if (match.Groups["separator"].ValueSpan.Trim() is ",")
@@ -683,6 +740,10 @@ public sealed partial class TrafficRedactor
 
     [GeneratedRegex(@"\[REDACTED[^\]]*\]", Options)]
     private static partial Regex HiddenInUrl();
+
+    /// <summary>What a script has and other text seldom has. The type of a script is often missing or wrong.</summary>
+    [GeneratedRegex("""["'`)\]}];|["'`][ \t]{0,3}[+?]|[+?(=][ \t]{0,3}["'`]|=>|\bfunction\b""", Options)]
+    private static partial Regex Script();
 
     [GeneratedRegex(@"\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[nrt\\/""'`])", Options)]
     private static partial Regex Escape();

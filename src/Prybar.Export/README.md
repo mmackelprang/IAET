@@ -73,7 +73,7 @@ The four documents of `prybar export spec` are written by `Prybar.Specification`
 | Type | For |
 |---|---|
 | `TrafficRedactor` | Captured traffic, settings files and native findings: decides the format of a text and gives it to one reader |
-| `SecretRedactor` | Free text and code, connection strings and SQL |
+| `SecretRedactor` | Free text and code, scripts of web pages, connection strings and SQL |
 | `SecretNames`, `SecretValues`, `KnownForms` | Which names hold a secret, which values look random, and the forms of known tokens |
 
 It is best effort. A new way out of Prybar needs one of them and a test. Why it works this way: `docs/architecture.md`, "Redaction at the output, not in the catalog".
