@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Prybar.Native.Zword;
@@ -7,94 +8,105 @@ namespace Prybar.Native.Ghidra;
 /// <summary>
 /// Cuts the path that clang puts into the name of a lambda or of a type without a name, such as
 /// <c>apply&lt;(lambda at /home/someone/orders.cpp:7:42)&gt;</c>, to the name of the file. The folder can hold the name of
-/// a person. The same name is cut in the same way wherever it stands.
+/// a person. Only a path with a line and a column is cut, which clang always writes. The text can come from a hostile
+/// file, so every part of it is read once.
 /// </summary>
 internal sealed partial class NamePaths
 {
     /// <summary>Stands for a path in code when no name tells where its file name starts.</summary>
     private const string Unknown = "path";
 
-    private readonly List<(string Path, int FolderLength)> _paths;
+    /// <summary>What ends a path. The decompiler also writes an underscore for a space.</summary>
+    private static readonly SearchValues<char> NotInPath = SearchValues.Create("<>|?*\"");
+    private static readonly SearchValues<char> NotInCodePath = SearchValues.Create("<>|?*\" \t\r\n");
+
+    /// <summary>The length of the file name for each path, as the decompiler prints it.</summary>
+    private readonly Dictionary<string, int> _fileLengths = new(StringComparer.Ordinal);
 
     /// <param name="names">Every name in the export, uncut. They tell which part of a path in the code is the file name.</param>
-    public NamePaths(IEnumerable<string> names) => _paths = names
-        .SelectMany(PathsIn)
-        .Distinct()
-        .OrderByDescending(p => p.Path.Length)
-        .ToList();
+    public NamePaths(IEnumerable<string> names)
+    {
+        foreach (var name in names)
+        {
+            Cut(name, NotInPath, path =>
+            {
+                var file = FileName(path);
+                var printed = Printed(path);
+                // Two paths can be printed alike. Then the shorter file name is right for one and hides more of the other.
+                _fileLengths[printed] = Math.Min(file.Length, _fileLengths.GetValueOrDefault(printed, int.MaxValue));
+                return file;
+            });
+        }
+    }
 
     /// <summary>For a name, a signature or a comment, where the path stands as clang wrote it.</summary>
-    public static string CutName(string name) => Cut(name, p => (FolderLength(name, p), string.Empty));
+    public static string CutName(string name) => Cut(name, NotInPath, FileName);
 
     /// <summary>
-    /// For pseudocode. The decompiler writes an underscore for a separator, so the paths of the known names are looked for.
+    /// For pseudocode. The decompiler writes an underscore for a separator, so the paths of the known names are looked up.
     /// Texts of the program stay as they are.
     /// </summary>
     public string CutCode(string code) => !Mark().IsMatch(code) ? code
-        : new PseudocodeLiterals(code).ChangeAllButLiterals((part, isComment) => isComment ? CutName(part) : Cut(part, p => InCode(part, p)));
+        : new PseudocodeLiterals(code).ChangeAllButLiterals((part, isComment) => isComment ? CutName(part) : Cut(part, NotInCodePath, FileNameInCode));
 
-    private static string Cut(string text, Func<int, (int Length, string Instead)> find)
+    private static string Cut(string text, SearchValues<char> notInPath, Func<string, string> shorten)
     {
         var result = new StringBuilder(text.Length);
         var done = 0;
-        for (var mark = Mark().Match(text); mark.Success; mark = Mark().Match(text, done))
+        for (var mark = Mark().Match(text); mark.Success;)
         {
             var start = mark.Index + mark.Length;
-            var (length, instead) = find(start);
-            result.Append(text, done, start - done).Append(instead);
+            mark = mark.NextMatch();
+            var rest = text.AsSpan(start, (mark.Success ? mark.Index : text.Length) - start);
+            if (rest.IndexOfAny(notInPath) is var end and >= 0)
+                rest = rest[..end];
+            if (LineAndColumn(rest) is not (> 0 and var length))
+                continue;
+            result.Append(text, done, start - done).Append(shorten(text.Substring(start, length)));
             done = start + length;
         }
         return done == 0 ? text : result.Append(text, done, text.Length - done).ToString();
     }
 
-    private (int Length, string Instead) InCode(string code, int start)
+    /// <summary>Where the first <c>:line:column</c> starts, or -1.</summary>
+    private static int LineAndColumn(ReadOnlySpan<char> text)
     {
-        foreach (var (path, folderLength) in _paths)
+        var number = -1; // Where the colon and digits before this position start.
+        for (var i = 0; i < text.Length; i++)
         {
-            var end = start + path.Length;
-            if (end <= code.Length && (end == code.Length || !char.IsLetterOrDigit(code[end])) && Shows(code.AsSpan(start, path.Length), path))
-                return (folderLength, string.Empty);
+            if (text[i] == ':')
+            {
+                if (i + 1 == text.Length || !char.IsAsciiDigit(text[i + 1]))
+                    number = -1;
+                else if (number >= 0)
+                    return number;
+                else
+                    number = i;
+            }
+            else if (!char.IsAsciiDigit(text[i]))
+            {
+                number = -1;
+            }
         }
-        // Only a path from the root is recognized without its name.
-        return RootedInCode().Match(code, start) is { Success: true } rooted ? (rooted.Length, Unknown) : (0, string.Empty);
+        return -1;
     }
 
-    /// <summary>Whether the code shows this path. The decompiler keeps a character or writes an underscore for it.</summary>
-    private static bool Shows(ReadOnlySpan<char> code, string path)
-    {
-        for (var i = 0; i < path.Length; i++)
-        {
-            if (code[i] != path[i] && (code[i] != '_' || char.IsLetterOrDigit(path[i])))
-                return false;
-        }
-        return true;
-    }
+    private static string FileName(string path) => path[(path.AsSpan().LastIndexOfAny('/', '\\') + 1)..];
 
-    private static IEnumerable<(string Path, int FolderLength)> PathsIn(string name)
-    {
-        for (var mark = Mark().Match(name); mark.Success; mark = mark.NextMatch())
-        {
-            var start = mark.Index + mark.Length;
-            var folder = FolderLength(name, start);
-            var file = File().Match(name, start + folder).Length;
-            if (file > 0)
-                yield return (name.Substring(start, folder + file), folder);
-        }
-    }
+    private string FileNameInCode(string path) =>
+        _fileLengths.TryGetValue(Printed(path), out var length) ? path[^length..]
+        // Without a name, only a path from the root is recognized.
+        : path[0] == '_' || (path.Length > 2 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '_') ? Unknown
+        : path;
 
-    private static int FolderLength(string text, int start) => Folder().Match(text, start).Length;
+    /// <summary>The decompiler keeps letters and digits. Whether it keeps another character depends on where it stands, so none counts here.</summary>
+    private static string Printed(string path) => string.Create(path.Length, path, (printed, from) =>
+    {
+        for (var i = 0; i < printed.Length; i++)
+            printed[i] = char.IsLetter(from[i]) || char.IsAsciiDigit(from[i]) ? from[i] : '_';
+    });
 
     /// <summary>Forms of clang 19 and, with "anonymous", of older versions. Ghidra writes an underscore for a space, and wraps comments at one.</summary>
     [GeneratedRegex(@"(?:lambda|(?:anonymous|unnamed)(?:_|\s+)(?:class|struct|union|enum|interface))(?:_|\s+)at(?:_|\s+)", RegexOptions.CultureInvariant)]
     private static partial Regex Mark();
-
-    /// <summary>Up to the last separator before the line number. The limit keeps the search short in a hostile file.</summary>
-    [GeneratedRegex(@"\G(?:[^<>|?*"":]|:(?!\d)){0,4096}[\\/]", RegexOptions.CultureInvariant)]
-    private static partial Regex Folder();
-
-    [GeneratedRegex(@"\G[^<>|?*"":\r\n]{0,1024}", RegexOptions.CultureInvariant)]
-    private static partial Regex File();
-
-    [GeneratedRegex(@"\G(?:[A-Za-z]:)?_\w*", RegexOptions.CultureInvariant)]
-    private static partial Regex RootedInCode();
 }

@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Prybar.Core.Models;
 using Prybar.Native.Ghidra;
+using Prybar.Tests.Probes;
 
 namespace Prybar.Native.Tests.Ghidra;
 
@@ -170,10 +172,61 @@ public sealed class GhidraExportParserTests
     [Theory]
     [InlineData("int apply<(lambda_at_C:_Work_someone_orders_cpp:7:42)>(int n)", "int apply<(lambda_at_path:7:42)>(int n)")]
     [InlineData("int apply<(lambda_at__home_someone_orders_cpp:7:42)>(int n)", "int apply<(lambda_at_path:7:42)>(int n)")]
-    [InlineData("int apply<(lambda_at_C:_Work_some\n/* ... truncated */", "int apply<(lambda_at_path\n/* ... truncated */")]
-    [InlineData("x = total_at_noon / 2; y = lambda_at_noon; /* look at a/b */", "x = total_at_noon / 2; y = lambda_at_noon; /* look at a/b */")]
+    [InlineData("int apply<(lambda_at_C:_Work_some_(old)_one&two,_orders_cpp:7:42)>(int n)", "int apply<(lambda_at_path:7:42)>(int n)")]
     public void Path_in_code_goes_when_no_name_tells_where_its_file_name_starts(string code, string expected) =>
-        GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name = "f", pseudocode = code } } })).Functions[0].Pseudocode.Should().Be(expected);
+        CutCode(code).Should().Be(expected);
+
+    [Theory]
+    [InlineData("/* lambda at rest; ratio a/b, c/d */")]
+    [InlineData("x = total_at_noon / 2; y = lambda_at_noon; /* look at a/b */")]
+    [InlineData("lambda_at__init(n); lambda_at__init = 1;")]
+    [InlineData("n = m ? lambda_at__init : 1:2;")]
+    [InlineData("puts(\"see lambda_at__home_notes_cpp:1:2 and\n/* ... truncated */")]
+    [InlineData("puts(\"see lambda at /home/someone/notes.cpp:1:2 and\n/* ... truncated */")]
+    public void Code_without_a_path_in_a_name_stays(string code) => CutCode(code).Should().Be(code);
+
+    [Theory]
+    [InlineData("Shop::lambda_at_home::operator/")]
+    [InlineData("lambda_at_home::operator/=")]
+    [InlineData("lambda_at__init")]
+    [InlineData("apply<(lambda_at_orders.cpp:7:42)>::operator/")]
+    public void Name_without_a_folder_stays(string name)
+    {
+        var function = GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name, callers = new[] { name } } } })).Functions[0];
+
+        function.Name.Should().Be(name);
+        function.Callers.Should().Equal(name);
+    }
+
+    [Fact]
+    public void Every_path_in_a_name_is_cut()
+    {
+        const string name = "apply<(lambda_at_/home/someone/orders.cpp:7:42),(lambda_at_/home/someone/stock.cpp:1:2)>::operator/";
+
+        GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name } } })).Functions[0].Name
+            .Should().Be("apply<(lambda_at_orders.cpp:7:42),(lambda_at_stock.cpp:1:2)>::operator/");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(":1:2")]
+    public void Names_that_repeat_the_mark_take_linear_time(string end) => LinearTime.Check(
+        count => Export(count, i => string.Create(CultureInfo.InvariantCulture, $"f_{Repeat("lambda_at_", 190)}/a{i}{end}"), _ => $"/* {Repeat("lambda at ", 500)} */ {Repeat("lambda_at_", 1000)}"),
+        64, json => GhidraExportParser.Parse(json));
+
+    [Fact]
+    public void Many_ordinary_paths_take_linear_time() => LinearTime.Check(
+        count => Export(count, i => string.Create(CultureInfo.InvariantCulture, $"apply<(lambda_at_/home/someone/shopfill/orders{i}.cpp:7:42)>"),
+            i => string.Create(CultureInfo.InvariantCulture, $"apply<(lambda_at__home_someone_shopfill_orders{i}_cpp:7:42)>(n);")),
+        16_000, json => GhidraExportParser.Parse(json));
+
+    private static string Export(int count, Func<int, string> name, Func<int, string> code) =>
+        JsonSerializer.Serialize(new { functions = Enumerable.Range(0, count).Select(i => new { name = name(i), pseudocode = code(i) }) });
+
+    private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+
+    private static string? CutCode(string code) =>
+        GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name = "f", pseudocode = code } } })).Functions[0].Pseudocode;
 
     [Fact]
     public void Old_export_without_the_new_fields_still_parses()

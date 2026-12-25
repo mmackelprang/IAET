@@ -65,12 +65,15 @@ internal sealed class PseudocodeLiterals(string code)
         return result.Append(code, done, code.Length - done).ToString();
     }
 
-    /// <summary>The code with every comment and every part between literals and comments changed. The function is told whether it gets a comment.</summary>
+    /// <summary>
+    /// The code with every comment and every part between literals and comments changed. The function is told whether it
+    /// gets a comment. A text that does not end, because the code was cut in it, stays to the end of its line.
+    /// </summary>
     public string ChangeAllButLiterals(Func<string, bool, string> change)
     {
         var result = new StringBuilder(code.Length);
         var done = 0;
-        foreach (var (start, end) in LiteralsAndComments())
+        foreach (var (start, end) in LiteralsAndComments(withCutTexts: true))
         {
             result.Append(change(code[done..start], false));
             result.Append(code[start] == '/' ? change(code[start..end], true) : code[start..end]);
@@ -79,8 +82,8 @@ internal sealed class PseudocodeLiterals(string code)
         return result.Append(change(code[done..], false)).ToString();
     }
 
-    /// <summary>Where each literal and comment starts, and the position after it. One that does not end is left out.</summary>
-    private IEnumerable<(int Start, int End)> LiteralsAndComments()
+    /// <summary>Where each literal and comment starts, and the position after it. One that does not end is left out, unless texts that were cut are wanted.</summary>
+    private IEnumerable<(int Start, int End)> LiteralsAndComments(bool withCutTexts = false)
     {
         int[]? texts = null;
         int[]? characters = null;
@@ -89,7 +92,11 @@ internal sealed class PseudocodeLiterals(string code)
         {
             var end = -1;
             if (code[i] == '"')
+            {
                 end = (texts ??= LiteralEnds('"'))[i + 1] + 1; // Is 0 when it does not end.
+                if (end == 0 && withCutTexts)
+                    end = code.IndexOf('\n', i) is var cut and >= 0 ? cut : code.Length;
+            }
             else if (code[i] == '\'')
                 end = (characters ??= LiteralEnds('\''))[i + 1] + 1;
             else if (Follows(i, "//"))
