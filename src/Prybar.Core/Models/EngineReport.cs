@@ -22,6 +22,9 @@ public sealed record EngineGap(string Limitation, string? Reason);
 /// <summary>What the decompiler run of the current command did. Not part of the stored knowledge.</summary>
 public sealed record EngineReport(EngineOutcome Outcome, IReadOnlyList<EngineGap> Gaps)
 {
+    /// <summary>Ghidra should have found the functions, but it failed or was not found, so they are from zword.</summary>
+    public bool ZwordStoodIn { get; init; }
+
     /// <summary>Limitations that speak only about the functions zword listed. They go when those functions are not used.</summary>
     public IReadOnlyList<string> FunctionNotes { get; init; } = [];
 

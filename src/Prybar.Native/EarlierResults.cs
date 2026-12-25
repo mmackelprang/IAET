@@ -15,9 +15,11 @@ public static class EarlierResults
         if (earlier is null || earlier.Sha256 != fresh.Sha256)
             return fresh;
 
-        // Zword only stood in for Ghidra, whose earlier functions of the same bytes are better.
-        var ghidraStays = NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra" && NativeBinaryAnalyzer.FunctionEngine(fresh) == "zword"
-            && fresh.Engine?.Gaps.Any(g => g.Limitation.StartsWith(EngineRun.GhidraFailed, StringComparison.Ordinal)) == true;
+        // Zword only stood in for Ghidra, whose earlier functions of the same bytes are better. But code that was asked
+        // for is worth more than functions without any.
+        var onlyZwordHasCode = fresh.Functions.Any(f => f.Pseudocode is not null) && earlier.Functions.All(f => f.Pseudocode is null);
+        var ghidraStays = fresh.Engine?.ZwordStoodIn == true && !onlyZwordHasCode
+            && NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra" && NativeBinaryAnalyzer.FunctionEngine(fresh) == "zword";
         fresh = ghidraStays ? WithoutFunctions(fresh) : KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;

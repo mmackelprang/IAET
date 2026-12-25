@@ -237,12 +237,48 @@ public sealed class EngineOrderTests : IDisposable
     }
 
     [Fact]
-    public async Task Functions_of_Ghidra_are_replaced_when_the_user_names_zword()
+    public async Task Functions_of_Ghidra_stay_when_it_is_not_found_later()
     {
         var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
-        var named = await AnalyzeAsync(X86, Zword(), launcher: null, o => o with { Engine = NativeEngine.Zword });
+        var notFound = await AnalyzeAsync(X86, Zword(), launcher: null);
 
-        NativeBinaryAnalyzer.FunctionEngine(EarlierResults.Keep(first, named)).Should().Be("zword");
+        var kept = EarlierResults.Keep(first, EarlierResults.Keep(first, notFound));
+        foreach (var info in new[] { kept, EarlierResults.Keep(kept, notFound) })
+        {
+            info.Functions.Should().BeEquivalentTo(first.Functions);
+            NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("ghidra");
+            info.Imports.Should().ContainSingle();
+            info.Limitations.Should().ContainSingle(l => l.StartsWith("Functions (2, by ghidra) are from an earlier run") && l.Contains("Ghidra was not found"))
+                .And.NotContain(l => l.Contains(GhidraIsBetter) || l.Contains("zword"));
+        }
+        EarlierResults.Keep(first with { Sha256 = "other" }, notFound).Should().BeSameAs(notFound, "the bytes changed");
+    }
+
+    [Theory]
+    [InlineData(NativeEngine.Zword, true)]
+    [InlineData(NativeEngine.Auto, false)]
+    public async Task Functions_of_Ghidra_are_replaced_when_the_user_chose_zword(NativeEngine engine, bool useGhidra)
+    {
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        var chosen = await AnalyzeAsync(X86, Zword(), launcher: null, o => o with { Engine = engine, UseGhidra = useGhidra });
+
+        NativeBinaryAnalyzer.FunctionEngine(EarlierResults.Keep(first, chosen)).Should().Be("zword");
+    }
+
+    [Theory]
+    [InlineData(true, UsedZword)]
+    [InlineData(false, GhidraIsBetter)]
+    public async Task Code_from_zword_is_used_when_it_was_asked_for_and_Ghidra_left_none(bool ghidraFails, string reason)
+    {
+        using var broken = new FakeGhidra(succeeds: false);
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        var withCode = await AnalyzeAsync(X86, Zword(), ghidraFails ? broken.Launcher : null, o => o with { Decompile = true });
+
+        var info = EarlierResults.Keep(first, EarlierResults.Keep(first, withCode));
+
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("zword");
+        info.Functions.Should().ContainSingle().Which.Pseudocode.Should().Contain("Start");
+        info.Limitations.Should().ContainSingle(l => l.Contains(reason)).And.NotContain(l => l.Contains("earlier run"));
     }
 
     [Fact]

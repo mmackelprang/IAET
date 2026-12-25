@@ -23,7 +23,6 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
-    internal const string GhidraFailed = "Ghidra run failed: ";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
@@ -32,6 +31,7 @@ internal sealed class EngineRun(
     private readonly List<string> _functionNotes = [];
     private EngineOutcome _outcome;
     private bool _tablesTried;
+    private bool _zwordStoodIn;
 
     /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
     private bool _foundNothing;
@@ -47,7 +47,7 @@ internal sealed class EngineRun(
     /// <summary>Where the engines are on this computer.</summary>
     public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
 
-    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes };
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes, ZwordStoodIn = _zwordStoodIn };
 
     /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
     private void AddGap(string limitation, string? reason)
@@ -112,7 +112,11 @@ internal sealed class EngineRun(
             if (zwordError is null)
             {
                 if (prefersGhidra && options.UseGhidra)
-                    limitations.Add("Ghidra gives better code for 32-bit programs, but it was not found. Install it and set GHIDRA_INSTALL_DIR or pass --ghidra-path, then run the analysis again.");
+                {
+                    _zwordStoodIn = true;
+                    AddGap("Ghidra gives better code for 32-bit programs, but it was not found. Install it and set GHIDRA_INSTALL_DIR or pass --ghidra-path, then run the analysis again.",
+                        "Ghidra was not found. Set GHIDRA_INSTALL_DIR or pass --ghidra-path.");
+                }
                 return;
             }
             AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
@@ -177,6 +181,7 @@ internal sealed class EngineRun(
                 const string UsedZword = "Used zword for functions because Ghidra failed.";
                 limitations.Add(UsedZword);
                 _functionNotes.Add(UsedZword);
+                _zwordStoodIn = true;
                 return;
             }
             if (zwordError is not null)
@@ -451,7 +456,7 @@ internal sealed class EngineRun(
         if (ghidra.Export is null)
         {
             var error = ghidra.Error ?? "unknown error";
-            AddGap(GhidraFailed + error, GhidraFailed + error);
+            AddGap($"Ghidra run failed: {error}", $"Ghidra run failed: {error}");
             return error;
         }
 
