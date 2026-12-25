@@ -38,14 +38,19 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         {
             // Without stored functions zword can still answer when it could at least read the file.
             var fromZword = (NativeBinaryAnalyzer.FunctionEngine(binary) ?? binary.Providers.FirstOrDefault(p => p == "zword")) == "zword";
-            var stored = binary.Functions.Where(f => Matches(f, nameOrAddress)).ToList();
+            var (stored, stubs) = StoredMatches(binary, nameOrAddress);
+            if (stored.Count > 1)
+            {
+                dossiers.Add(RenderList(binary, nameOrAddress, stored, stubs, hide));
+                continue;
+            }
             foreach (var function in stored)
             {
                 // Engines can place an image at different base addresses, so a Ghidra function is asked for by name.
                 ZwordFunctionAnswer? answer = null;
                 if (fromZword || function.Pseudocode is null)
                     (answer, _) = await AskAsync(binary, fromZword ? function.EntryAddress : function.Name, reportUnknownFunction: true, ct).ConfigureAwait(false);
-                dossiers.Add(Render(binary, function, answer, hide));
+                dossiers.Add(Render(binary, function, answer, hide, stubs));
             }
             if (stored.Count > 0)
                 continue;
@@ -63,15 +68,67 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
                 ? await AskAsync(binary, ToAddress(nameOrAddress), reportUnknownFunction: false, ct).ConfigureAwait(false)
                 : (null, false);
             if (found is not null)
-                dossiers.Add(Render(binary, binary.Functions.FirstOrDefault(f => Matches(f, found.Address)), found, hide));
+                dossiers.Add(Render(binary, binary.Functions.FirstOrDefault(f => HasAddress(f, found.Address)), found, hide));
             else
                 _misses.Add(DescribeMiss(binary, nameOrAddress, fromZword, zwordAnswered));
         }
         return dossiers;
     }
 
-    private static bool Matches(NativeFunction function, string nameOrAddress) =>
-        function.Name.Equals(nameOrAddress, StringComparison.OrdinalIgnoreCase) || function.EntryAddress.Equals(nameOrAddress, StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// The stored functions with this address, or else with this short or full name. Capitals only count when a name fits
+    /// exactly. A stub that only jumps to a function of the same name is returned apart, because a debug build has one
+    /// for nearly every function.
+    /// </summary>
+    private static (List<NativeFunction> Functions, List<NativeFunction> Stubs) StoredMatches(NativeBinaryInfo binary, string nameOrAddress)
+    {
+        var atAddress = binary.Functions.Where(f => HasAddress(f, nameOrAddress)).ToList();
+        if (atAddress.Count > 0)
+            return (atAddress, atAddress[0].IsThunk ? [] : [.. binary.Functions.Where(f => f.IsThunk && f.Name == atAddress[0].Name && f.FullName == atAddress[0].FullName)]);
+        var named = Named(StringComparison.Ordinal);
+        if (named.Count == 0)
+            named = Named(StringComparison.OrdinalIgnoreCase);
+        var stubs = named.Where(f => f.IsThunk).ToList();
+        return stubs.Count == named.Count ? (named, []) : (named.Where(f => !f.IsThunk).ToList(), stubs);
+
+        List<NativeFunction> Named(StringComparison comparison) =>
+            binary.Functions.Where(f => f.Name.Equals(nameOrAddress, comparison) || nameOrAddress.Equals(f.FullName, comparison)).ToList();
+    }
+
+    /// <summary>Engines write addresses with or without zeros in front.</summary>
+    private static bool HasAddress(NativeFunction function, string address) =>
+        function.EntryAddress.Equals(address, StringComparison.OrdinalIgnoreCase)
+        || (address.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && ZwordSweepParser.TryParseAddress(address, out var wanted)
+            && ZwordSweepParser.TryParseAddress(function.EntryAddress, out var entry) && wanted == entry);
+
+    /// <summary>Overloads, lambdas and methods of different classes can share a name; only the address sets them apart.</summary>
+    private static string RenderList(NativeBinaryInfo binary, string name, List<NativeFunction> functions, List<NativeFunction> stubs, Func<string, string, string>? hide)
+    {
+        hide ??= (_, text) => text;
+        var file = hide("name", Path.GetFileName(binary.Path));
+        var sb = new StringBuilder();
+        Line($"{functions.Count} functions in {file} are named '{name}':");
+        foreach (var function in functions.Take(MaxListed))
+        {
+            var source = function.SourceFile is null ? string.Empty : $"  ({hide("name", function.SourceFile)})";
+            // The signature has the short name, so it cannot stand for the full one.
+            Line($"  {function.EntryAddress}  {hide("name", function.FullName ?? function.Name)}{(function.Signature is null ? string.Empty : $"  {hide("name", function.Signature)}")}{source}");
+        }
+        if (functions.Count > MaxListed)
+            Line($"  and {functions.Count - MaxListed} more");
+        if (stubs.Count > 0)
+            Line(DescribeStubs(stubs));
+        Line($"To read one, pass its address: --name {functions[0].EntryAddress} --binary {(file.Contains(' ', StringComparison.Ordinal) ? $"\"{file}\"" : file)}");
+        return sb.ToString();
+
+        void Line(string text) => sb.AppendLine(TerminalText.Escape(text));
+    }
+
+    private const int MaxListed = 50;
+    private const int MaxStubs = 5;
+
+    private static string DescribeStubs(List<NativeFunction> stubs) =>
+        $"Stubs of this name, which only jump to another function: {string.Join(", ", stubs.Take(MaxStubs).Select(f => f.EntryAddress))}{(stubs.Count > MaxStubs ? $" and {stubs.Count - MaxStubs} more" : string.Empty)}";
 
     /// <summary><c>sub_1800030e0</c> is a label made from the address, not a symbol zword can look up.</summary>
     private static string ToAddress(string name) =>
@@ -82,8 +139,11 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
     {
         var file = Path.GetFileName(binary.Path);
         var stored = binary.Functions.Count;
+        var madeUp = binary.Functions.Count(f => f.IsGeneratedName);
+        var hint = madeUp == 0 || name.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? string.Empty
+            : $" {madeUp} of {stored} stored functions {(madeUp == 1 ? "has a name" : "have names")} made up by the engine, so it can still be there. Look for a text that it uses with `prybar native search`.";
         if (zwordAnswered)
-            return $"{file}: no function named '{name}' (zword knows no such name or address).";
+            return $"{file}: no function named '{name}' (zword knows no such name or address).{hint}";
         if (stored == 0)
             return $"{file}: '{name}' not found, because no functions are stored for this binary{(fromZword ? " and zword could not be asked" : string.Empty)}.";
 
@@ -93,7 +153,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             return $"{file}: '{name}' is not in the stored list ({count} functions stored), and zword could not be asked, so it may still exist.";
         return truncated
             ? $"{file}: '{name}' is not in the stored list ({count} functions stored). Re-run `prybar native analyze` with a higher --max-functions."
-            : $"{file}: no function named '{name}' ({count} functions stored).";
+            : $"{file}: no function named '{name}' ({count} functions stored).{hint}";
     }
 
     /// <summary><c>Answered</c> is true when zword replied, also when the reply was that it knows no such function.</summary>
@@ -171,7 +231,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         return (at > 0 ? name[..at] : name).TrimStart('_');
     }
 
-    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer, Func<string, string, string>? hide = null)
+    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer, Func<string, string, string>? hide = null, List<NativeFunction>? stubs = null)
     {
         var isHiding = hide is not null;
         hide ??= (_, text) => text;
@@ -188,12 +248,34 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             details.Add("thunk");
         if (stored?.IsExternal == true)
             details.Add("external");
+        if (stored?.IsGeneratedName == true)
+            details.Add("name made up by the engine");
         Line($"## {hide("name", name)} @ {stored?.EntryAddress ?? answer!.Address}  ({string.Join(", ", details)})");
+        if (stored?.FullName is { } fullName)
+            Line($"Full name: {hide("name", fullName)}");
+        if (stored?.Signature is { } signature)
+            Line($"Signature: {hide("name", signature)}");
+        if (stored?.SourceFile is { } sourceFile)
+            Line($"Source file: {hide("name", sourceFile)}");
+        if (stored is not null && OriginCounts.AreKnown(binary.Functions))
+        {
+            Line("Origin: " + stored.Origin switch
+            {
+                CodeOrigin.Own => "own code (its source file is not one of the compiler or an SDK; it can be of another library that was built in)",
+                CodeOrigin.Library => "library code (of the compiler or an SDK, so probably not what the program is about)",
+                _ => "unknown (nothing shows whether it is the program's own code or library code)",
+            });
+        }
+        if (stubs?.Count > 0)
+            Line(DescribeStubs(stubs));
+        var throughStubs = stubs?.SelectMany(s => s.Callers).Distinct(StringComparer.Ordinal).ToList() ?? [];
         // Ghidra says nothing about calls it could not resolve; for zword the pseudocode shows whether there are any.
         var unresolved = callsStored || answer?.Pseudocode is null ? "; indirect calls are not followed"
             : ZwordSweepParser.HasIndirectCalls(answer.Pseudocode) ? "; the pseudocode has indirect calls, whose targets are not known" : string.Empty;
         var unlisted = callsStored ? [] : CallsOnlyInPseudocode(binary, name, answer);
         AppendCalls("Callers", callsStored ? stored!.Callers : answer?.Callers, "; calls through pointers and tables are not covered");
+        if (throughStubs.Count > 0)
+            AppendCalls("Callers of these stubs", throughStubs, string.Empty);
         AppendCalls("Callees", callsStored ? stored!.Callees : answer?.Callees is null && unlisted.Count == 0 ? null : [.. answer?.Callees ?? [], .. unlisted.Select(c => c + " (from the pseudocode)")], unresolved);
 
         var pseudocode = answer?.Pseudocode ?? stored?.Pseudocode;
@@ -212,7 +294,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         Line(string.Empty);
 
         // A stored copy is capped, so the text zword just returned is preferred when there is one.
-        sb.AppendLine(TerminalText.Escape(pseudocode is null ? null : hide("code", pseudocode), keepLines: true) is { Length: > 0 } code ? code : "(no pseudocode — re-run `prybar native analyze --decompile`)");
+        sb.AppendLine(TerminalText.Escape(pseudocode is null ? null : hide("code", pseudocode), keepLines: true) is { Length: > 0 } code ? code
+            : stored?.IsThunk == true ? "(no pseudocode: this is a stub, which only jumps to another function)" : "(no pseudocode — re-run `prybar native analyze --decompile`)");
         Line(string.Empty);
 
         var status = answer?.Pseudocode is not null ? answer.PseudocodeStatus : stored?.Status;

@@ -30,7 +30,8 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(Knowledge("app"), "native-binaries.json"), $$"""
             {"binaries":[{"path":"native/a.dll","sourcePath":"C:\\Users\\jane\\\"x\"\\real.dll","sha256":"x","format":"pe","neededLibraries":["WS2_32.dll"],
               "imports":[{"name":"send","library":"ws2_32.dll"},{"name":"loose"}],"exports":[{"name":"go"}],"providers":["zword"],
-              "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20"}]},
+              "functions":[{"name":"{{Hostile}}","entryAddress":"0x10","pseudocode":"secret_body"},{"name":"go","entryAddress":"0x20","fullName":"Shop::go","signature":"int go(void)","isGeneratedName":false,"origin":"own","sourceFile":"orders.cpp"}],
+              "debugFile":{"name":"Shop.pdb","state":"used","sha256":"z" } },
              {"path":"native/b.dll","sha256":"y","kind":"dotNet","format":"pe","sourceFolder":"native/source/b.dll/x",
               "assemblies":[{"name":"b","version":"1.0","targetFramework":".NETFramework,Version=v4.8","references":[{"name":"System","version":"4.0.0.0","isDotNet":true}],"referenceTotal":1}],
               "urls":[{"url":"https://a.test/v1/x","confidence":"high"},{"url":"/api/list","confidence":"medium"},{"url":"/1.0/info","confidence":"low","sourceFile":"C.cs","lineNumber":3},{"url":"http://x","confidence":"low"}]}]}
@@ -142,7 +143,7 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
         (await JsonAsync("/api/projects/app/native")).GetProperty("binaries").GetArrayLength().Should().Be(2);
 
         var binary = await JsonAsync("/api/projects/app/native/binary?path=native/a.dll");
-        binary.GetRawText().Should().NotContain("secret_body", "the function list must stay small");
+        binary.GetRawText().Should().NotContain("secret_body", "the function list must stay small").And.NotContain("jane", "paths of the computer stay in the project");
         binary.GetProperty("functions")[0].GetProperty("name").GetString().Should().Be("go", "exported functions come first");
         var imports = binary.GetProperty("imports");
         imports.GetArrayLength().Should().Be(2, "library names differ only in case, and one symbol has no library");
@@ -151,6 +152,7 @@ public sealed class ExplorerWithoutCapturesTests : IAsyncLifetime
         var function = await JsonAsync("/api/projects/app/native/function?path=native/a.dll&address=0x10");
         function.GetProperty("pseudocode").GetString().Should().Be("secret_body");
         function.GetProperty("name").GetString().Should().Be(Hostile);
+        (await JsonAsync("/api/projects/app/native/function?path=native/a.dll&address=0x20")).GetProperty("name").GetString().Should().Be("go");
     }
 
     [Theory]

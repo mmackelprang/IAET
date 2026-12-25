@@ -267,6 +267,8 @@ internal static class NativeCommand
                         Print($"  {info.Format} {info.Architecture} {info.Bitness}-bit | imports {info.Imports.Count}, exports {info.Exports.Count}, JNI {info.JniBindings.Count}, URLs {info.Urls.Count}, BLE UUIDs {info.BleUuids.Count(Prybar.Native.Extractors.NativeArtifactExtractor.IsBluetoothBaseUuid)}, libs {string.Join('/', info.Libraries.Select(l => l.Library))}");
                     if (info.Functions.Count > 0)
                         Console.WriteLine($"  {EngineLabel(NativeBinaryAnalyzer.FunctionEngine(info))}: {info.Functions.Count} functions{(info.Functions.Any(f => f.Pseudocode is not null) ? " with pseudocode" : string.Empty)}");
+                    if (DescribeDebugFile(info) is { } debugFile)
+                        Console.WriteLine($"  {debugFile}");
                     if (info.Kind != AppFileKind.Native || info.TypeTotal > 0 || info.SourceFolder is not null)
                         Print(DescribeCode(info));
                     foreach (var lim in info.Limitations)
@@ -303,7 +305,7 @@ internal static class NativeCommand
                 Console.WriteLine($"               {results.Dropped} from an earlier run removed: gone or changed");
             Console.WriteLine($"  JNI exports: {results.All.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.All.Sum(r => r.Urls.Count)}");
-            Console.WriteLine($"  Functions:   {results.All.Sum(r => r.Functions.Count)}");
+            Console.WriteLine($"  {DescribeFunctionCount([.. results.All.SelectMany(r => r.Functions)])}");
             var unknowns = results.Unknowns;
             Console.WriteLine($"  Unknowns:    {unknowns.Added} new{(unknowns.Reopened > 0 ? $", {unknowns.Reopened} reopened" : string.Empty)} (knowledge/{UnknownsFile})");
             if (unknowns.KeptClosed > 0)
@@ -361,6 +363,22 @@ internal static class NativeCommand
         await Console.Error.WriteLineAsync(TerminalText.Escape($"Error: {reason}. .NET files are read without their C# source.")).ConfigureAwait(false);
         return (options with { NoToolReason = reason }, reason);
     }
+
+    internal static string DescribeFunctionCount(IReadOnlyCollection<NativeFunction> functions)
+    {
+        var stubs = OriginCounts.AreKnown(functions) ? functions.Count(f => f is { IsThunk: true, Origin: CodeOrigin.Unknown }) : 0;
+        return $"Functions:   {functions.Count}{OriginCounts.Describe(functions)}"
+            + (stubs == 0 ? string.Empty : $"{Environment.NewLine}               {stubs} of the unknown ones {(stubs == 1 ? "is a stub, which only jumps" : "are stubs, which only jump")} to another function");
+    }
+
+    /// <summary>Null when there is nothing to say, or when a limitation says it.</summary>
+    internal static string? DescribeDebugFile(NativeBinaryInfo info) => info.DebugFile switch
+    {
+        { State: DebugFileState.Used } file => $"debug file: {TerminalText.Escape(file.Name)}, used for names, types and source files",
+        { State: DebugFileState.NotUsed } file when info.Functions.Count > 0 && NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(info) =>
+            $"debug file: {TerminalText.Escape(file.Name)} was found, but only Ghidra can use it (--engine ghidra)",
+        _ => null,
+    };
 
     private static string DescribeCode(NativeBinaryInfo info)
     {
@@ -421,9 +439,9 @@ internal static class NativeCommand
 
     private static Command CreateFunctionCmd(IServiceProvider services)
     {
-        var fnCmd = new Command("function", "Print a function dossier (callers, callees, referenced strings, pseudocode) from knowledge, asking zword for what is not stored");
+        var fnCmd = new Command("function", "Print a function dossier (origin, signature, callers, callees, referenced strings, pseudocode) from knowledge, asking zword for what is not stored");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
-        var nameOption = new Option<string>("--name") { Description = "Function name, sub_<address> or 0x address", Required = true };
+        var nameOption = new Option<string>("--name") { Description = "Function name, with or without its class or namespace, sub_<address> or 0x address. When several functions have the name, they are listed with their addresses", Required = true };
         var binaryOption = new Option<string?>("--binary") { Description = "Restrict to one binary file name (e.g. libnative.so)" };
         fnCmd.Add(projectOption);
         fnCmd.Add(nameOption);
@@ -586,10 +604,11 @@ internal static class NativeCommand
                 yield return (name, "ble-uuid", u);
             foreach (var f in b.Functions)
             {
-                if (f.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    yield return (name, "function", $"{hide("function", f.Name)} @ {f.EntryAddress}");
+                var function = f.FullName ?? f.Name;
+                if (f.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || function.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    yield return (name, "function", $"{hide("function", function)} @ {f.EntryAddress}");
                 foreach (var s in f.ReferencedStrings.Where(s => s.Contains(query, StringComparison.OrdinalIgnoreCase)))
-                    yield return (name, "string", $"\"{CStringEscapes.Encode(hide("string", s))}\" in {hide("function", f.Name)}");
+                    yield return (name, "string", $"\"{CStringEscapes.Encode(hide("string", s))}\" in {hide("function", function)}");
             }
         }
     }

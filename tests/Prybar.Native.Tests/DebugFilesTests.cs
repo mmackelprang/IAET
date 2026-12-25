@@ -424,6 +424,25 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task Relative_project_folder_gives_a_full_path()
+    {
+        var program = Program(Recorded);
+        Write("app/Shop.pdb", "x");
+        var project = "prybar-relative-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var provided = (await DebugFiles.ProvideAsync(program, [], Path.Combine(project, "native"), new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Write("analyzeHeadless", "x") }))!;
+
+            provided.Path.Should().StartWith(Path.GetFullPath(project));
+            provided.NativeDirectory.Should().Be(Path.GetFullPath(Path.Combine(project, "native")));
+        }
+        finally
+        {
+            Directory.Delete(project, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Copy_that_Ghidra_loaded_comes_before_a_newer_file()
     {
         var program = Program(Recorded);

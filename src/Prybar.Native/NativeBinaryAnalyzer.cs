@@ -295,6 +295,17 @@ public static class NativeBinaryAnalyzer
     public static string ZwordStorePath(string workDirectory, string zwordVersion) => Path.Combine(workDirectory, "zword-store", zwordVersion);
 
     /// <summary>
+    /// Whether a debug file that was found was left aside only because the functions are not from Ghidra. When the file
+    /// itself was the reason, a limitation says so.
+    /// </summary>
+    public static bool OnlyGhidraCouldUseDebugFile(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        return binary.DebugFile?.State == DebugFileState.NotUsed && FunctionEngine(binary) != "ghidra"
+            && !binary.Limitations.Any(l => l.StartsWith("The debug file ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// The engine the functions of <paramref name="binary"/> came from ("zword" or "ghidra"), or null when no engine
     /// recovered any. Zword can contribute import tables without functions.
     /// </summary>

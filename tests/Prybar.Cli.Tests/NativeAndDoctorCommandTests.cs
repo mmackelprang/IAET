@@ -69,6 +69,54 @@ public class NativeAndDoctorCommandTests
     }
 
     [Fact]
+    public void Analyze_prints_origin_counts()
+    {
+        static IEnumerable<NativeFunction> Functions(int count, CodeOrigin origin) =>
+            Enumerable.Range(0, count).Select(i => new NativeFunction { Name = $"f{i}", EntryAddress = $"0x{i:x}", Origin = origin });
+
+        NativeCommand.DescribeFunctionCount([.. Functions(9, CodeOrigin.Own), .. Functions(80, CodeOrigin.Library), .. Functions(31, CodeOrigin.Unknown)])
+            .Should().Be("Functions:   120 (9 own, 80 library, 31 unknown)");
+        NativeCommand.DescribeFunctionCount([.. Functions(120, CodeOrigin.Unknown)]).Should().Be("Functions:   120", "nothing tells where they are from, as in older knowledge and with zword");
+        NativeCommand.DescribeFunctionCount([.. Functions(2, CodeOrigin.Own), .. Functions(3, CodeOrigin.Unknown).Select(f => f with { IsThunk = f.Name != "f0" })])
+            .Should().Be("Functions:   5 (2 own, 0 library, 3 unknown)" + Environment.NewLine + "               2 of the unknown ones are stubs, which only jump to another function");
+        NativeCommand.DescribeFunctionCount([]).Should().Be("Functions:   0");
+    }
+
+    [Theory]
+    [InlineData("ghidra", DebugFileState.Used, null, "debug file: Shop\\u{1b}.pdb, used for names, types and source files")]
+    [InlineData("zword", DebugFileState.NotUsed, null, "debug file: Shop\\u{1b}.pdb was found, but only Ghidra can use it (--engine ghidra)")]
+    [InlineData("zword", DebugFileState.NotUsed, "The debug file Shop.pdb made Ghidra fail and was not used.", null)]
+    [InlineData("ghidra", DebugFileState.NotFound, null, null)]
+    [InlineData("ghidra", DebugFileState.Refused, null, null)]
+    [InlineData("ghidra", DebugFileState.NotRecorded, null, null)]
+    public void Analyze_names_a_debug_file_unless_a_limitation_does(string engine, DebugFileState state, string? limitation, string? expected) =>
+        NativeCommand.DescribeDebugFile(new NativeBinaryInfo
+        {
+            Path = "shop.exe",
+            Sha256 = "x",
+            Format = BinaryFormat.Pe,
+            Providers = [engine],
+            Functions = [new NativeFunction { Name = "f", EntryAddress = "0x1" }],
+            DebugFile = new DebugFileInfo("Shop\u001b.pdb", state, null),
+            Limitations = limitation is null ? [] : [limitation],
+        }).Should().Be(expected);
+
+    [Fact]
+    public void Search_finds_the_full_name_of_a_function()
+    {
+        var binary = new NativeBinaryInfo
+        {
+            Path = "shop.exe",
+            Sha256 = "x",
+            Format = BinaryFormat.Pe,
+            Functions = [new NativeFunction { Name = "apply", FullName = "Shop::Orders::apply", EntryAddress = "0x1000", ReferencedStrings = ["order %d"] }],
+        };
+
+        NativeCommand.Search([binary], "orders", (_, text) => text).Should().Equal(("shop.exe", "function", "Shop::Orders::apply @ 0x1000"));
+        NativeCommand.Search([binary], "order %d", (_, text) => text).Should().Equal(("shop.exe", "string", "\"order %d\" in Shop::Orders::apply"));
+    }
+
+    [Fact]
     public async Task MergeUnknowns_appends_new_and_keeps_existing()
     {
         var dir = Path.Combine(Path.GetTempPath(), "prybar-unknowns-" + Guid.NewGuid().ToString("N"));

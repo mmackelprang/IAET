@@ -237,6 +237,7 @@ public static class DebugFiles
         ArgumentNullException.ThrowIfNull(programPath);
         ArgumentNullException.ThrowIfNull(sourceFolders);
         ArgumentNullException.ThrowIfNull(options);
+        nativeDirectory = Path.GetFullPath(nativeDirectory);
         var recorded = RecordedPath(programPath);
         if (NameOf(recorded) is not { } name)
             return null;

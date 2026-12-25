@@ -571,27 +571,70 @@ public static class NativeReportGenerator
                 Line();
                 return;
             }
-            Line("**Derived** by a decompiler. The order puts exported functions, functions with readable texts and long functions first. It says nothing about importance to the user. A name like `sub_140001000` was made up from the address, because the file does not name the function.");
+            Line("**Derived** by a decompiler. The order puts the program's own functions first, then exported functions, functions with readable texts and long functions. It says nothing about importance to the user. A name like `sub_140001000` or `FUN_00401000` was made up from the address, because nothing names the function.");
+            if (detailed.Any(b => OriginCounts.AreKnown(b.Functions)))
+                Line("\nWhose code a function is, is **inferred**. **Own**: its source file is not one of the compiler or an SDK; it can still be of another library that was built in. **Library**: the compiler or an SDK brought it. **Unknown**: nothing shows which of the two it is.");
             Line();
             foreach (var binary in detailed.Take(MaxDetailedBinaries))
             {
                 var exported = NativeFacts.ExportedNames(binary);
-                var notable = NativeFacts.NotableFunctions(binary).ToList();
-                Line($"### {Name(binary)}: {NativeFacts.FunctionCount(binary)}, {Math.Min(MaxFunctions, notable.Count)} shown");
+                var notable = NativeFacts.NotableFunctions(binary).Where(f => f.Origin != CodeOrigin.Library).OrderBy(f => f.Origin == CodeOrigin.Own ? 0 : 1).Take(MaxFunctions).ToList();
+                Line($"### {Name(binary)}: {NativeFacts.FunctionCount(binary)}{OriginCounts.Describe(binary.Functions)}, {notable.Count} shown");
                 Line();
-                Line("| Function | Address | Decompiled | Texts it refers to |");
-                Line("|---|---|---|---|");
-                foreach (var function in notable.Take(MaxFunctions))
-                {
-                    var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.CodeInTable(t, 60));
-                    Line($"| {NativeFacts.CodeInTable(function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} | {NativeFacts.CodeInTable(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? "not stated")} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
-                }
-                Line();
+                if (DebugFile(binary) is { } debugFile)
+                    Line(debugFile + "\n");
+                if (notable.Count > 0)
+                    FunctionTable(notable, exported);
+                var leftOut = new List<string>();
+                if (binary.Functions.Count(f => f.Origin == CodeOrigin.Library) is > 0 and var library)
+                    leftOut.Add(NativeFacts.Count(library, "library function"));
+                if (leftOut.Count > 0 && binary.Functions.Count(f => f.IsThunk && f.Origin != CodeOrigin.Library) is > 0 and var stubs)
+                    leftOut.Add($"{NativeFacts.Count(stubs, "other stub")}, which only {(stubs == 1 ? "jumps" : "jump")} to another function");
+                if (leftOut.Count > 0)
+                    Line($"Not in the table: {string.Join("; ", leftOut)}.\n");
             }
             if (detailed.Count > MaxDetailedBinaries)
                 Line($"Functions of {NativeFacts.Count(detailed.Count - MaxDetailedBinaries, "more file")} are in the knowledge files.\n");
             Line("To read one function, run `prybar native function --project <name> --name <function or address>`.");
             Line();
+        }
+
+        private void FunctionTable(List<NativeFunction> functions, HashSet<string> exported)
+        {
+            // Only Ghidra knows these, and the source file only with a debug file.
+            var signatures = functions.Exists(f => f.Signature is not null);
+            var sources = functions.Exists(f => f.SourceFile is not null);
+            Line($"| Function |{(signatures ? " Signature |" : string.Empty)}{(sources ? " Source file |" : string.Empty)} Address | Decompiled | Texts it refers to |");
+            Line($"|---|{(signatures ? "---|" : string.Empty)}{(sources ? "---|" : string.Empty)}---|---|---|");
+            foreach (var function in functions)
+            {
+                var texts = function.ReferencedStrings.Take(3).Select(t => NativeFacts.CodeInTable(t, 60));
+                Line($"| {NativeFacts.CodeInTable(function.FullName ?? function.Name, 80)}{(exported.Contains(function.Name) ? " (exported)" : string.Empty)} |"
+                    + (signatures ? $" {Optional(function.Signature, 160)} |" : string.Empty)
+                    + (sources ? $" {Optional(function.SourceFile, 80)} |" : string.Empty)
+                    + $" {NativeFacts.CodeInTable(function.EntryAddress)} | {NativeFacts.Prose(function.Status ?? (function.Pseudocode is null ? "no" : "yes"))} | {string.Join(", ", texts)}{(function.ReferencedStrings.Count > 3 ? ", ..." : string.Empty)} |");
+            }
+            Line();
+
+            static string Optional(string? text, int maxLength) => text is null ? "not known" : NativeFacts.CodeInTable(text, maxLength);
+        }
+
+        /// <summary>What became of the debug file, which decides how much the names of the functions say. Null when that is not known.</summary>
+        private static string? DebugFile(NativeBinaryInfo binary)
+        {
+            const string WithoutIt = "Without one, most names are made up, and little shows which functions are the program's own.";
+            if (binary.DebugFile is not { } file)
+                return null;
+            var name = NativeFacts.Code(file.Name);
+            return file.State switch
+            {
+                DebugFileState.Used => $"Names, types and source files are from the debug file {name}, which was made when the program was built.",
+                DebugFileState.NotFound => $"The program names the debug file {name}, which was not found. Put it beside the program and run the analysis again{(NativeBinaryAnalyzer.FunctionEngine(binary) == "ghidra" ? string.Empty : " with `--engine ghidra`")}. {WithoutIt}",
+                DebugFileState.Refused => $"The debug file {name} was not used: it belongs to another build or is damaged. {WithoutIt}",
+                DebugFileState.NotUsed when NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(binary) => $"The debug file {name} was found, but only Ghidra can use it. Run the analysis with `--engine ghidra` to get its names.",
+                DebugFileState.NotUsed => $"The debug file {name} was found, but not used; see [What is not known](#what-is-not-known).",
+                _ => $"The program names no debug file. {WithoutIt}",
+            };
         }
 
         // ------------------------------------------------------------------
