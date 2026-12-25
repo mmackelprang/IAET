@@ -193,7 +193,9 @@ public static class DebugFiles
         {
             if (!HasContent(pdb) || await HashAsync(pdb.FullName, MaxBytes, ct).ConfigureAwait(false) is not { } sha)
                 return null;
-            if (await HasHashAsync(target = PathInProject(pdb.Name, programSha256, sha, nativeDirectory), sha, ct).ConfigureAwait(false))
+            if (HasLinkedFolder(target = PathInProject(pdb.Name, programSha256, sha, nativeDirectory)))
+                return target = null;
+            if (await HasHashAsync(target, sha, ct).ConfigureAwait(false))
                 return target;
             // What a stopped run leaves in this folder is removed by a later one.
             using var run = new RunDirectory(Path.Combine(nativeDirectory, "work"));
@@ -202,8 +204,11 @@ public static class DebugFiles
                 return null;
             // It can have changed since the first look.
             target = PathInProject(pdb.Name, programSha256, copied, nativeDirectory);
+            if (HasLinkedFolder(target))
+                return target = null;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            if (File.Exists(target))
+            // A link at this place is replaced; the file it leads to stays as it is.
+            if (new FileInfo(target) is { Exists: true, LinkTarget: null })
                 File.SetAttributes(target, FileAttributes.Normal);
             File.Move(copy, target, overwrite: true);
             return target;
@@ -226,7 +231,7 @@ public static class DebugFiles
     /// <param name="nativeDirectory">The folder <c>native</c> of the project.</param>
     /// <param name="options">The options of the analysis, which decide the engine.</param>
     /// <param name="ct">Cancels reading and copying.</param>
-    public static async Task<string?> ProvideAsync(string programPath, IReadOnlyList<string> sourceFolders, string nativeDirectory,
+    public static async Task<ProvidedDebugFile?> ProvideAsync(string programPath, IReadOnlyList<string> sourceFolders, string nativeDirectory,
         NativeAnalysisOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(programPath);
@@ -241,16 +246,19 @@ public static class DebugFiles
         foreach (var loaded in LoadedCopies(name, sha, nativeDirectory))
         {
             if (await FitsFolderAsync(loaded, ct).ConfigureAwait(false))
-                return loaded.FullName;
+                return InProject(loaded.FullName);
         }
 
         var folders = sourceFolders.Count > 0 ? sourceFolders : [Path.GetDirectoryName(Path.GetFullPath(programPath))!];
         if (Find(recorded, folders, FixedDrive) is not { } found)
-            return NewestCopy(name, sha, nativeDirectory);
+            return InProject(NewestCopy(name, sha, nativeDirectory));
         if (!EngineRun.StartsWithGhidra(image, Path.GetFileName(programPath), options))
-            return found.FullName;
-        return await CopyIntoProjectAsync(found, sha, nativeDirectory, ct).ConfigureAwait(false)
-            ?? (CanRead(found) ? found.FullName : NewestCopy(name, sha, nativeDirectory) ?? found.FullName);
+            return new ProvidedDebugFile(found.FullName);
+        return InProject(await CopyIntoProjectAsync(found, sha, nativeDirectory, ct).ConfigureAwait(false))
+            ?? (CanRead(found) ? null : InProject(NewestCopy(name, sha, nativeDirectory)))
+            ?? new ProvidedDebugFile(found.FullName);
+
+        ProvidedDebugFile? InProject(string? copy) => copy is null ? null : new ProvidedDebugFile(copy) { NativeDirectory = nativeDirectory };
     }
 
     private static string PathInProject(string name, string programSha256, string sha256, string nativeDirectory) =>
@@ -263,7 +271,7 @@ public static class DebugFiles
     private static IEnumerable<FileInfo> LoadedCopies(string name, string programSha256, string nativeDirectory) =>
         Copies(name, programSha256, nativeDirectory)
             .Select(copy => (Copy: copy, Marker: new FileInfo(Path.Combine(copy.DirectoryName!, Marker))))
-            .Where(c => c.Marker.Exists)
+            .Where(c => c.Marker is { Exists: true, LinkTarget: null })
             .OrderByDescending(c => c.Marker.LastWriteTimeUtc)
             .Select(c => c.Copy);
 
@@ -272,7 +280,8 @@ public static class DebugFiles
         try
         {
             var folder = new DirectoryInfo(Path.Combine(nativeDirectory, Folder, programSha256[..HashDigits]));
-            return !folder.Exists ? [] : folder.EnumerateDirectories().Select(d => PlainFile(Path.Combine(d.FullName, name))).OfType<FileInfo>().ToList();
+            return !folder.Exists ? [] : folder.EnumerateDirectories()
+                .Select(d => PlainFile(Path.Combine(d.FullName, name))).OfType<FileInfo>().Where(f => !HasLinkedFolder(f.FullName)).ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -294,26 +303,45 @@ public static class DebugFiles
     }
 
     /// <summary>
-    /// Remembers for a copy in the project whether Ghidra loaded it, so that later runs take it before any other. Does
-    /// nothing for a file that is not such a copy, because nothing is written beside the user's own files.
+    /// Remembers for the copy in the project with this content whether Ghidra loaded it, so that later runs take it
+    /// before any other. The path is made here from the project's own folder, and no link is followed.
     /// </summary>
-    internal static void SetLoaded(string path, string sha256, string programSha256, bool loaded)
+    internal static void SetLoaded(ProvidedDebugFile file, string name, string sha256, string programSha256, bool loaded)
     {
-        var folder = new FileInfo(path).Directory!;
-        if (folder.Name != sha256[..HashDigits] || folder.Parent?.Name != programSha256[..HashDigits] || folder.Parent.Parent?.Name != Folder)
+        // Another path means that the content changed after the copy was made.
+        if (file.NativeDirectory is not { } native || PathInProject(name, programSha256, sha256, native) is var copy && copy != file.Path)
             return;
-        var marker = Path.Combine(folder.FullName, Marker);
         try
         {
-            if (loaded)
-                File.WriteAllBytes(marker, []);
-            else
-                File.Delete(marker);
+            var marker = new FileInfo(Path.Combine(Path.GetDirectoryName(copy)!, Marker));
+            if (HasLinkedFolder(copy) || marker.LinkTarget is not null)
+                return;
+            if (loaded && marker.Exists)
+            {
+                marker.LastWriteTimeUtc = DateTime.UtcNow;
+            }
+            else if (loaded)
+            {
+                using var created = new FileStream(marker.FullName, FileMode.CreateNew, FileAccess.Write);
+            }
+            else if (marker.Exists)
+            {
+                // A read-only file could not be deleted on Windows.
+                marker.Attributes = FileAttributes.Normal;
+                marker.Delete();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Another run does the same, or the folder is read-only. Then the copy is only not preferred.
         }
+    }
+
+    /// <summary>Whether one of the folders between <c>native/</c> and this copy leads to another place.</summary>
+    private static bool HasLinkedFolder(string copy)
+    {
+        var content = new FileInfo(copy).Directory!;
+        return content.LinkTarget is not null || content.Parent!.LinkTarget is not null || content.Parent.Parent!.LinkTarget is not null;
     }
 
     private static bool CanRead(FileInfo file)
@@ -378,6 +406,14 @@ public static class DebugFiles
     }
 }
 
+/// <summary>A debug file for one analysis. Only <see cref="DebugFiles.ProvideAsync"/> can say that it is a copy in the project.</summary>
+/// <param name="Path">Where it is; that can be beside the user's own files.</param>
+public sealed record ProvidedDebugFile(string Path)
+{
+    /// <summary>The folder <c>native</c> of the project when Prybar made this copy in it; null for any other file.</summary>
+    internal string? NativeDirectory { get; init; }
+}
+
 /// <summary>The debug file that a program names, as far as one analysis can use it.</summary>
 /// <param name="Name">Its name, without the recorded folder.</param>
 /// <param name="Path">Where it is; null when it was not found.</param>
@@ -413,10 +449,10 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
     public RecordedDebugFile Harmful() => this with { Problem = "made Ghidra fail" };
 
     /// <summary>Remembers for later runs how Ghidra got on with the file. One that could not be read says nothing about that.</summary>
-    public void Remember(string programSha256, bool loaded)
+    public void Remember(ProvidedDebugFile file, string programSha256, bool loaded)
     {
-        if (Path is not null && Sha256 is not null)
-            DebugFiles.SetLoaded(Path, Sha256, programSha256, loaded && Problem is null);
+        if (Sha256 is not null)
+            DebugFiles.SetLoaded(file, Name, Sha256, programSha256, loaded && Problem is null);
     }
 
     /// <param name="loaded">Whether Ghidra loaded a debug file; null when the functions are not from Ghidra.</param>

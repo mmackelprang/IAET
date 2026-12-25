@@ -26,7 +26,9 @@ internal sealed class EngineRun(
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
-    internal const string AnalysisTimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. Raise --ghidra-timeout and run the analysis again.";
+    /// <summary>See <see cref="AnalysisSeconds"/>: up to half an hour, the option does not change the time for the analysis.</summary>
+    internal const string MoreTime = "Raise --ghidra-timeout (in minutes; the analysis only gets more time with a value above 30) and run the analysis again.";
+    internal const string AnalysisTimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. " + MoreTime;
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
     private readonly List<string> _zwordNotes = [];
@@ -490,7 +492,8 @@ internal sealed class EngineRun(
         FunctionTotal = ghidra.Export.FunctionCount;
         MarkExports(ghidra.Export.Starts);
         _debugFileLoaded = ghidra.Export.DebugFileLoaded;
-        _debugFile?.Remember(sha, ghidra.Export.DebugFileLoaded);
+        if (options.DebugFile is { } provided)
+            _debugFile?.Remember(provided, sha, ghidra.Export.DebugFileLoaded);
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra));
         var notes = new List<string>();

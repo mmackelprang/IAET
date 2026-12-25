@@ -9,7 +9,10 @@ public static class EarlierResults
     private const string Marker = "From an earlier run of Prybar on the same bytes";
     private const string FormerMarker = "From an earlier run of IAET on the same bytes";
     private const string OtherNames = " Names in it can differ, because only one of the two runs used the debug file.";
-    private const string StoppedEarly = " In a later run Ghidra stopped its analysis at the time limit, so those functions, which can be incomplete, were not taken. Raise --ghidra-timeout and run the analysis again.";
+    private const string StoppedEarly = " In a later run Ghidra stopped its analysis at the time limit, so those functions, which can be incomplete, were not taken. " + EngineRun.MoreTime;
+    private const string CodeNote = "The pseudocode of ";
+    private const string CodeTimedOut = " Ghidra had stopped that analysis at the time limit.";
+    private const string CodeFromEarlier = " is from an earlier run on the same bytes; the last run did not ask for it.";
     private static readonly string[] EngineProviders = ["zword", "ghidra"];
 
     public static NativeBinaryInfo Keep(NativeBinaryInfo? earlier, NativeBinaryInfo fresh)
@@ -139,7 +142,10 @@ public static class EarlierResults
             return fresh;
         // The code can be older than the functions of the earlier run, whose own statement then says so.
         var codeUsedDebugFile = UsedDebugFile(earlier) != earlier.Limitations.Any(l => l.EndsWith(OtherNames, StringComparison.Ordinal));
-        var note = $"The pseudocode of {kept} of {functions.Count} functions is from an earlier run on the same bytes; the last run did not ask for it."
+        var codeTimedOut = earlier.Limitations.FirstOrDefault(l => l.StartsWith(CodeNote, StringComparison.Ordinal) && l.Contains(CodeFromEarlier, StringComparison.Ordinal)) is { } earlierNote
+            ? earlierNote.Contains(CodeTimedOut, StringComparison.Ordinal) : TimedOut(earlier);
+        var note = $"{CodeNote}{kept} of {functions.Count} functions{CodeFromEarlier}"
+            + (codeTimedOut ? CodeTimedOut : string.Empty)
             + (codeUsedDebugFile == UsedDebugFile(fresh) ? string.Empty : OtherNames);
         return fresh with
         {

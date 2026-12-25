@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using FluentAssertions;
 using Prybar.Core.Models;
@@ -19,7 +20,9 @@ public sealed class DebugFilesTests : IDisposable
     private const string GhidraFailed = "The debug file Shop.pdb made Ghidra fail and was not used.";
     private const string NotReadable = "The debug file Shop.pdb could not be read and was not used.";
 
-    private const string TimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. Raise --ghidra-timeout and run the analysis again.";
+    private const string TimedOut = "Ghidra stopped its analysis at the time limit; functions, calls and names can be missing. " + MoreTime;
+    private const string MoreTime = "Raise --ghidra-timeout (in minutes; the analysis only gets more time with a value above 30) and run the analysis again.";
+    private static readonly DateTime LongAgo = new(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
     private readonly string _dir = Directory.CreateTempSubdirectory("prybar-debug-files-").FullName;
 
@@ -410,7 +413,7 @@ public sealed class DebugFilesTests : IDisposable
         var program = Program(Recorded);
         var original = Write("app/Shop.pdb", "x");
         var copy = (await ProvideAsync(program))!;
-        copy.Should().StartWith(Path.Combine(Native, "debug-files"));
+        copy.Path.Should().StartWith(Path.Combine(Native, "debug-files"));
         File.Delete(original);
 
         (await ProvideAsync(program)).Should().Be(copy);
@@ -440,18 +443,18 @@ public sealed class DebugFilesTests : IDisposable
         // It was loaded once, but not any more: the new file comes first, and both stay.
         await AnalyzeAsync(program, refuses, good, useCache: false);
         var rebuilt = (await ProvideAsync(program))!;
-        (await File.ReadAllTextAsync(rebuilt)).Should().Be("of the next build");
-        (await File.ReadAllTextAsync(good)).Should().Be("good");
+        (await File.ReadAllTextAsync(rebuilt.Path)).Should().Be("of the next build");
+        (await File.ReadAllTextAsync(good.Path)).Should().Be("good");
         File.Delete(Path.Combine(_dir, "app", "Shop.pdb"));
-        File.SetLastWriteTimeUtc(good, DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(good.Path, DateTime.UtcNow.AddHours(-1));
         (await ProvideAsync(program)).Should().Be(rebuilt, "it is the newest copy");
-        File.SetLastWriteTimeUtc(rebuilt, DateTime.UtcNow.AddHours(-2));
+        File.SetLastWriteTimeUtc(rebuilt.Path, DateTime.UtcNow.AddHours(-2));
         (await ProvideAsync(program)).Should().Be(good);
 
         await AnalyzeAsync(program, loads, good);
-        await File.WriteAllTextAsync(good, "changed by hand");
+        await File.WriteAllTextAsync(good.Path, "changed by hand");
         Write("app/Shop.pdb", "good");
-        (await File.ReadAllTextAsync((await ProvideAsync(program))!)).Should().Be("good", "a copy with another hash is not the one that was loaded");
+        (await File.ReadAllTextAsync((await ProvideAsync(program))!.Path)).Should().Be("good", "a copy with another hash is not the one that was loaded");
     }
 
     [Fact]
@@ -465,7 +468,7 @@ public sealed class DebugFilesTests : IDisposable
         var two = (await ProvideAsync(program))!;
         await AnalyzeAsync(program, loads, two);
         await AnalyzeAsync(program, loads, one);
-        File.SetLastWriteTimeUtc(Path.Combine(Path.GetDirectoryName(two)!, "loaded"), DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(Path.Combine(Path.GetDirectoryName(two.Path)!, "loaded"), DateTime.UtcNow.AddHours(-1));
 
         (await ProvideAsync(program)).Should().Be(one);
         Directory.GetFiles(Path.Combine(_dir, "app")).Should().BeEquivalentTo(program, Path.Combine(_dir, "app", "Shop.pdb"));
@@ -490,6 +493,118 @@ public sealed class DebugFilesTests : IDisposable
         (await ProvideAsync(program) == copy).Should().Be(stays, "it is not to blame when Ghidra fails without it too");
     }
 
+    [Theory]
+    [InlineData("given", true)]
+    [InlineData("given", false)]
+    [InlineData("not copied", true)]
+    [InlineData("not copied", false)]
+    [InlineData("zword first", true)]
+    [InlineData("zword first", false)]
+    public async Task File_of_the_user_named_like_the_marker_is_not_touched(string how, bool loadsIt)
+    {
+        var program = Program(Recorded, machine: how == "zword first" ? Machine.Amd64 : Machine.I386);
+        using var ghidra = new FakeGhidra(succeeds: true, loadsDebugFile: loadsIt);
+        var (folder, theirs) = await LikeInTheProjectAsync(program, "vendor");
+        if (how == "not copied")
+            Write("project/native", "no folder can be made here");
+        var debug = how == "given" ? new ProvidedDebugFile(Path.Combine(folder, "Shop.pdb"))
+            : (await DebugFiles.ProvideAsync(program, [folder], Native, new NativeAnalysisOptions { Engine = how == "zword first" ? NativeEngine.Auto : NativeEngine.Ghidra, ZwordRunner = Zword(), GhidraPath = ghidra.Launcher }))!;
+        debug.Path.Should().Be(Path.Combine(folder, "Shop.pdb"));
+
+        (await AnalyzeAsync(program, ghidra, debug)).DebugFile!.State.Should().Be(loadsIt ? DebugFileState.Used : DebugFileState.Refused);
+
+        await ShouldBeUntouchedAsync(theirs);
+    }
+
+    [Theory]
+    [InlineData("debug-files", true)]
+    [InlineData("debug-files", false)]
+    [InlineData("program", true)]
+    [InlineData("content", false)]
+    public async Task Marker_is_not_written_or_deleted_through_a_linked_folder(string level, bool loadsIt)
+    {
+        var program = Program(Recorded);
+        using var ghidra = new FakeGhidra(succeeds: true, loadsDebugFile: loadsIt);
+        var (folder, theirs) = await LikeInTheProjectAsync(program, "vendor");
+        var copy = Path.Combine(Native, Path.GetRelativePath(Path.Combine(_dir, "vendor"), folder));
+        var (link, target) = level switch
+        {
+            "debug-files" => (Path.GetDirectoryName(Path.GetDirectoryName(copy))!, Path.GetDirectoryName(Path.GetDirectoryName(folder))!),
+            "program" => (Path.GetDirectoryName(copy)!, Path.GetDirectoryName(folder)!),
+            _ => (copy, folder),
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        RunDirectoryTests.Link(link, target);
+        Write("app/Shop.pdb", "x");
+
+        (await ProvideAsync(program))!.Path.Should().Be(Path.Combine(_dir, "app", "Shop.pdb"), "nothing is copied through a link either");
+        await AnalyzeAsync(program, ghidra, new ProvidedDebugFile(Path.Combine(copy, "Shop.pdb")) { NativeDirectory = Native });
+
+        await ShouldBeUntouchedAsync(theirs);
+        Directory.Delete(link);
+    }
+
+    [FileLinkFact]
+    public async Task Marker_that_is_a_link_is_not_followed()
+    {
+        var program = Program(Recorded);
+        Write("app/Shop.pdb", "x");
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var refuses = new FakeGhidra(succeeds: true);
+        var copy = (await ProvideAsync(program))!;
+        var (_, theirs) = await LikeInTheProjectAsync(program, "vendor");
+        var marker = Path.Combine(Path.GetDirectoryName(copy.Path)!, "loaded");
+        File.CreateSymbolicLink(marker, theirs);
+
+        await AnalyzeAsync(program, loads, copy);
+        await AnalyzeAsync(program, refuses, copy, useCache: false);
+
+        new FileInfo(marker).LinkTarget.Should().Be(theirs);
+        await ShouldBeUntouchedAsync(theirs);
+        Write("app/Shop.pdb", "of the next build");
+        (await ProvideAsync(program)).Should().NotBe(copy, "a link is not a marker");
+    }
+
+    [Fact]
+    public async Task Marker_that_exists_only_gets_a_new_time_and_can_be_read_only()
+    {
+        var program = Program(Recorded);
+        Write("app/Shop.pdb", "x");
+        using var loads = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        using var refuses = new FakeGhidra(succeeds: true);
+        var copy = (await ProvideAsync(program))!;
+        var marker = Path.Combine(Path.GetDirectoryName(copy.Path)!, "loaded");
+        await File.WriteAllTextAsync(marker, "content");
+        File.SetLastWriteTimeUtc(marker, DateTime.UtcNow.AddDays(-1));
+
+        await AnalyzeAsync(program, loads, copy);
+        (await File.ReadAllTextAsync(marker)).Should().Be("content");
+        File.GetLastWriteTimeUtc(marker).Should().BeAfter(DateTime.UtcNow.AddHours(-1));
+
+        File.SetAttributes(marker, FileAttributes.ReadOnly);
+        await AnalyzeAsync(program, refuses, copy, useCache: false);
+        File.Exists(marker).Should().BeFalse();
+    }
+
+    /// <summary>A folder of the user with the same names as one in the project, and with a file named like the marker.</summary>
+    private async Task<(string Folder, string Theirs)> LikeInTheProjectAsync(string program, string root)
+    {
+        var sha = await NativeAnalysisCache.HashFileAsync(program);
+        var debugSha = await NativeAnalysisCache.HashFileAsync(Write("x", "x"));
+        var folder = $"{root}/debug-files/{sha[..12]}/{debugSha[..12]}";
+        var debug = Write(folder + "/Shop.pdb", "x");
+        var theirs = Write(folder + "/loaded", "theirs");
+        File.SetLastWriteTimeUtc(theirs, LongAgo);
+        return (Path.GetDirectoryName(debug)!, theirs);
+    }
+
+    private static async Task ShouldBeUntouchedAsync(string theirs)
+    {
+        (await File.ReadAllTextAsync(theirs)).Should().Be("theirs");
+        File.GetLastWriteTimeUtc(theirs).Should().Be(LongAgo);
+        Directory.GetFileSystemEntries(Path.GetDirectoryName(theirs)!).Should().HaveCount(2);
+    }
+
     [Fact]
     public async Task File_outside_the_project_gets_no_marker()
     {
@@ -508,8 +623,8 @@ public sealed class DebugFilesTests : IDisposable
         var program = Program(Recorded);
         Write("second/Shop.pdb", "x");
 
-        (await DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app"), Path.Combine(_dir, "second")], Native, new NativeAnalysisOptions { Engine = NativeEngine.None }))
-            .Should().Be(Path.Combine(_dir, "second", "Shop.pdb"));
+        (await DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app"), Path.Combine(_dir, "second")], Native, new NativeAnalysisOptions { Engine = NativeEngine.None }))!
+            .Path.Should().Be(Path.Combine(_dir, "second", "Shop.pdb"));
     }
 
     [Theory]
@@ -528,7 +643,7 @@ public sealed class DebugFilesTests : IDisposable
         var path = await DebugFiles.ProvideAsync(program, [], Native,
             new NativeAnalysisOptions { Engine = engine, ZwordRunner = Zword(), GhidraPath = hasGhidra ? ghidra.Launcher : Path.Combine(_dir, "none"), UseGhidra = hasGhidra });
 
-        path.Should().Match(p => copied ? p.StartsWith(Native, StringComparison.Ordinal) : p == original);
+        path!.Path.Should().Match(p => copied ? p.StartsWith(Native, StringComparison.Ordinal) : p == original);
         Directory.Exists(Path.Combine(Native, "debug-files")).Should().Be(copied);
     }
 
@@ -651,7 +766,7 @@ public sealed class DebugFilesTests : IDisposable
             kept.DebugFile.Should().Be(first.DebugFile);
             kept.Evidence.Count(e => e.Provider == "ghidra").Should().Be(1);
             kept.Limitations.Should().NotContain(TimedOut, "it is not true for the functions that stay").And.OnlyHaveUniqueItems();
-            kept.Limitations.Should().ContainSingle(l => l.Contains("Raise --ghidra-timeout")).Which.Should().StartWith("Functions (1, by ghidra) are from an earlier run").And.Contain("time limit");
+            kept.Limitations.Should().ContainSingle(l => l.Contains(MoreTime)).Which.Should().StartWith("Functions (1, by ghidra) are from an earlier run").And.Contain("time limit");
         }
 
         EarlierResults.Keep(firstWithCode, secondWithCode).Functions.Should().BeSameAs(firstWithCode.Functions);
@@ -928,6 +1043,33 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task Kept_pseudocode_of_an_analysis_that_timed_out_says_so()
+    {
+        const string stopped = "Ghidra had stopped that analysis at the time limit.";
+        var program = Program(Recorded);
+        using var slow = new FakeGhidra(succeeds: true, timesOut: true);
+        using var complete = new FakeGhidra(succeeds: true);
+        using var named = new FakeGhidra(succeeds: true, loadsDebugFile: true);
+        var code = await AnalyzeAsync(program, slow, null);
+        code = code with { Functions = [.. code.Functions.Select(f => f with { Pseudocode = "void FUN_1(void) {}" })] };
+        var later = await AnalyzeAsync(program, complete, null);
+        var withNames = await AnalyzeAsync(program, named, Write("app/Shop.pdb", "x"));
+
+        var second = EarlierResults.Keep(code, EarlierResults.Keep(code, later));
+        var third = EarlierResults.Keep(second, later);
+        var fourth = EarlierResults.Keep(third, withNames);
+
+        foreach (var info in new[] { second, third, fourth, EarlierResults.Keep(fourth, withNames) })
+        {
+            info.Limitations.Should().ContainSingle(l => l.StartsWith("The pseudocode of 1 of 1")).Which.Should().Contain(stopped);
+            info.Evidence.Single(e => e.Provider == "ghidra").Limitations.Should().Contain(l => l.Contains(stopped));
+            info.Limitations.Should().NotContain(TimedOut, "the functions are complete");
+        }
+        fourth.Limitations.Should().ContainSingle(l => l.Contains("Names in it can differ"));
+        EarlierResults.Keep(later with { Functions = code.Functions }, later).Limitations.Should().NotContain(l => l.Contains(stopped));
+    }
+
+    [Fact]
     public async Task File_that_is_no_Windows_program_has_no_debug_file()
     {
         using var ghidra = new FakeGhidra(succeeds: true);
@@ -948,16 +1090,21 @@ public sealed class DebugFilesTests : IDisposable
     private FileInfo? Find(string program, string? folder) => DebugFiles.Find(program, folder, letter => letter == 'C' ? Drive : null);
 
     /// <summary>With a launcher that is only looked for, not started.</summary>
-    private Task<string?> ProvideAsync(string program) => DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app")], Native,
+    private Task<ProvidedDebugFile?> ProvideAsync(string program) => DebugFiles.ProvideAsync(program, [Path.Combine(_dir, "app")], Native,
         new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = Write("analyzeHeadless", "x") });
 
+    /// <summary>With a file that is not a copy in the project.</summary>
+    [OverloadResolutionPriority(1)]
     private Task<NativeBinaryInfo> AnalyzeAsync(string program, FakeGhidra ghidra, string? debugFile, NativeEngine engine = NativeEngine.Ghidra, bool useCache = true, CancellationToken ct = default) =>
+        AnalyzeAsync(program, ghidra, debugFile is null ? null : new ProvidedDebugFile(debugFile), engine, useCache, ct);
+
+    private Task<NativeBinaryInfo> AnalyzeAsync(string program, FakeGhidra ghidra, ProvidedDebugFile? debugFile, NativeEngine engine = NativeEngine.Ghidra, bool useCache = true, CancellationToken ct = default) =>
         NativeBinaryAnalyzer.AnalyzeAsync(program, "native/binaries/shop.exe", null, new NativeAnalysisOptions
         {
             Engine = engine,
             GhidraPath = ghidra.Launcher,
             ZwordRunner = Zword(),
-            DebugFilePath = debugFile,
+            DebugFile = debugFile,
             UseCache = useCache,
             WorkDirectory = Path.Combine(_dir, "analysis"),
         }, ct);

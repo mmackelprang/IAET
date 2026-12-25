@@ -53,7 +53,7 @@ public sealed record NativeAnalysisOptions
     public string? GhidraLanguageId { get; init; }
 
     /// <summary>The debug file (PDB) of the program, as <see cref="DebugFiles.ProvideAsync"/> returns it; null for none.</summary>
-    public string? DebugFilePath { get; init; }
+    public ProvidedDebugFile? DebugFile { get; init; }
 
     /// <summary>Wall-clock budget for one headless Ghidra run.</summary>
     public TimeSpan GhidraTimeout { get; init; } = TimeSpan.FromMinutes(30);
@@ -209,11 +209,11 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var debugFile = detection.Format == BinaryFormat.Pe ? await RecordedDebugFile.ReadAsync(bytes, options.DebugFilePath, ct).ConfigureAwait(false) : null;
+        var debugFile = detection.Format == BinaryFormat.Pe ? await RecordedDebugFile.ReadAsync(bytes, options.DebugFile?.Path, ct).ConfigureAwait(false) : null;
         var run = new EngineRun(binaryPath, projectRelativePath, sha, detection, bytes, debugFile, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
         var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
-            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, options.DebugFilePath, .. run.EnginePaths]);
+            [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, options.DebugFile?.Path, .. run.EnginePaths]);
 
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
