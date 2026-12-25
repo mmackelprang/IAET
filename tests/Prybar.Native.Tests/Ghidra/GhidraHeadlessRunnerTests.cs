@@ -121,6 +121,32 @@ public sealed class GhidraHeadlessRunnerTests
     }
 
     [Fact]
+    public async Task Cache_entry_that_another_run_holds_open_does_not_stop_the_analysis()
+    {
+        using var files = new FakeGhidra(succeeds: true);
+        var program = files.AddProgram("a.exe");
+        var work = Path.Combine(files.Root, "work");
+        var key = NativeAnalysisCache.ComputeKey(await NativeAnalysisCache.HashFileAsync(program), "ghidra-export", GhidraHeadlessRunner.ScriptVersion, new GhidraRunOptions().ParameterKey());
+        var entry = new NativeAnalysisCache(Path.Combine(work, "cache")).PathFor(key);
+        Directory.CreateDirectory(Path.GetDirectoryName(entry)!);
+        await using var held = new FileStream(entry, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+
+        var info = await NativeBinaryAnalyzer.AnalyzeAsync(program, "native/binaries/a.exe", null, new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = files.Launcher, WorkDirectory = work });
+
+        info.Functions.Should().ContainSingle(f => f.Name == "FUN_1");
+    }
+
+    [Theory]
+    [InlineData("INFO x\nERROR first (A)\nERROR second", ": ERROR first (A)")]
+    [InlineData("INFO x\nException in thread \"main\" E: Unsupported language: b\n\tat ghidra.Ghidra.main(Ghidra.java:54)", ": Exception in thread \"main\" E: Unsupported language: b")]
+    [InlineData("C:\\t\\project was unexpected at this time.\r\n", ": C:\\t\\project was unexpected at this time.")]
+    [InlineData("the reason\nopenjdk version \"21\"\nOpenJDK Runtime Environment\nOpenJDK 64-Bit Server VM (build 21)", ": the reason")]
+    [InlineData("INFO x\nPress any key to continue . . . ", "")]
+    [InlineData("", "")]
+    public void Reason_quotes_the_line_that_names_the_error(string log, string reason) =>
+        GhidraHeadlessRunner.Reason(log).Should().Be(reason);
+
+    [Fact]
     public async Task Launcher_that_cannot_start_is_a_failed_run()
     {
         using var files = new FakeGhidra(succeeds: true);

@@ -51,6 +51,9 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
     private const int DeleteAttempts = 5;
+
+    /// <summary>Lines of a stack trace, of <c>java -showversion</c> and of the launcher's <c>pause</c>.</summary>
+    private static readonly string[] NoReason = ["at ", "... ", "openjdk ", "java version ", "Java(TM) ", "Java HotSpot(TM) ", "INFO ", "Press any key "];
     private static readonly TimeSpan DeletePause = TimeSpan.FromMilliseconds(200);
     private static readonly SearchValues<char> BatchCharacters = SearchValues.Create("&|<>^%!\"(),;=");
     private const string ResourceName = "Prybar.Native.Ghidra.PrybarGhidraExport.java";
@@ -117,7 +120,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
         {
             Directory.CreateDirectory(workDir);
             var logPath = Path.Combine(workDir, LogFileName);
-            File.Delete(logPath);
+            TryDeleteLog(logPath);
 
             scratch = Directory.CreateTempSubdirectory("prybar-ghidra-").FullName;
             if (!IsUsableFolder(scratch, OperatingSystem.IsWindows()))
@@ -209,16 +212,24 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     }
 
     /// <summary>
-    /// The first line in which Ghidra or its launcher names an error, for the message to the user. The command
-    /// interpreter does not mark its own errors, so without such a line the last one is used.
+    /// The line in which Ghidra, Java or the launcher names an error, for the message to the user. The command
+    /// interpreter does not mark its own errors, so without such a line the last one that can be a reason is used.
     /// </summary>
-    private static string Reason(string log)
+    internal static string Reason(string log)
     {
         var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal)) ?? lines.LastOrDefault();
+        var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal))
+            ?? lines.FirstOrDefault(l => l.StartsWith("Exception in thread", StringComparison.Ordinal))
+            ?? lines.LastOrDefault(l => !NoReason.Any(start => l.StartsWith(start, StringComparison.OrdinalIgnoreCase)));
         if (line is null)
             return string.Empty;
         return ": " + (line.Length <= MaxReasonChars ? line : line[..MaxReasonChars] + "...");
+    }
+
+    private static void TryDeleteLog(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* open in another program */ }
     }
 
     private static async Task TryWriteLogAsync(string path, string log, CancellationToken ct)

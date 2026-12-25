@@ -388,15 +388,16 @@ internal sealed class EngineRun(
         };
         var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, runOptions.ParameterKey());
 
-        if (options.UseCache && cache.TryGet(key, out var cached))
+        if (options.UseCache)
         {
             try
             {
-                return new GhidraOutcome(GhidraExportParser.Parse(cached), FromCache: true, null);
+                if (cache.TryGet(key, out var cached))
+                    return new GhidraOutcome(GhidraExportParser.Parse(cached), FromCache: true, null);
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {
-                // Corrupt cache entry — fall through and regenerate.
+                // Corrupt, or another run is writing it — fall through and regenerate.
             }
         }
 
@@ -416,7 +417,16 @@ internal sealed class EngineRun(
         }
 
         if (options.UseCache)
-            await cache.PutAsync(key, json, ct).ConfigureAwait(false);
+        {
+            try
+            {
+                await cache.PutAsync(key, json, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Another run uses the same entry, or it cannot be stored. This run already has its result.
+            }
+        }
         return new GhidraOutcome(export, false, null);
     }
 }
