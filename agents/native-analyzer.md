@@ -16,11 +16,11 @@ prybar native analyze --project <project> --binary path/to/libfoo.so [--binary .
 prybar native analyze --project <project> --app <folder> [--max-files 25]   # whole desktop application: native, .NET and Electron files
 prybar native analyze --project <project> --program <file>   # one .NET program in a folder with unrelated ones: its own files only
 prybar native analyze --project <project> --decompile            # include pseudocode (needs zword or Ghidra)
-prybar native analyze --project <project> --engine zword|ghidra|none   # default auto: zword, else Ghidra, else static only
+prybar native analyze --project <project> --engine zword|ghidra|none   # default auto: zword, else Ghidra, else static only; 32-bit Windows programs: Ghidra first, then zword
 prybar native analyze --project <project> --zword-path <path>    # when zword is not on PATH
 prybar native analyze --project <project> --app <folder> --ilspy-path <path>   # when ilspycmd (C# source of .NET files) is not on PATH
 prybar native analyze --project <project> --ghidra-path <dir>    # when GHIDRA_INSTALL_DIR is not set
-prybar native analyze --project <project> --no-ghidra            # never use Ghidra, not even as the fallback
+prybar native analyze --project <project> --no-ghidra            # never use Ghidra, not for 32-bit programs and not as the fallback
 prybar native analyze --project <project> --engine ghidra --language ARM:LE:32:v8 --ghidra-timeout 60   # wrong processor guess / big binary
 
 # After --program: the facts for a specification (PRD, design document, test plan). The Lead goes on from there

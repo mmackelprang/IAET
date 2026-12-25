@@ -12,7 +12,10 @@ namespace Prybar.Native;
 /// <summary>Which decompiler engine recovers functions. Static header and strings analysis always runs.</summary>
 public enum NativeEngine
 {
-    /// <summary>Zword when found, else Ghidra, else static analysis only.</summary>
+    /// <summary>
+    /// Zword when found, else Ghidra, else static analysis only. For 32-bit x86 Windows programs Ghidra comes first, and
+    /// zword reads their tables.
+    /// </summary>
     Auto,
     Zword,
     Ghidra,
@@ -203,7 +206,7 @@ public static class NativeBinaryAnalyzer
             });
         }
 
-        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection.Format, bytes, options, providers, evidence, unknowns, limitations);
+        var run = new EngineRun(binaryPath, projectRelativePath, sha, detection, bytes, options, providers, evidence, unknowns, limitations);
         await run.ExecuteAsync(ct).ConfigureAwait(false);
         var report = WithoutPaths(run.Report, evidence, unknowns, limitations,
             [binaryPath, options.WorkDirectory, options.ZwordPath, options.GhidraPath, .. run.EnginePaths]);

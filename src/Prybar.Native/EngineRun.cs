@@ -14,7 +14,7 @@ internal sealed class EngineRun(
     string binaryPath,
     string artifact,
     string sha,
-    BinaryFormat format,
+    BinaryDetection detection,
     byte[] image,
     NativeAnalysisOptions options,
     List<string> providers,
@@ -29,6 +29,7 @@ internal sealed class EngineRun(
     private readonly List<string> _zwordNotes = [];
     private readonly List<EngineGap> _gaps = [];
     private EngineOutcome _outcome;
+    private bool _tablesTried;
 
     /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
     private bool _foundNothing;
@@ -53,6 +54,12 @@ internal sealed class EngineRun(
         _gaps.Add(new EngineGap(limitation, reason));
     }
 
+    /// <summary>
+    /// True for a 32-bit x86 Windows program when the user named no engine. Zword misses many call arguments there.
+    /// </summary>
+    internal static bool PrefersGhidra(BinaryDetection detection, NativeEngine engine) =>
+        engine == NativeEngine.Auto && detection is { Format: BinaryFormat.Pe, Bitness: 32, Architecture: "x86" };
+
     public async Task ExecuteAsync(CancellationToken ct)
     {
         if (options.Engine == NativeEngine.None)
@@ -63,7 +70,7 @@ internal sealed class EngineRun(
 
         var selection = NativeEngineSelection.Select(options);
         EnginePaths = [selection.Zword?.ExecutablePath, selection.GhidraLauncher];
-        if (CodeCheck.HasNoCode(image, format))
+        if (CodeCheck.HasNoCode(image, detection.Format))
         {
             // Zword still reads the tables: a library can consist of forwarded exports only.
             var error = selection.Zword is null ? null : await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
@@ -88,12 +95,23 @@ internal sealed class EngineRun(
             return;
         }
 
+        var prefersGhidra = PrefersGhidra(detection, options.Engine);
+        if (prefersGhidra && selection.GhidraLauncher is not null)
+        {
+            await RunGhidraFirstAsync(selection.GhidraLauncher, selection.Zword, ct).ConfigureAwait(false);
+            return;
+        }
+
         string? zwordError = null;
         if (selection.Zword is not null)
         {
             zwordError = await RunZwordAsync(selection.Zword, ct).ConfigureAwait(false);
             if (zwordError is null)
+            {
+                if (prefersGhidra && options.UseGhidra)
+                    limitations.Add("Ghidra gives better code for 32-bit programs, but it was not found. Install it and set GHIDRA_INSTALL_DIR or pass --ghidra-path, then run the analysis again.");
                 return;
+            }
             AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
         }
 
@@ -101,7 +119,8 @@ internal sealed class EngineRun(
         {
             if (zwordError is not null)
                 AddGap("Fell back to Ghidra for functions because zword failed.", null);
-            await RunGhidraAsync(selection.GhidraLauncher, ct).ConfigureAwait(false);
+            if (await RunGhidraAsync(selection.GhidraLauncher, ct).ConfigureAwait(false) is { } ghidraError)
+                AddGhidraUnknown(ghidraError);
         }
         else if (zwordError is not null)
         {
@@ -115,6 +134,42 @@ internal sealed class EngineRun(
             AddGap(reason + ", so functions, call graph and pseudocode were not recovered.", reason);
             AddUnknown("decompiler-missing", $"What does the native code in {_fileName} actually do? (no decompiler ran)", "decompiler",
                 MissingDecompilerAction(options.UseGhidra));
+        }
+    }
+
+    /// <summary>
+    /// Ghidra looks for the functions, and zword, when it is there, only reads the tables. If Ghidra has no functions,
+    /// zword looks for them too, in the store it already has.
+    /// </summary>
+    private async Task RunGhidraFirstAsync(string launcher, IZwordRunner? runner, CancellationToken ct)
+    {
+        ZwordSession? zword = null;
+        string? zwordError = null;
+        if (runner is not null)
+            (zword, zwordError) = await OpenZwordAsync(runner, ct).ConfigureAwait(false);
+        using (zword)
+        {
+            if (zword is not null)
+                await ReadTablesAsync(zword, sha, ct).ConfigureAwait(false);
+
+            var ghidraError = await RunGhidraAsync(launcher, ct).ConfigureAwait(false);
+            if (ghidraError is null)
+            {
+                if (zwordError is not null)
+                    limitations.Add($"zword could not read the import and export tables: {zwordError}");
+                return;
+            }
+
+            if (zword is not null)
+                zwordError = await SweepWithZwordAsync(zword, ct).ConfigureAwait(false);
+            if (zword is not null && zwordError is null)
+            {
+                limitations.Add("Used zword for functions because Ghidra failed.");
+                return;
+            }
+            if (zwordError is not null)
+                AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
+            AddGhidraUnknown(ghidraError);
         }
     }
 
@@ -141,19 +196,48 @@ internal sealed class EngineRun(
     /// <summary>Returns null when functions were recovered, else why not. Tables that could be read are kept either way.</summary>
     private async Task<string?> RunZwordAsync(IZwordRunner runner, CancellationToken ct)
     {
+        var (zword, error) = await OpenZwordAsync(runner, ct).ConfigureAwait(false);
+        using (zword)
+            return zword is null ? error : await SweepWithZwordAsync(zword, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>A zword store that holds the binary. Its run folder can hold the store, so it lives as long as this.</summary>
+    private sealed record ZwordSession(ZwordClient Client, string Version, RunDirectory Run) : IDisposable
+    {
+        public void Dispose() => Run.Dispose();
+    }
+
+    private async Task<(ZwordSession? Session, string? Error)> OpenZwordAsync(IZwordRunner runner, CancellationToken ct)
+    {
         var (version, versionError) = await new ZwordClient(runner, _workDir, options.ZwordTimeout).GetVersionAsync(ct).ConfigureAwait(false);
         if (version is null)
-            return versionError;
+            return (null, versionError);
         if (ZwordClient.UntestedVersionNote(version) is { } note)
         {
             limitations.Add(note);
             _zwordNotes.Add(note);
         }
 
-        using var run = new RunDirectory(_workDir);
-        // Zword returns stored results from an existing store, so only an empty one really analyzes again.
-        var store = options.UseCache ? NativeBinaryAnalyzer.ZwordStorePath(_workDir, version) : Path.Combine(run.FullPath, "store");
-        return await AnalyzeInStoreAsync(new ZwordClient(runner, store, options.ZwordTimeout), version, run, ct).ConfigureAwait(false);
+        RunDirectory? run = null;
+        try
+        {
+            run = new RunDirectory(_workDir);
+            // Zword returns stored results from an existing store, so only an empty one really analyzes again.
+            var store = options.UseCache ? NativeBinaryAnalyzer.ZwordStorePath(_workDir, version) : Path.Combine(run.FullPath, "store");
+            var client = new ZwordClient(runner, store, options.ZwordTimeout);
+            var (id, importError) = await client.ImportAsync(binaryPath, ct).ConfigureAwait(false);
+            if (importError is not null)
+                return (null, importError);
+            if (id != sha)
+                return (null, $"zword imported different bytes than Prybar read (id {id})");
+            var session = new ZwordSession(client, version, run);
+            run = null;
+            return (session, null);
+        }
+        finally
+        {
+            run?.Dispose();
+        }
     }
 
     internal static string MissingDecompilerAction(bool useGhidra) =>
@@ -162,21 +246,16 @@ internal sealed class EngineRun(
     /// <summary>What can be done about a failed engine. More time only helps when time was the reason.</summary>
     private string FailureAction(string? error, string timeoutOption, string otherwise)
     {
-        if (format == BinaryFormat.Unknown)
+        if (detection.Format == BinaryFormat.Unknown)
             return "This is not a PE, ELF or Mach-O file. Check that it is the right file, or unpack or decrypt it first." + (options.UseGhidra ? " For raw firmware, name the processor with `--engine ghidra --language <ghidra language id>`." : string.Empty);
         return error?.Contains(ZwordRunner.TimedOut, StringComparison.Ordinal) == true
             ? $"Raise `{timeoutOption} <minutes>`; a file of 40 MB can need 40 minutes or more. Repeating the run with the same limit is not enough, because zword keeps its analysis but writes the result file from the start. `prybar native function` can still be asked for single functions."
             : otherwise;
     }
 
-    private async Task<string?> AnalyzeInStoreAsync(ZwordClient client, string version, RunDirectory run, CancellationToken ct)
+    private async Task<string?> SweepWithZwordAsync(ZwordSession zword, CancellationToken ct)
     {
-        var (id, importError) = await client.ImportAsync(binaryPath, ct).ConfigureAwait(false);
-        if (importError is not null)
-            return importError;
-        if (id != sha)
-            return $"zword imported different bytes than Prybar read (id {id})";
-
+        var (client, version, run) = zword;
         (var summary, var sweep, var sweepError, _foundNothing) = await SweepAsync(client, version, run, ct).ConfigureAwait(false);
         var imageId = summary?.ImageId ?? sha;
         if (sweep?.TotalFunctions == 0)
@@ -188,19 +267,20 @@ internal sealed class EngineRun(
         if (_foundNothing)
             _outcome = EngineOutcome.NothingFound;
 
-        if (format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
-            await ReadTablesAsync(client, imageId, version, sweep, ct).ConfigureAwait(false);
+        if (!_tablesTried)
+            await ReadTablesAsync(zword, imageId, ct).ConfigureAwait(false);
 
         if (sweep is not null)
         {
+            MarkFunctionExports(sweep.Starts);
             var (names, namesError) = await client.ReadFunctionNamesAsync(imageId, options.MaxFunctions, ct).ConfigureAwait(false);
             Functions = ApplyNames(sweep.Functions, names);
             FunctionTotal = sweep.TotalFunctions;
             RecordFunctions(summary!, sweep, version, namesError);
         }
 
-        if (Tables is not null || sweep is not null)
-            providers.Add("zword");
+        if (sweep is not null)
+            AddZwordProvider();
         return sweep is null ? sweepError ?? "unknown error" : null;
     }
 
@@ -260,22 +340,35 @@ internal sealed class EngineRun(
         }
     }
 
-    private async Task ReadTablesAsync(ZwordClient client, string imageId, string version, ZwordSweep? sweep, CancellationToken ct)
+    private void AddZwordProvider()
     {
-        var tables = await client.ReadTablesAsync(imageId, format, ct).ConfigureAwait(false);
+        if (!providers.Contains("zword"))
+            providers.Add("zword");
+    }
+
+    /// <summary>Reads the tables of a PE or Mach-O file. ELF tables are read by <see cref="NativeBinaryAnalyzer"/>.</summary>
+    private async Task ReadTablesAsync(ZwordSession zword, string imageId, CancellationToken ct)
+    {
+        _tablesTried = true;
+        if (detection.Format is not (BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat))
+            return;
+        var tables = await zword.Client.ReadTablesAsync(imageId, detection.Format, ct).ConfigureAwait(false);
         limitations.AddRange(tables.Problems);
         if (!tables.AnyRead)
             return;
 
-        // An export is only called a function when the sweep found a function start at its address.
-        Tables = tables with
-        {
-            Exports = tables.Exports
-                .Select(e => e.Address is { } a && sweep?.Starts.Contains(a) == true ? e with { Type = "function" } : e)
-                .ToList(),
-        };
-        AddEvidence(EvidenceKind.Observation, "zword", $"zword {version}, import and export tables",
+        Tables = tables;
+        AddZwordProvider();
+        AddEvidence(EvidenceKind.Observation, "zword", $"zword {zword.Version}, import and export tables",
             tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, [.. _zwordNotes, .. tables.Problems]);
+    }
+
+    /// <summary>An export is only called a function when an engine found a function start at its address.</summary>
+    private void MarkFunctionExports(IReadOnlySet<ulong> starts)
+    {
+        if (Tables is null)
+            return;
+        Tables = Tables with { Exports = Tables.Exports.Select(e => e.Address is { } a && starts.Contains(a) ? e with { Type = "function" } : e).ToList() };
     }
 
     private List<NativeFunction> ApplyNames(IReadOnlyList<NativeFunction> functions, IReadOnlyDictionary<string, string> names)
@@ -330,7 +423,8 @@ internal sealed class EngineRun(
         limitations.AddRange(found);
     }
 
-    private async Task RunGhidraAsync(string launcher, CancellationToken ct)
+    /// <summary>Returns null when functions were recovered, else why not.</summary>
+    private async Task<string?> RunGhidraAsync(string launcher, CancellationToken ct)
     {
         var ghidra = await ExportWithGhidraAsync(launcher, ct).ConfigureAwait(false);
         if (ghidra.Export is { Functions.Count: 0 })
@@ -338,29 +432,35 @@ internal sealed class EngineRun(
             _outcome = EngineOutcome.NothingFound;
             ghidra = new GhidraOutcome(null, false, "the export has no functions");
         }
-        if (ghidra.Export is not null)
+        if (ghidra.Export is null)
         {
-            providers.Add("ghidra");
-            Functions = ghidra.Export.Functions;
-            FunctionTotal = ghidra.Export.FunctionCount;
-            AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
-                ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
-            if (ghidra.Export.Truncated)
-                limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
-            if (!options.Decompile)
-                limitations.Add(NoPseudocode);
-            else if (Functions.All(f => f.Pseudocode is null))
-                limitations.Add("Ghidra exported no pseudocode for any function.");
+            var error = ghidra.Error ?? "unknown error";
+            AddGap($"Ghidra run failed: {error}", $"Ghidra run failed: {error}");
+            return error;
         }
-        else
-        {
-            AddGap($"Ghidra run failed: {ghidra.Error}", $"Ghidra run failed: {ghidra.Error}");
-            AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
-                format == BinaryFormat.Unknown
-                    ? FailureAction(null, string.Empty, string.Empty)
-                    : $"Read {GhidraHeadlessRunner.LogFileName} in native/work/work/{sha[..12]} when it exists, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
-        }
+
+        providers.Add("ghidra");
+        Functions = ghidra.Export.Functions;
+        FunctionTotal = ghidra.Export.FunctionCount;
+        // The address of an external function is not one in this file.
+        MarkFunctionExports(Functions.Where(f => !f.IsExternal)
+            .Select(f => ZwordSweepParser.TryParseAddress(f.EntryAddress, out var entry) ? entry : (ulong?)null)
+            .OfType<ulong>().ToHashSet());
+        AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
+            ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
+        if (ghidra.Export.Truncated)
+            limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
+        if (!options.Decompile)
+            limitations.Add(NoPseudocode);
+        else if (Functions.All(f => f.Pseudocode is null))
+            limitations.Add("Ghidra exported no pseudocode for any function.");
+        return null;
     }
+
+    private void AddGhidraUnknown(string error) => AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {error}", "ghidra",
+        detection.Format == BinaryFormat.Unknown
+            ? FailureAction(null, string.Empty, string.Empty)
+            : $"Read {GhidraHeadlessRunner.LogFileName} in native/work/work/{sha[..12]} when it exists, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
 
     private List<string> BuildGhidraLimitations(GhidraExport export, bool fromCache)
     {

@@ -258,6 +258,30 @@ public class NativeAndDoctorCommandTests
     }
 
     [Fact]
+    public void Engine_line_names_the_engine_for_32_bit_programs()
+    {
+        var folder = Directory.CreateTempSubdirectory("prybar-engine-line-").FullName;
+        try
+        {
+            string zword = Path.Combine(folder, "zword.exe"), ghidra = Path.Combine(folder, "analyzeHeadless");
+            File.WriteAllText(zword, string.Empty);
+            File.WriteAllText(ghidra, string.Empty);
+            var both = new NativeAnalysisOptions { ZwordPath = zword, GhidraPath = ghidra };
+
+            Line(both).Should().StartWith($"Engine: zword ({zword}); for 32-bit Windows programs Ghidra ({ghidra})").And.Contain("Ghidra options apply only to 32-bit Windows programs");
+            Line(both with { Engine = NativeEngine.Zword }).Should().StartWith($"Engine: zword ({zword})").And.NotContain("32-bit");
+            Line(both with { UseGhidra = false }).Should().NotContain("32-bit");
+            Line(both with { ZwordPath = null, Engine = NativeEngine.Ghidra }).Should().Be($"Engine: Ghidra ({ghidra})");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static string Line(NativeAnalysisOptions options) => NativeCommand.DescribeSelection(options, NativeEngineSelection.Select(options));
+    }
+
+    [Fact]
     public void Only_an_engine_asked_for_by_name_can_fail_the_command()
     {
         var info = new NativeBinaryInfo { Path = "a.dll", Sha256 = "x", Format = BinaryFormat.Pe, Providers = ["zword"] };

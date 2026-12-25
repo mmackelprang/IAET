@@ -43,7 +43,7 @@ internal static class NativeCommand
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then give each to the analyzer for its kind (native code, .NET, Electron), main programs first" };
         var programOption = new Option<FileInfo?>("--program") { Description = "One .NET program in a folder that can hold others: analyzes it, the assemblies next to it that it refers to, and its settings file. All other files are only counted" };
         var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app or --program, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
-        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
+        var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only; for 32-bit Windows programs Ghidra first, then zword), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
         engineOption.Validators.Add(RejectNumericEngine);
         var zwordPathOption = CreateZwordPathOption();
         var zwordTimeoutOption = CreateZwordTimeoutOption();
@@ -52,7 +52,7 @@ internal static class NativeCommand
         var maxPackedOption = InRange(new Option<int>("--max-packed") { Description = "With --app or --program, the maximum number of libraries to read of those packed into one .NET program. The application's own come first", DefaultValueFactory = _ => DotNetOptions.DefaultMaxPacked }, 1, 1000);
         var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "With --app or --program, go on when most of the files that were analyzed before are gone, or when the project holds another program, and remove their results" };
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
-        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, even as the fallback when zword fails" };
+        var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, not for 32-bit Windows programs and not as the fallback when zword fails" };
         var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
         var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
         var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
@@ -543,9 +543,14 @@ internal static class NativeCommand
                 ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode)."
                 : $"Engine: Ghidra ({selection.GhidraLauncher})";
         }
-        var ghidraOptionsUnused = options.GhidraPath is not null || options.GhidraLanguageId is not null;
+        var hasGhidraOptions = options.GhidraPath is not null || options.GhidraLanguageId is not null;
+        if (selection.GhidraLauncher is not null)
+        {
+            return $"Engine: zword ({selection.Zword.ExecutablePath}); for 32-bit Windows programs Ghidra ({selection.GhidraLauncher})"
+                + (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only to 32-bit Windows programs and to files on which zword fails. Pass --engine ghidra to use Ghidra for all files." : string.Empty);
+        }
         return $"Engine: zword ({selection.Zword.ExecutablePath})"
-            + (ghidraOptionsUnused ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty);
+            + (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty);
     }
 
     /// <param name="binaries">What is stored.</param>
