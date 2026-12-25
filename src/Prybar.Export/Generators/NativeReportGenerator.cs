@@ -629,11 +629,12 @@ public static class NativeReportGenerator
             return file.State switch
             {
                 DebugFileState.Used => $"Names, types and source files are from the debug file {name}, which was made when the program was built.",
-                DebugFileState.NotFound => $"The program names the debug file {name}, which was not found. Put it beside the program and run the analysis again{(NativeBinaryAnalyzer.FunctionEngine(binary) == "ghidra" ? string.Empty : " with `--engine ghidra`")}. {WithoutIt}",
+                DebugFileState.NotFound => $"The program names the debug file {name}, which was not found. Put it beside the program and run the analysis again{(NativeBinaryAnalyzer.FunctionEngine(binary) == "ghidra" || NativeBinaryAnalyzer.GhidraFailed(binary) ? string.Empty : " with `--engine ghidra`")}. {WithoutIt}",
                 DebugFileState.Refused => $"The debug file {name} was not used: it belongs to another build or is damaged. {WithoutIt}",
+                DebugFileState.NotUsed when NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(binary) && NativeBinaryAnalyzer.GhidraFailed(binary) => $"The debug file {name} was found, but not used, because Ghidra failed; see [What is not known](#what-is-not-known).",
                 DebugFileState.NotUsed when NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(binary) => $"The debug file {name} was found, but only Ghidra can use it. Run the analysis with `--engine ghidra` to get its names.",
                 DebugFileState.NotUsed => $"The debug file {name} was found, but not used; see [What is not known](#what-is-not-known).",
-                _ => $"The program names no debug file. {WithoutIt}",
+                _ => $"The program names no debug file that Prybar can look for. {WithoutIt}",
             };
         }
 

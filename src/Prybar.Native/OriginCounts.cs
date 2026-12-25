@@ -6,13 +6,13 @@ namespace Prybar.Native;
 public static class OriginCounts
 {
     /// <summary>
-    /// False when nothing tells for any function where it is from: zword does not say, and knowledge of an older Prybar has
-    /// no such field. "0 own" would then read like a result.
+    /// For the functions of one file: false when their origin was never determined. Zword does not tell it, and knowledge of
+    /// an older Prybar has neither origins nor signatures. "0 own" would then read like a result.
     /// </summary>
     public static bool AreKnown(IReadOnlyCollection<NativeFunction> functions)
     {
         ArgumentNullException.ThrowIfNull(functions);
-        return functions.Any(f => f.Origin != CodeOrigin.Unknown);
+        return functions.Any(f => f.Origin != CodeOrigin.Unknown || f.Signature is not null);
     }
 
     /// <summary><c> (9 own, 80 library, 31 unknown)</c>, to stand behind the number of functions; empty when nothing is known.</summary>

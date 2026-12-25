@@ -498,7 +498,9 @@ public sealed class NativeGeneratorTests
     [InlineData(DebugFileState.Refused, null, "The debug file `Shop.pdb` was not used: it belongs to another build or is damaged")]
     [InlineData(DebugFileState.NotUsed, null, "The debug file `Shop.pdb` was found, but only Ghidra can use it")]
     [InlineData(DebugFileState.NotUsed, "The debug file Shop.pdb made Ghidra fail and was not used.", "The debug file `Shop.pdb` was found, but not used; see [What is not known](#what-is-not-known)")]
-    [InlineData(DebugFileState.NotRecorded, null, "The program names no debug file")]
+    [InlineData(DebugFileState.NotRecorded, null, "The program names no debug file that Prybar can look for.")]
+    [InlineData(DebugFileState.NotUsed, "Ghidra run failed: exit code 1", "The debug file `Shop.pdb` was found, but not used, because Ghidra failed; see [What is not known](#what-is-not-known).")]
+    [InlineData(DebugFileState.NotFound, "Ghidra run failed: exit code 1", "Put it beside the program and run the analysis again. Without")]
     public void Report_names_the_state_of_the_debug_file(DebugFileState state, string? limitation, string expected)
     {
         var binary = Binary(functions: Function("f")) with { DebugFile = new DebugFileInfo(state == DebugFileState.NotRecorded ? string.Empty : "Shop.pdb", state, null), Limitations = limitation is null ? [] : [limitation] };

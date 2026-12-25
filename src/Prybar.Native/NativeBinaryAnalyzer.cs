@@ -305,6 +305,13 @@ public static class NativeBinaryAnalyzer
             && !binary.Limitations.Any(l => l.StartsWith("The debug file ", StringComparison.Ordinal));
     }
 
+    /// <summary>Whether the last run tried Ghidra without success. Advice to use Ghidra would then lead nowhere.</summary>
+    public static bool GhidraFailed(NativeBinaryInfo binary)
+    {
+        ArgumentNullException.ThrowIfNull(binary);
+        return binary.Limitations.Any(l => l.StartsWith(EngineRun.GhidraRunFailed, StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The engine the functions of <paramref name="binary"/> came from ("zword" or "ghidra"), or null when no engine
     /// recovered any. Zword can contribute import tables without functions.

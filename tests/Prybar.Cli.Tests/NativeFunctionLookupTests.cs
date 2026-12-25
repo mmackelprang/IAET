@@ -235,14 +235,94 @@ public sealed class NativeFunctionLookupTests : IDisposable
     [Fact]
     public async Task Stub_with_the_same_name_does_not_hide_the_function()
     {
-        var stub = new NativeFunction { Name = "main", EntryAddress = "0x401005", IsThunk = true, Callers = ["start"] };
         var main = Named("main", "0x401000") with { FullName = null };
+        var stub = Stub(main, "0x401005", "start");
 
         (await FindAsync("main", main, stub)).Should().ContainSingle().Which.Should().Contain("code at 0x401000").And.Contain("Stubs of this name, which only jump to another function: 0x401005")
             .And.Contain("Callers of these stubs (1): start");
         (await FindAsync("0x401000", main, stub)).Should().ContainSingle().Which.Should().Contain("Callers of these stubs (1): start", "an address leads to the same function");
         (await FindAsync("0x401005", main, stub)).Should().ContainSingle().Which.Should().Contain("## main @ 0x401005").And.Contain("thunk").And.Contain("only jumps to another function").And.NotContain("--decompile");
         (await FindAsync("main", stub)).Should().ContainSingle().Which.Should().Contain("## main @ 0x401005");
+    }
+
+    private static NativeFunction Stub(NativeFunction of, string address, string caller) => of with { EntryAddress = address, IsThunk = true, Pseudocode = null, Callers = [caller], Origin = CodeOrigin.Unknown };
+
+    [Fact]
+    public async Task Overloads_do_not_share_the_callers_of_their_stubs()
+    {
+        var number = Named("Shop::add", "0x401000") with { Signature = "int add(int id)" };
+        var text = Named("Shop::add", "0x402000") with { Signature = "int add(char * name)" };
+        NativeFunction[] functions = [number, text, Stub(number, "0x400001", "count"), Stub(text, "0x400002", "read")];
+
+        (await FindAsync("0x401000", functions)).Single().Should().Contain("another function: 0x400001").And.Contain("Callers of these stubs (1): count").And.NotContain("read").And.NotContain("0x400002");
+        (await FindAsync("0x402000", functions)).Single().Should().Contain("another function: 0x400002").And.Contain("Callers of these stubs (1): read").And.NotContain("count").And.NotContain("0x400001");
+        (await FindAsync("add", functions)).Single().Should().Contain("2 functions in radio.dll").And.Contain("another function: 0x400001, 0x400002");
+        (await FindAsync("add", number, functions[2], functions[3])).Single().Should().Contain("2 functions in radio.dll", "the function behind the second stub is not stored").And.Contain("0x400002").And.Contain("(stub)");
+    }
+
+    [Fact]
+    public async Task Stub_of_another_class_is_a_match_of_its_own()
+    {
+        var own = Named("Shop::Failure::what", "0x401000") with { Signature = "char * what(void)" };
+        var other = Stub(own with { FullName = "std::exception::what" }, "0x400001", "report");
+
+        var text = (await FindAsync("what", own, other)).Should().ContainSingle().Subject;
+
+        text.Should().Contain("2 functions in radio.dll").And.Contain("0x401000  Shop::Failure::what").And.Contain("0x400001  std::exception::what").And.Contain("(stub)").And.NotContain("Stubs of this name");
+        (await FindAsync("0x401000", own, other)).Single().Should().NotContain("tub").And.NotContain("report");
+        (await FindAsync("Shop::Failure::what", own, other)).Single().Should().Contain("code at 0x401000").And.NotContain("report");
+    }
+
+    [Theory]
+    [InlineData("int run(void)", "int run(void)")]
+    [InlineData("int run(int id)", null)]
+    [InlineData(null, "int run(void)")]
+    public async Task Stub_that_fits_several_functions_or_none_surely_keeps_its_callers_to_itself(string? otherSignature, string? stubSignature)
+    {
+        var first = Named("Shop::run", "0x401000") with { Signature = "int run(void)" };
+        var second = first with { EntryAddress = "0x402000", Signature = otherSignature };
+        var stub = Stub(first, "0x400001", "start") with { Signature = stubSignature };
+
+        foreach (var address in new[] { "0x401000", "0x402000" })
+        {
+            (await FindAsync(address, first, second, stub)).Single().Should().Contain("Stubs that can also belong to another function of this name, so their callers are not listed here: 0x400001")
+                .And.NotContain("start").And.NotContain("Callers of these stubs");
+        }
+        (await FindAsync("run", first, second, stub)).Single().Should().Contain("2 functions in radio.dll").And.Contain("0x400001");
+        (await FindAsync("0x400001", first, second, stub)).Single().Should().Contain("Callers (1): start");
+    }
+
+    [Theory]
+    [InlineData("Shop-1_a.exe", " --binary Shop-1_a.exe")]
+    [InlineData("Shop (old) & new;.exe", " --binary \"Shop (old) & new;.exe\"")]
+    [InlineData("L\u00e4den.exe", " --binary \"L\u00e4den.exe\"")]
+    [InlineData("a\"b.exe", "")]
+    [InlineData("a'b.exe", "")]
+    [InlineData("a$b.exe", "")]
+    [InlineData("a`b.exe", "")]
+    [InlineData("a%TMP%.exe", "")]
+    [InlineData("a!b.exe", "")]
+    [InlineData("a\u001bb.exe", "")]
+    [InlineData("a\u202eb.exe", "")]
+    [InlineData("-x.exe", "")]
+    public async Task Suggested_command_is_safe_to_paste(string file, string expected)
+    {
+        var binary = Binary("ghidra", Named("Shop::apply", "0x401000"), Named("Orders::apply", "0x402000")) with { Path = "native/binaries/" + file };
+
+        var text = (await Lookup(null).FindAsync([binary], "apply", null, default)).Should().ContainSingle().Subject;
+
+        text.Should().Contain("To read one, pass its address: --name 0x401000" + expected + Environment.NewLine);
+    }
+
+    [Fact]
+    public async Task Very_long_names_are_cut_in_the_list()
+    {
+        var known = Named("Shop::" + new string('x', 5000) + "::apply", "0x401000");
+
+        var text = (await FindAsync("apply", known, Named("Orders::apply", "0x402000"))).Single();
+
+        text.Split('\n').Should().OnlyContain(l => l.Length < 500);
+        text.Should().Contain("x...  int Shop::x").And.Contain("0x402000  Orders::apply  int Orders::apply(int id)  (orders.cpp)");
     }
 
     [Fact]

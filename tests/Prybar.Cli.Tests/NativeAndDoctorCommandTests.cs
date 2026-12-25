@@ -74,10 +74,16 @@ public class NativeAndDoctorCommandTests
         static IEnumerable<NativeFunction> Functions(int count, CodeOrigin origin) =>
             Enumerable.Range(0, count).Select(i => new NativeFunction { Name = $"f{i}", EntryAddress = $"0x{i:x}", Origin = origin });
 
-        NativeCommand.DescribeFunctionCount([.. Functions(9, CodeOrigin.Own), .. Functions(80, CodeOrigin.Library), .. Functions(31, CodeOrigin.Unknown)])
-            .Should().Be("Functions:   120 (9 own, 80 library, 31 unknown)");
-        NativeCommand.DescribeFunctionCount([.. Functions(120, CodeOrigin.Unknown)]).Should().Be("Functions:   120", "nothing tells where they are from, as in older knowledge and with zword");
-        NativeCommand.DescribeFunctionCount([.. Functions(2, CodeOrigin.Own), .. Functions(3, CodeOrigin.Unknown).Select(f => f with { IsThunk = f.Name != "f0" })])
+        List<NativeFunction> known = [.. Functions(9, CodeOrigin.Own), .. Functions(80, CodeOrigin.Library), .. Functions(31, CodeOrigin.Unknown)];
+        List<NativeFunction> never = [.. Functions(120, CodeOrigin.Unknown)];
+        List<NativeFunction> unknown = [.. Functions(4, CodeOrigin.Unknown).Select(f => f with { Signature = "undefined f(void)" })];
+
+        NativeCommand.DescribeFunctionCount([known]).Should().Be("Functions:   120 (9 own, 80 library, 31 unknown)");
+        NativeCommand.DescribeFunctionCount([never]).Should().Be("Functions:   120", "nothing tells where they are from, as in older knowledge and with zword");
+        NativeCommand.DescribeFunctionCount([unknown]).Should().Be("Functions:   4 (0 own, 0 library, 4 unknown)", "Ghidra looked and could not tell");
+        NativeCommand.DescribeFunctionCount([known, never, []]).Should().Be("Functions:   240 (9 own, 80 library, 31 unknown)" + Environment.NewLine
+            + "               120 more are in files for which nothing says whose code it is, such as those that zword read");
+        NativeCommand.DescribeFunctionCount([[.. Functions(2, CodeOrigin.Own), .. Functions(3, CodeOrigin.Unknown).Select(f => f with { IsThunk = f.Name != "f0" })]])
             .Should().Be("Functions:   5 (2 own, 0 library, 3 unknown)" + Environment.NewLine + "               2 of the unknown ones are stubs, which only jump to another function");
         NativeCommand.DescribeFunctionCount([]).Should().Be("Functions:   0");
     }
@@ -86,6 +92,7 @@ public class NativeAndDoctorCommandTests
     [InlineData("ghidra", DebugFileState.Used, null, "debug file: Shop\\u{1b}.pdb, used for names, types and source files")]
     [InlineData("zword", DebugFileState.NotUsed, null, "debug file: Shop\\u{1b}.pdb was found, but only Ghidra can use it (--engine ghidra)")]
     [InlineData("zword", DebugFileState.NotUsed, "The debug file Shop.pdb made Ghidra fail and was not used.", null)]
+    [InlineData("zword", DebugFileState.NotUsed, "Ghidra run failed: exit code 1", "debug file: Shop\\u{1b}.pdb was found, but Ghidra failed, and only Ghidra can use it")]
     [InlineData("ghidra", DebugFileState.NotFound, null, null)]
     [InlineData("ghidra", DebugFileState.Refused, null, null)]
     [InlineData("ghidra", DebugFileState.NotRecorded, null, null)]

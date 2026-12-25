@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
@@ -50,7 +51,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
                 ZwordFunctionAnswer? answer = null;
                 if (fromZword || function.Pseudocode is null)
                     (answer, _) = await AskAsync(binary, fromZword ? function.EntryAddress : function.Name, reportUnknownFunction: true, ct).ConfigureAwait(false);
-                dossiers.Add(Render(binary, function, answer, hide, stubs));
+                dossiers.Add(Render(binary, function, answer, hide));
             }
             if (stored.Count > 0)
                 continue;
@@ -77,22 +78,38 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
     /// <summary>
     /// The stored functions with this address, or else with this short or full name. Capitals only count when a name fits
-    /// exactly. A stub that only jumps to a function of the same name is returned apart, because a debug build has one
-    /// for nearly every function.
+    /// exactly. A stub that jumps to one of these functions is returned apart, because a debug build has one for nearly
+    /// every function. A stub of any other function is a match of its own.
     /// </summary>
     private static (List<NativeFunction> Functions, List<NativeFunction> Stubs) StoredMatches(NativeBinaryInfo binary, string nameOrAddress)
     {
         var atAddress = binary.Functions.Where(f => HasAddress(f, nameOrAddress)).ToList();
         if (atAddress.Count > 0)
-            return (atAddress, atAddress[0].IsThunk ? [] : [.. binary.Functions.Where(f => f.IsThunk && f.Name == atAddress[0].Name && f.FullName == atAddress[0].FullName)]);
+            return (atAddress, []);
         var named = Named(StringComparison.Ordinal);
         if (named.Count == 0)
             named = Named(StringComparison.OrdinalIgnoreCase);
-        var stubs = named.Where(f => f.IsThunk).ToList();
-        return stubs.Count == named.Count ? (named, []) : (named.Where(f => !f.IsThunk).ToList(), stubs);
+        var stubs = named.Where(f => f.IsThunk && named.Exists(target => CanLeadTo(f, target))).ToList();
+        return (named.Except(stubs).ToList(), stubs);
 
         List<NativeFunction> Named(StringComparison comparison) =>
             binary.Functions.Where(f => f.Name.Equals(nameOrAddress, comparison) || nameOrAddress.Equals(f.FullName, comparison)).ToList();
+    }
+
+    /// <summary>
+    /// What a stub jumps to is not stored, but it has the full name and the signature of that function. Without both
+    /// signatures it stays open which of several overloads that is.
+    /// </summary>
+    private static bool CanLeadTo(NativeFunction stub, NativeFunction target) =>
+        stub.IsThunk && !target.IsThunk && stub.Name == target.Name && stub.FullName == target.FullName
+        && (stub.Signature == target.Signature || stub.Signature is null || target.Signature is null);
+
+    /// <summary>The stubs of this function, and those that can also be of another one, whose callers say nothing about this one.</summary>
+    private static (List<NativeFunction> Sure, List<NativeFunction> Unsure) StubsOf(NativeFunction function, NativeBinaryInfo binary)
+    {
+        var candidates = binary.Functions.Where(f => CanLeadTo(f, function)).ToLookup(stub =>
+            stub.Signature == function.Signature && binary.Functions.Count(target => CanLeadTo(stub, target)) == 1);
+        return ([.. candidates[true]], [.. candidates[false]]);
     }
 
     /// <summary>Engines write addresses with or without zeros in front.</summary>
@@ -108,17 +125,18 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         var file = hide("name", Path.GetFileName(binary.Path));
         var sb = new StringBuilder();
         Line($"{functions.Count} functions in {file} are named '{name}':");
+        string Shown(string text) => Cut(hide("name", text));
         foreach (var function in functions.Take(MaxListed))
         {
-            var source = function.SourceFile is null ? string.Empty : $"  ({hide("name", function.SourceFile)})";
+            var source = function.SourceFile is null ? string.Empty : $"  ({Shown(function.SourceFile)})";
             // The signature has the short name, so it cannot stand for the full one.
-            Line($"  {function.EntryAddress}  {hide("name", function.FullName ?? function.Name)}{(function.Signature is null ? string.Empty : $"  {hide("name", function.Signature)}")}{source}");
+            Line($"  {function.EntryAddress}  {Shown(function.FullName ?? function.Name)}{(function.Signature is null ? string.Empty : $"  {Shown(function.Signature)}")}{source}{(function.IsThunk ? "  (stub)" : string.Empty)}");
         }
         if (functions.Count > MaxListed)
             Line($"  and {functions.Count - MaxListed} more");
         if (stubs.Count > 0)
             Line(DescribeStubs(stubs));
-        Line($"To read one, pass its address: --name {functions[0].EntryAddress} --binary {(file.Contains(' ', StringComparison.Ordinal) ? $"\"{file}\"" : file)}");
+        Line($"To read one, pass its address: --name {functions[0].EntryAddress}{BinaryArgument(Path.GetFileName(binary.Path), file)}");
         return sb.ToString();
 
         void Line(string text) => sb.AppendLine(TerminalText.Escape(text));
@@ -126,9 +144,34 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
 
     private const int MaxListed = 50;
     private const int MaxStubs = 5;
+    private const int MaxNameInList = 160;
 
-    private static string DescribeStubs(List<NativeFunction> stubs) =>
-        $"Stubs of this name, which only jump to another function: {string.Join(", ", stubs.Take(MaxStubs).Select(f => f.EntryAddress))}{(stubs.Count > MaxStubs ? $" and {stubs.Count - MaxStubs} more" : string.Empty)}";
+    /// <summary>Characters that a shell reads inside double quotes, or that end them.</summary>
+    private static readonly SearchValues<char> NotInQuotes = SearchValues.Create("\"'$`%!\\");
+
+    /// <summary>
+    /// The user copies this into a shell, and the file name is from an unknown program. Empty when no quoting makes the
+    /// name safe in every shell, or when it is not shown as it is.
+    /// </summary>
+    private static string BinaryArgument(string file, string shown)
+    {
+        if (file != shown || TerminalText.Escape(file) != file || file.StartsWith('-') || file.AsSpan().ContainsAny(NotInQuotes))
+            return string.Empty;
+        return file.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') ? $" --binary {file}" : $" --binary \"{file}\"";
+    }
+
+    /// <summary>Names of C++ templates can have thousands of characters.</summary>
+    private static string Cut(string text)
+    {
+        if (text.Length <= MaxNameInList)
+            return text;
+        return text[..(char.IsHighSurrogate(text[MaxNameInList - 1]) ? MaxNameInList - 1 : MaxNameInList)] + "...";
+    }
+
+    private static string DescribeStubs(List<NativeFunction> stubs) => "Stubs of this name, which only jump to another function: " + Addresses(stubs);
+
+    private static string Addresses(List<NativeFunction> stubs) =>
+        $"{string.Join(", ", stubs.Take(MaxStubs).Select(f => f.EntryAddress))}{(stubs.Count > MaxStubs ? $" and {stubs.Count - MaxStubs} more" : string.Empty)}";
 
     /// <summary><c>sub_1800030e0</c> is a label made from the address, not a symbol zword can look up.</summary>
     private static string ToAddress(string name) =>
@@ -231,7 +274,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         return (at > 0 ? name[..at] : name).TrimStart('_');
     }
 
-    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer, Func<string, string, string>? hide = null, List<NativeFunction>? stubs = null)
+    internal static string Render(NativeBinaryInfo binary, NativeFunction? stored, ZwordFunctionAnswer? answer, Func<string, string, string>? hide = null)
     {
         var isHiding = hide is not null;
         hide ??= (_, text) => text;
@@ -266,9 +309,12 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
                 _ => "unknown (nothing shows whether it is the program's own code or library code)",
             });
         }
-        if (stubs?.Count > 0)
+        var (stubs, unsureStubs) = stored is null ? ([], []) : StubsOf(stored, binary);
+        if (stubs.Count > 0)
             Line(DescribeStubs(stubs));
-        var throughStubs = stubs?.SelectMany(s => s.Callers).Distinct(StringComparer.Ordinal).ToList() ?? [];
+        if (unsureStubs.Count > 0)
+            Line("Stubs that can also belong to another function of this name, so their callers are not listed here: " + Addresses(unsureStubs));
+        var throughStubs = stubs.SelectMany(s => s.Callers).Distinct(StringComparer.Ordinal).ToList();
         // Ghidra says nothing about calls it could not resolve; for zword the pseudocode shows whether there are any.
         var unresolved = callsStored || answer?.Pseudocode is null ? "; indirect calls are not followed"
             : ZwordSweepParser.HasIndirectCalls(answer.Pseudocode) ? "; the pseudocode has indirect calls, whose targets are not known" : string.Empty;

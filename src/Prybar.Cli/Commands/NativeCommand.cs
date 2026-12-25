@@ -57,7 +57,7 @@ internal static class NativeCommand
         var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
         var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
         var languageOption = new Option<string?>("--language") { Description = "Ghidra language id override when auto-detection picks the wrong processor (e.g. ARM:LE:32:v8)" };
-        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget per binary for the Ghidra run, in minutes", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
+        var timeoutOption = InRange(new Option<int>("--ghidra-timeout") { Description = "Wall-clock budget for one run of Ghidra, in minutes. A file can need two runs: when Ghidra fails with a debug file, it runs again without it", DefaultValueFactory = _ => 30 }, 1, MaxTimeoutMinutes);
 
         analyzeCmd.Add(projectOption);
         analyzeCmd.Add(binaryOption);
@@ -305,7 +305,7 @@ internal static class NativeCommand
                 Console.WriteLine($"               {results.Dropped} from an earlier run removed: gone or changed");
             Console.WriteLine($"  JNI exports: {results.All.Sum(r => r.JniBindings.Count)}");
             Console.WriteLine($"  URLs:        {results.All.Sum(r => r.Urls.Count)}");
-            Console.WriteLine($"  {DescribeFunctionCount([.. results.All.SelectMany(r => r.Functions)])}");
+            Console.WriteLine($"  {DescribeFunctionCount([.. results.All.Select(r => r.Functions)])}");
             var unknowns = results.Unknowns;
             Console.WriteLine($"  Unknowns:    {unknowns.Added} new{(unknowns.Reopened > 0 ? $", {unknowns.Reopened} reopened" : string.Empty)} (knowledge/{UnknownsFile})");
             if (unknowns.KeptClosed > 0)
@@ -364,11 +364,17 @@ internal static class NativeCommand
         return (options with { NoToolReason = reason }, reason);
     }
 
-    internal static string DescribeFunctionCount(IReadOnlyCollection<NativeFunction> functions)
+    /// <param name="files">The functions of each file.</param>
+    internal static string DescribeFunctionCount(IReadOnlyCollection<IReadOnlyCollection<NativeFunction>> files)
     {
-        var stubs = OriginCounts.AreKnown(functions) ? functions.Count(f => f is { IsThunk: true, Origin: CodeOrigin.Unknown }) : 0;
-        return $"Functions:   {functions.Count}{OriginCounts.Describe(functions)}"
-            + (stubs == 0 ? string.Empty : $"{Environment.NewLine}               {stubs} of the unknown ones {(stubs == 1 ? "is a stub, which only jumps" : "are stubs, which only jump")} to another function");
+        const string Indent = "               ";
+        // A file whose origins were never determined has no unknown functions, only functions that nobody asked about.
+        List<NativeFunction> known = [.. files.Where(OriginCounts.AreKnown).SelectMany(f => f)];
+        var total = files.Sum(f => f.Count);
+        var stubs = known.Count(f => f is { IsThunk: true, Origin: CodeOrigin.Unknown });
+        return $"Functions:   {total}{OriginCounts.Describe(known)}"
+            + (stubs == 0 ? string.Empty : $"{Environment.NewLine}{Indent}{stubs} of the unknown ones {(stubs == 1 ? "is a stub, which only jumps" : "are stubs, which only jump")} to another function")
+            + (known.Count == 0 || known.Count == total ? string.Empty : $"{Environment.NewLine}{Indent}{total - known.Count} more {(total - known.Count == 1 ? "is" : "are")} in files for which nothing says whose code it is, such as those that zword read");
     }
 
     /// <summary>Null when there is nothing to say, or when a limitation says it.</summary>
@@ -376,7 +382,7 @@ internal static class NativeCommand
     {
         { State: DebugFileState.Used } file => $"debug file: {TerminalText.Escape(file.Name)}, used for names, types and source files",
         { State: DebugFileState.NotUsed } file when info.Functions.Count > 0 && NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(info) =>
-            $"debug file: {TerminalText.Escape(file.Name)} was found, but only Ghidra can use it (--engine ghidra)",
+            $"debug file: {TerminalText.Escape(file.Name)} was found, but {(NativeBinaryAnalyzer.GhidraFailed(info) ? "Ghidra failed, and only Ghidra can use it" : "only Ghidra can use it (--engine ghidra)")}",
         _ => null,
     };
 

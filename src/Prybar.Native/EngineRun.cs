@@ -24,6 +24,7 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
+    internal const string GhidraRunFailed = "Ghidra run failed: ";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     /// <summary>See <see cref="AnalysisSeconds"/>: up to half an hour, the option does not change the time for the analysis.</summary>
@@ -483,7 +484,7 @@ internal sealed class EngineRun(
         if (ghidra.Export is null)
         {
             var error = ghidra.Error ?? "unknown error";
-            AddGap($"Ghidra run failed: {error}", $"Ghidra run failed: {error}");
+            AddGap(GhidraRunFailed + error, GhidraRunFailed + error);
             return error;
         }
 
