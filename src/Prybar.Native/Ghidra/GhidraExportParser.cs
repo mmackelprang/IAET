@@ -45,7 +45,7 @@ public static class GhidraExportParser
             {
                 var name = Str(f, "name");
                 var fullName = Str(f, "fullName") is { Length: > 0 } full ? full : name;
-                var sourcePath = Str(f, "sourcePath");
+                var sourcePath = FunctionOrigin.SourceOf(StrList(f, "sourcePaths")) ?? string.Empty;
                 functions.Add(new NativeFunction
                 {
                     Name = name,
@@ -67,6 +67,8 @@ public static class GhidraExportParser
                 });
             }
         }
+
+        functions = WithoutPathsInNames(functions);
 
         var strings = new List<(string, string)>();
         if (root.TryGetProperty("strings", out var strs) && strs.ValueKind == JsonValueKind.Array)
@@ -98,6 +100,20 @@ public static class GhidraExportParser
             DebugFileLoaded = Bool(program, "pdbLoaded"),
             Starts = root.TryGetProperty("starts", out _) ? Addresses(StrList(root, "starts")) : StartsOf(functions),
         };
+    }
+
+    private static List<NativeFunction> WithoutPathsInNames(List<NativeFunction> functions)
+    {
+        var paths = new NamePaths(functions.SelectMany(f => f.Callers.Concat(f.Callees).Append(f.Name).Append(f.FullName ?? string.Empty).Append(f.Signature ?? string.Empty)));
+        return functions.ConvertAll(f => f with
+        {
+            Name = NamePaths.CutName(f.Name),
+            FullName = f.FullName is null ? null : NamePaths.CutName(f.FullName),
+            Signature = f.Signature is null ? null : NamePaths.CutName(f.Signature),
+            Callers = [.. f.Callers.Select(NamePaths.CutName)],
+            Callees = [.. f.Callees.Select(NamePaths.CutName)],
+            Pseudocode = f.Pseudocode is null ? null : paths.CutCode(f.Pseudocode),
+        });
     }
 
     /// <summary>Entry addresses, without external functions, whose address is not one in this file.</summary>

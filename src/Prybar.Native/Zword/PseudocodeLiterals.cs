@@ -56,12 +56,38 @@ internal sealed class PseudocodeLiterals(string code)
     public string WithoutLiteralsAndComments()
     {
         var result = new StringBuilder(code.Length);
+        var done = 0;
+        foreach (var (start, end) in LiteralsAndComments())
+        {
+            result.Append(code, done, start - done).Append(' ');
+            done = end;
+        }
+        return result.Append(code, done, code.Length - done).ToString();
+    }
+
+    /// <summary>The code with every comment and every part between literals and comments changed. The function is told whether it gets a comment.</summary>
+    public string ChangeAllButLiterals(Func<string, bool, string> change)
+    {
+        var result = new StringBuilder(code.Length);
+        var done = 0;
+        foreach (var (start, end) in LiteralsAndComments())
+        {
+            result.Append(change(code[done..start], false));
+            result.Append(code[start] == '/' ? change(code[start..end], true) : code[start..end]);
+            done = end;
+        }
+        return result.Append(change(code[done..], false)).ToString();
+    }
+
+    /// <summary>Where each literal and comment starts, and the position after it. One that does not end is left out.</summary>
+    private IEnumerable<(int Start, int End)> LiteralsAndComments()
+    {
         int[]? texts = null;
         int[]? characters = null;
         var commentsEnd = true;
         for (var i = 0; i < code.Length;)
         {
-            var end = -1; // The position after the literal or comment.
+            var end = -1;
             if (code[i] == '"')
                 end = (texts ??= LiteralEnds('"'))[i + 1] + 1; // Is 0 when it does not end.
             else if (code[i] == '\'')
@@ -76,15 +102,14 @@ internal sealed class PseudocodeLiterals(string code)
             }
             if (end > i)
             {
-                result.Append(' ');
+                yield return (i, end);
                 i = end;
             }
             else
             {
-                result.Append(code[i++]);
+                i++;
             }
         }
-        return result.ToString();
     }
 
     /// <summary>For each position, where a literal ends whose text goes on from there, or -1 when the line ends first.</summary>

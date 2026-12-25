@@ -141,6 +141,7 @@ public sealed class GhidraHeadlessRunnerTests
     [InlineData("INFO x\nException in thread \"main\" E: Unsupported language: b\n\tat ghidra.Ghidra.main(Ghidra.java:54)", ": Exception in thread \"main\" E: Unsupported language: b")]
     [InlineData("C:\\t\\project was unexpected at this time.\r\n", ": C:\\t\\project was unexpected at this time.")]
     [InlineData("the reason\nopenjdk version \"21\"\nOpenJDK Runtime Environment\nOpenJDK 64-Bit Server VM (build 21)", ": the reason")]
+    [InlineData("ERROR Export.java:40: error: package ghidra.program.model.sourcemap does not exist\nERROR other", ": this Ghidra is too old, Prybar needs version 11.3 or later")]
     [InlineData("INFO x\nPress any key to continue . . . ", "")]
     [InlineData("", "")]
     public void Reason_quotes_the_line_that_names_the_error(string log, string reason) =>

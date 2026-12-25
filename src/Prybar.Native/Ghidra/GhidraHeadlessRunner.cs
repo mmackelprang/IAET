@@ -217,6 +217,8 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     /// </summary>
     internal static string Reason(string log)
     {
+        if (log.Contains("package ghidra.program.model.sourcemap does not exist", StringComparison.Ordinal))
+            return ": this Ghidra is too old, Prybar needs version 11.3 or later";
         var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal))
             ?? lines.FirstOrDefault(l => l.StartsWith("Exception in thread", StringComparison.Ordinal))

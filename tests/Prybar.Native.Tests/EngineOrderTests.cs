@@ -359,6 +359,7 @@ public sealed class EngineOrderTests : IDisposable
         var notFound = await AnalyzeAsync(X86, Zword(), launcher: null);
 
         first.Functions.Should().ContainSingle();
+        first.Limitations.Should().ContainSingle(l => l.Contains("truncated") && l.Contains("Library code and stubs are left out first"));
         first.Exports.Should().HaveCount(2).And.OnlyContain(e => e.Type == "function");
         EarlierResults.Keep(first, notFound).Exports.Should().HaveCount(2).And.OnlyContain(e => e.Type == "function", "the kept functions are the same");
     }

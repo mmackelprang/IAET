@@ -18,10 +18,14 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.StringJoiner;
 
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
@@ -51,25 +55,32 @@ public class PrybarGhidraExport extends GhidraScript {
 
     // The same marks as in FunctionOrigin.cs, where a test compares them.
     private static final String[] LIBRARY_FOLDERS = {
-        "/vc/include/", "/vc/tools/msvc/", "/crt_bld/", "/crt/src/", "/vctools/",
-        "/windows kits/", "/microsoft sdks/", "/public/sdk/", "/atlmfc/", "/ucrt/"
+        "/vc/include/", "/vc/tools/msvc/", "/crt_bld/", "/vc/crt/src/", "/vc98/crt/src/", "/vctools/crt", "/crts/ucrt/",
+        "/windows kits/", "/microsoft sdks/", "/public/sdk/inc/",
+        "/vc/atlmfc/", "/vc98/atl/", "/vc98/mfc/", "/vc98/include/"
     };
     private static final String[] LIBRARY_NAMES = { "std::", "_RTC_" };
 
     /** A function with what decides its place in the output. */
-    private record Candidate(Function function, String sourcePath, boolean functionId) {
-        boolean isLibrary() {
-            if (sourcePath != null && !sourcePath.isEmpty()) {
-                String path = sourcePath.replace('\\', '/').toLowerCase(Locale.ROOT);
-                for (String folder : LIBRARY_FOLDERS) {
-                    if (path.contains(folder)) return true;
-                }
-                return false;
+    private record Candidate(Function function, Set<String> sourcePaths, boolean functionId) {
+        /** The program's own code, code of unknown origin, library code, stubs that only jump to another function. */
+        int place() {
+            if (function.isThunk()) return 3;
+            for (String path : sourcePaths) {
+                if (!isInLibraryFolder(path)) return 0;
             }
-            if (functionId) return true;
+            if (!sourcePaths.isEmpty() || functionId) return 2;
             String name = function.getName(true);
             for (String start : LIBRARY_NAMES) {
-                if (name.startsWith(start)) return true;
+                if (name.startsWith(start)) return 2;
+            }
+            return 1;
+        }
+
+        private static boolean isInLibraryFolder(String sourcePath) {
+            String path = sourcePath.replace('\\', '/').toLowerCase(Locale.ROOT);
+            for (String folder : LIBRARY_FOLDERS) {
+                if (path.contains(folder)) return true;
             }
             return false;
         }
@@ -194,8 +205,6 @@ public class PrybarGhidraExport extends GhidraScript {
     private void writeFunctions(Writer w, DecompInterface decomp, int maxFunctions, int maxPseudocodeChars) throws IOException {
         // The limit cuts from the end, so what says least about the program comes last.
         List<Candidate> ordered = new ArrayList<>();
-        List<Candidate> library = new ArrayList<>();
-        List<Candidate> thunks = new ArrayList<>();
         w.write("\"starts\":[");
         FunctionIterator it = currentProgram.getFunctionManager().getFunctions(true);
         boolean first = true;
@@ -206,12 +215,11 @@ public class PrybarGhidraExport extends GhidraScript {
                 first = false;
                 w.write(q("0x" + f.getEntryPoint().toString(false)));
             }
-            Candidate c = new Candidate(f, sourcePath(f), hasFunctionId(f));
-            (f.isThunk() ? thunks : c.isLibrary() ? library : ordered).add(c);
+            ordered.add(new Candidate(f, sourcePaths(f), hasFunctionId(f)));
         }
         w.write("],");
-        ordered.addAll(library);
-        ordered.addAll(thunks);
+        // Functions with the same place stay in the order of their addresses.
+        ordered.sort(Comparator.comparingInt(Candidate::place));
 
         w.write("\"functions\":[");
         first = true;
@@ -227,7 +235,7 @@ public class PrybarGhidraExport extends GhidraScript {
             w.write("{\"name\":" + q(f.getName())
                 + ",\"fullName\":" + q(f.getName(true))
                 + ",\"nameSource\":" + q(nameSource(f))
-                + ",\"sourcePath\":" + q(c.sourcePath())
+                + ",\"sourcePaths\":" + list(c.sourcePaths())
                 + ",\"functionId\":" + c.functionId()
                 + ",\"entry\":" + q("0x" + f.getEntryPoint().toString(false))
                 + ",\"size\":" + f.getBody().getNumAddresses()
@@ -274,16 +282,31 @@ public class PrybarGhidraExport extends GhidraScript {
         return named.getSymbol().getSource().toString();
     }
 
-    /** The source file at the start of the function, as the debug file states it. Null when nothing does. */
-    private String sourcePath(Function f) {
-        List<SourceMapEntry> entries = currentProgram.getSourceFileManager().getSourceMapEntries(f.getEntryPoint());
-        return entries.isEmpty() ? null : entries.get(0).getSourceFile().getPath();
+    /**
+     * The source files at the start of the function, as the debug file states them. An inlined header can be among them,
+     * or the file of another function that the linker merged with this one.
+     */
+    private Set<String> sourcePaths(Function f) {
+        Set<String> paths = new LinkedHashSet<>();
+        try {
+            for (SourceMapEntry e : currentProgram.getSourceFileManager().getSourceMapEntries(f.getEntryPoint())) {
+                String path = e.getSourceFile().getPath();
+                if (path != null && !path.isEmpty()) paths.add(path);
+            }
+        } catch (RuntimeException e) {
+            // One damaged entry must not cost the whole export. A cancellation is a checked exception.
+        }
+        return paths;
     }
 
     /** Whether Ghidra recognized the code of a library function. */
     private boolean hasFunctionId(Function f) {
-        for (Bookmark b : currentProgram.getBookmarkManager().getBookmarks(f.getEntryPoint())) {
-            if (b.getCategory() != null && b.getCategory().contains("Function ID")) return true;
+        try {
+            for (Bookmark b : currentProgram.getBookmarkManager().getBookmarks(f.getEntryPoint())) {
+                if (b.getCategory() != null && b.getCategory().contains("Function ID")) return true;
+            }
+        } catch (RuntimeException e) {
+            // As above: the function then has no mark.
         }
         return false;
     }
@@ -294,17 +317,16 @@ public class PrybarGhidraExport extends GhidraScript {
     }
 
     private void writeNameList(Writer w, Set<Function> functions) throws IOException {
-        w.write("[");
-        boolean first = true;
         List<String> names = new ArrayList<>();
         for (Function f : functions) names.add(f.getName());
         java.util.Collections.sort(names);
-        for (String n : names) {
-            if (!first) w.write(",");
-            first = false;
-            w.write(q(n));
-        }
-        w.write("]");
+        w.write(list(names));
+    }
+
+    private static String list(Collection<String> texts) {
+        StringJoiner joined = new StringJoiner(",", "[", "]");
+        for (String text : texts) joined.add(q(text));
+        return joined.toString();
     }
 
     private void writeReferencedStrings(Writer w, Function f) throws IOException {

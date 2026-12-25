@@ -468,7 +468,7 @@ internal sealed class EngineRun(
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
         if (ghidra.Export.Truncated)
-            limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
+            limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions). Library code and stubs are left out first.");
         if (!options.Decompile)
             limitations.Add(NoPseudocode);
         else if (Functions.All(f => f.Pseudocode is null))
@@ -485,7 +485,7 @@ internal sealed class EngineRun(
     {
         var list = new List<string> { "Static analysis — call graph edges are resolved calls only; indirect/virtual calls are not followed" };
         if (export.Truncated)
-            list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}"));
+            list.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {options.MaxFunctions}; library code and stubs are left out first"));
         if (!options.Decompile)
             list.Add(NoPseudocode);
         if (fromCache)

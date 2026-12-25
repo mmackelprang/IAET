@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Prybar.Core.Models;
 using Prybar.Native.Ghidra;
@@ -66,12 +67,12 @@ public sealed class GhidraExportParserTests
           "program": { "name": "program.bin", "pdbLoaded": true },
           "starts": [ "0x00401000", "0x00401100", "0x00401200", "0x00401300", "0x00401400", "broken" ],
           "functions": [
-            { "name": "Total", "fullName": "Shop::Order::Total", "nameSource": "IMPORTED", "entry": "0x00401000", "sourcePath": "/c:/work/shopfill/orders.cpp", "functionId": false,
+            { "name": "Total", "fullName": "Shop::Order::Total", "nameSource": "IMPORTED", "entry": "0x00401000", "sourcePaths": ["/c:/work/shopfill/orders.cpp"], "functionId": false,
               "signature": "int Total(Order * this, int count)", "pseudocode": "int Total() {}" },
-            { "name": "FUN_00401100", "fullName": "FUN_00401100", "nameSource": "DEFAULT", "entry": "0x00401100", "sourcePath": null, "functionId": false,
+            { "name": "FUN_00401100", "fullName": "FUN_00401100", "nameSource": "DEFAULT", "entry": "0x00401100", "sourcePaths": [], "functionId": false,
               "signature": "undefined FUN_00401100(void)", "pseudocode": null, "decompileError": "" },
-            { "name": "_strlen", "fullName": "_strlen", "nameSource": "ANALYSIS", "entry": "0x00401200", "sourcePath": null, "functionId": true, "signature": "" },
-            { "name": "FUN_shop", "fullName": "FUN_shop", "nameSource": "IMPORTED", "entry": "0x00401300", "sourcePath": "C:\\Work\\ShopFill\\Names.cpp", "functionId": false }
+            { "name": "_strlen", "fullName": "_strlen", "nameSource": "ANALYSIS", "entry": "0x00401200", "sourcePaths": [], "functionId": true, "signature": "" },
+            { "name": "FUN_shop", "fullName": "FUN_shop", "nameSource": "IMPORTED", "entry": "0x00401300", "sourcePaths": ["C:\\Work\\ShopFill\\Names.cpp"], "functionId": false }
           ],
           "functionCount": 5,
           "truncated": true
@@ -113,6 +114,66 @@ public sealed class GhidraExportParserTests
         export.Functions.Select(f => f.SourceFile).Should().Equal("orders.cpp", null, null, "Names.cpp");
         JsonSerializer.Serialize(export.Functions, NativeBinaryAnalyzer.JsonOptions).Should().NotContainEquivalentOf("work");
     }
+
+    [Theory]
+    [InlineData(CodeOrigin.Own, "orders.cpp", "/c:/tools/vc/include/vector", "/c:/work/shopfill/orders.cpp", "/c:/work/shopfill/stock.cpp")]
+    [InlineData(CodeOrigin.Own, "orders.cpp", "", "/c:/work/shopfill/orders.cpp")]
+    [InlineData(CodeOrigin.Library, "vector", "/c:/tools/vc/include/vector", "/c:/tools/vc/include/memory")]
+    public void Own_source_file_wins_over_a_header_that_stands_first(CodeOrigin origin, string file, params string[] paths)
+    {
+        var json = JsonSerializer.Serialize(new { functions = new[] { new { name = "Fill", entry = "0x1000", sourcePaths = paths } } });
+
+        var function = GhidraExportParser.Parse(json).Functions.Should().ContainSingle().Subject;
+
+        function.Origin.Should().Be(origin);
+        function.SourceFile.Should().Be(file);
+    }
+
+    [Theory]
+    [InlineData("apply<`lambda_at_", @"C:\Work\someone\shop.fill\", "orders.cpp:7:42'>")]
+    [InlineData("apply<`lambda_at_", @"\\server\someone\O'Neil-x\", "orders.cpp:7:42'>")]
+    [InlineData("apply<(lambda_at_", "/home/someone/shop_fill/", "orders.cpp:7:42)>")]
+    [InlineData("apply<(lambda_at_", "C:/Work/someone/shop_(old)/", "orders.cpp:7:42)>")]
+    [InlineData("size<Shop::(unnamed_struct_at_", "/home/someone/", "orders.cpp:7:42)>")]
+    [InlineData("size<(anonymous_union_at_", "/home/someone/", "orders.cpp:7:42)>")]
+    [InlineData("size<(unnamed_enum_at_", "/home/someone/", "orders.cpp:7:42)>")]
+    [InlineData("size<(unnamed_class_at_", "/home/someone/", "orders.cpp:7:42)>")]
+    [InlineData("apply<(lambda_at_", @"shop\someone\", "orders.cpp:7:42)>")]
+    [InlineData("apply<(lambda_at_", "/home/a:b/someone/", "orders.cpp:7:42)>")]
+    [InlineData("apply<(lambda_at_", "/home/someone/", "_orders.cpp:7:42)>")]
+    public void Path_in_a_name_is_cut_to_the_file_name(string start, string folder, string end)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(end);
+        var (name, cut) = (start + folder + end, start + end);
+        // As the decompiler prints them: other characters become an underscore, and comments keep the spaces and are wrapped.
+        var inCode = Regex.Replace(name, "[^A-Za-z0-9_:<>]", "_");
+        var inComment = name.Replace("_at_", " at\n   ", StringComparison.Ordinal).Replace("shop_", "shop\n   ", StringComparison.Ordinal);
+        const string text = "puts(\"see lambda at /home/someone/notes.cpp:1:2\");";
+        var code = $"/* DWARF original name: {inComment} */\n\nint {inCode}(int n)\n{{\n  {text}\n  n = '\"'; {inCode}(n);\n}}\n";
+        object Function(string shown, string caller) => new { name = shown, fullName = "Shop::" + shown, signature = $"int {shown}(int n)", callers = new[] { caller }, callees = new[] { caller }, pseudocode = code };
+
+        var functions = GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { Function(name, "main"), Function("main", name) } })).Functions;
+
+        functions[0].Name.Should().Be(cut);
+        functions[0].FullName.Should().Be("Shop::" + cut);
+        functions[0].Signature.Should().Be($"int {cut}(int n)");
+        functions[1].Callers.Should().Equal(cut);
+        functions[1].Callees.Should().Equal(cut);
+        var cutInCode = Regex.Replace(cut, "[^A-Za-z0-9_:<>]", "_");
+        var shownCode = functions[1].Pseudocode!;
+        shownCode.Should().Contain($"int {cutInCode}(int n)").And.Contain($"; {cutInCode}(n);").And.Contain(text, "a text of the program stays");
+        shownCode.Replace(text, string.Empty, StringComparison.Ordinal).Should().NotContain("someone");
+    }
+
+    [Theory]
+    [InlineData("int apply<(lambda_at_C:_Work_someone_orders_cpp:7:42)>(int n)", "int apply<(lambda_at_path:7:42)>(int n)")]
+    [InlineData("int apply<(lambda_at__home_someone_orders_cpp:7:42)>(int n)", "int apply<(lambda_at_path:7:42)>(int n)")]
+    [InlineData("int apply<(lambda_at_C:_Work_some\n/* ... truncated */", "int apply<(lambda_at_path\n/* ... truncated */")]
+    [InlineData("x = total_at_noon / 2; y = lambda_at_noon; /* look at a/b */", "x = total_at_noon / 2; y = lambda_at_noon; /* look at a/b */")]
+    public void Path_in_code_goes_when_no_name_tells_where_its_file_name_starts(string code, string expected) =>
+        GhidraExportParser.Parse(JsonSerializer.Serialize(new { functions = new[] { new { name = "f", pseudocode = code } } })).Functions[0].Pseudocode.Should().Be(expected);
 
     [Fact]
     public void Old_export_without_the_new_fields_still_parses()

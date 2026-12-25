@@ -170,7 +170,7 @@ public sealed record NativeBinaryInfo
 
     /// <summary>
     /// Functions from the decompiler provider; empty when only static header analysis ran. Zword's are in address order;
-    /// Ghidra's start with those that are not known as library code and end with stubs that only jump to another function.
+    /// Ghidra's stand by origin: own, unknown, library, and last the stubs that only jump to another function.
     /// </summary>
     public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
 
