@@ -1516,7 +1516,7 @@ Stored values have limits. Fewer than 4 characters, or only the address of a ser
 
 In the **Native** tab, `native-report` and the native part of the smart prompt, stored and learned values are hidden, and what looks like a credential in texts and pseudocode.
 
-**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. Prybar finds `name = value`, `"name": "value"`, table rows and similar forms there. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
+**Text without a fixed format is best effort**: scripts, Markdown, log messages and GraphQL queries. Prybar finds `name = value`, `"name": "value"`, table rows and similar forms there. In scripts, it also follows where a text begins and ends, so it finds `r["token"] = "..."`, `x ? "..." : "..."` and `password === "..."`. It does not run scripts: a password that a script puts together from several parts can stay. Documents inside each other, such as JSON in a URL in JSON, are read 8 levels deep. What is deeper is hidden as a whole.
 
 | Where | What you see instead |
 |---|---|

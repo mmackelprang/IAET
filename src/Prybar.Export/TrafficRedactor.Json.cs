@@ -61,6 +61,11 @@ public sealed partial class TrafficRedactor
         var start = JsonStart(text);
         if (start < 0)
             return null;
+        // r["token"]="x" begins like a call with JSON in it.
+        if (start > 0 && HideInScript(text) is var hidden && hidden != text)
+            (text, start) = (hidden, JsonStart(hidden));
+        if (start < 0)
+            return null;
         // .NET cannot read a damaged file either, and in the rest of one it is not known which name a value has.
         var isSettingsFile = _isForSettings && depth == 0;
         var bytes = Encoding.UTF8.GetBytes(text[start..]);
