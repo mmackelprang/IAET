@@ -25,6 +25,9 @@ public sealed record EngineReport(EngineOutcome Outcome, IReadOnlyList<EngineGap
     /// <summary>Ghidra should have found the functions, but it failed or was not found, so they are from zword.</summary>
     public bool ZwordStoodIn { get; init; }
 
+    /// <summary>Entry addresses of all functions the engine found, including those that are not stored.</summary>
+    public IReadOnlySet<ulong> Starts { get; init; } = new HashSet<ulong>();
+
     /// <summary>Limitations that speak only about the functions zword listed. They go when those functions are not used.</summary>
     public IReadOnlyList<string> FunctionNotes { get; init; } = [];
 

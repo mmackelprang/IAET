@@ -8,7 +8,7 @@ internal sealed class FakeGhidra : IDisposable
 {
     private const string Error = "ERROR Abort due to Headless analyzer error: the project folder is not permitted (HeadlessAnalyzer)";
 
-    private const string Export = """{"scriptVersion":"2","functionCount":1,"functions":[{"name":"FUN_1","entry":"0x1000"}]}""";
+    private const string Export = """{"scriptVersion":"3","functionCount":1,"functions":[{"name":"FUN_1","entry":"0x1000"}]}""";
 
     public FakeGhidra(bool succeeds)
     {

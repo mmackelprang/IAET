@@ -310,6 +310,71 @@ public sealed class EngineOrderTests : IDisposable
         EarlierResults.Keep(changed, byGhidra).Limitations.Should().NotContain(l => l.StartsWith(lost), "that was one run ago");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Functions_of_Ghidra_stay_when_the_new_run_read_no_tables(bool ghidraFails)
+    {
+        using var broken = new FakeGhidra(succeeds: false);
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        var later = await AnalyzeAsync(X86, ZwordWithoutTables(), ghidraFails ? broken.Launcher : null, o => o with { UseCache = false });
+        NativeBinaryAnalyzer.FunctionEngine(later).Should().Be("zword");
+        later.Imports.Should().BeEmpty();
+
+        var info = EarlierResults.Keep(first, EarlierResults.Keep(first, later));
+
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("ghidra");
+        info.Functions.Should().BeEquivalentTo(first.Functions);
+        info.Imports.Should().BeEquivalentTo(first.Imports).And.NotBeEmpty();
+        info.Exports.Should().BeEquivalentTo(first.Exports).And.NotBeEmpty();
+        info.Evidence.Where(e => e.Provider is "zword" or "ghidra").Select(e => (e.Provider, e.Kind)).Should().BeEquivalentTo(
+            [("zword", EvidenceKind.Observation), ("ghidra", EvidenceKind.Derivation)]);
+        info.Limitations.Should().ContainSingle(l => l.StartsWith("Functions (2, by ghidra) and import and export tables are from an earlier run"))
+            .And.NotContain(l => l.Contains(NativeBinaryAnalyzer.TablesNotRead));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Kept_tables_get_their_types_from_the_functions_of_the_new_run(bool byGhidra)
+    {
+        const string past = """{"functionCount":2,"truncated":true,"starts":["0x00003000","0x00002000"],"functions":[{"name":"FUN_3","entry":"0x00003000"}]}""";
+        var zword = ZwordWithoutTables();
+        zword.Tsv = FakeZword.Row(0x2000, "complete", "void Settings(void) {\n}\n");
+        var first = await AnalyzeAsync(X86, Zword(), launcher: null);
+        first.Exports.Select(e => e.Type).Should().Equal("function", "unknown");
+        var later = await AnalyzeAsync(X86, zword, byGhidra ? await SeedGhidraAsync(past) : null, byGhidra ? null : o => o with { UseCache = false });
+
+        var info = EarlierResults.Keep(first, EarlierResults.Keep(first, later));
+
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be(byGhidra ? "ghidra" : "zword");
+        info.Exports.Select(e => (e.Name, e.Type)).Should().Equal(("Start", "unknown"), ("Settings", "function"));
+    }
+
+    [Fact]
+    public async Task Export_past_the_limit_is_still_a_function()
+    {
+        const string cut = """{"functionCount":2,"truncated":true,"starts":["0x00001000","0x00002000"],"functions":[{"name":"FUN_1","entry":"0x00001000"}]}""";
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync(cut));
+        var notFound = await AnalyzeAsync(X86, Zword(), launcher: null);
+
+        first.Functions.Should().ContainSingle();
+        first.Exports.Should().HaveCount(2).And.OnlyContain(e => e.Type == "function");
+        EarlierResults.Keep(first, notFound).Exports.Should().HaveCount(2).And.OnlyContain(e => e.Type == "function", "the kept functions are the same");
+    }
+
+    [Fact]
+    public async Task Only_names_that_zword_made_up_are_marked()
+    {
+        var zword = Zword();
+        zword.Tsv = FakeZword.Row(0x1000, "complete", "void Start(void) {\n}\n") + FakeZword.Row(0x3000, "complete", "void sub_3000(void) {\n}\n");
+
+        var info = await AnalyzeAsync(X64, zword, launcher: null);
+
+        info.Functions.Select(f => (f.Name, f.IsGeneratedName)).Should().Equal(("Start", false), ("sub_3000", true));
+        info.Functions.Should().OnlyContain(f => f.Origin == CodeOrigin.Unknown && f.FullName == null && f.Signature == null);
+    }
+
     [Fact]
     public async Task DotNet_file_is_not_a_32_bit_program_for_Ghidra()
     {
@@ -357,6 +422,11 @@ public sealed class EngineOrderTests : IDisposable
             ? zword.On("sweep-export", FakeZword.SweepReply(1))
             : zword.On("sweep-export", """{"exported":null,"message":"discovery unsupported","status":"unsupported"}""", exitCode: 1);
     }
+
+    private static FakeZword ZwordWithoutTables() => new FakeZword { Tsv = FakeZword.Row(0x1000, "complete", "void Start(void) {\n}\n") }
+        .On("--version", "zword 0.2.4")
+        .On("functions", """{"status":"complete","functions":[],"next_offset":null}""")
+        .On("sweep-export", FakeZword.SweepReply(1));
 
     private static IEnumerable<string> Commands(FakeZword zword) => zword.Calls.Select(c => c[0]);
 

@@ -32,6 +32,7 @@ internal sealed class EngineRun(
     private EngineOutcome _outcome;
     private bool _tablesTried;
     private bool _zwordStoodIn;
+    private IReadOnlySet<ulong> _starts = new HashSet<ulong>();
 
     /// <summary>The engine read the file and found nothing in it, which is no failure.</summary>
     private bool _foundNothing;
@@ -47,7 +48,7 @@ internal sealed class EngineRun(
     /// <summary>Where the engines are on this computer.</summary>
     public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
 
-    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes, ZwordStoodIn = _zwordStoodIn };
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes, ZwordStoodIn = _zwordStoodIn, Starts = _starts };
 
     /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
     private void AddGap(string limitation, string? reason)
@@ -380,16 +381,15 @@ internal sealed class EngineRun(
             tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, [.. _zwordNotes, .. tables.Problems]);
     }
 
-    private void MarkExports(IReadOnlySet<ulong> starts) => Tables = Tables is null ? null : Tables with { Exports = WithTypes(Tables.Exports, starts) };
+    private void MarkExports(IReadOnlySet<ulong> starts)
+    {
+        _starts = starts;
+        Tables = Tables is null ? null : Tables with { Exports = WithTypes(Tables.Exports, starts) };
+    }
 
     /// <summary>An export is only called a function when an engine found a function start at its address.</summary>
     internal static List<NativeSymbol> WithTypes(IReadOnlyList<NativeSymbol> exports, IReadOnlySet<ulong> starts) =>
         exports.Select(e => e with { Type = e.Address is { } a && starts.Contains(a) ? "function" : "unknown" }).ToList();
-
-    /// <summary>Entry addresses, without external functions, whose address is not one in this file.</summary>
-    internal static HashSet<ulong> StartsOf(IReadOnlyList<NativeFunction> functions) => functions.Where(f => !f.IsExternal)
-        .Select(f => ZwordSweepParser.TryParseAddress(f.EntryAddress, out var entry) ? entry : (ulong?)null)
-        .OfType<ulong>().ToHashSet();
 
     private List<NativeFunction> ApplyNames(IReadOnlyList<NativeFunction> functions, IReadOnlyDictionary<string, string> names)
     {
@@ -399,6 +399,7 @@ internal sealed class EngineRun(
             .ToDictionary(g => g.Key, g => g.First().Name, StringComparer.Ordinal);
         return functions
             .Select(f => f with { Name = exportNames.GetValueOrDefault(f.EntryAddress) ?? names.GetValueOrDefault(f.EntryAddress) ?? f.Name })
+            .Select(f => f with { IsGeneratedName = f.Name.StartsWith("sub_", StringComparison.Ordinal) })
             .ToList();
     }
 
@@ -463,7 +464,7 @@ internal sealed class EngineRun(
         providers.Add("ghidra");
         Functions = ghidra.Export.Functions;
         FunctionTotal = ghidra.Export.FunctionCount;
-        MarkExports(StartsOf(Functions));
+        MarkExports(ghidra.Export.Starts);
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
         if (ghidra.Export.Truncated)

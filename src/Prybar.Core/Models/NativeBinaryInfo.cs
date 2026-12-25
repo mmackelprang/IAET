@@ -86,6 +86,18 @@ public sealed record LibraryFingerprint
     public IReadOnlyList<string> MatchedIndicators { get; init; } = [];
 }
 
+/// <summary>Whose code a function is, as far as its source path, its name or a known library function shows.</summary>
+public enum CodeOrigin
+{
+    Unknown,
+
+    /// <summary>Its source file is not one of the compiler or of an SDK. It can still be a third-party library that was built with the program.</summary>
+    Own,
+
+    /// <summary>The compiler or an SDK brought it.</summary>
+    Library,
+}
+
 /// <summary>A function recovered by a decompiler engine (zword or Ghidra).</summary>
 public sealed record NativeFunction
 {
@@ -105,6 +117,20 @@ public sealed record NativeFunction
 
     /// <summary>How far the engine got ("complete", "partial", "failed", ...); null when the engine does not say.</summary>
     public string? Status { get; init; }
+
+    /// <summary>The name with its namespace or class, when it differs from <see cref="Name"/>. Ghidra only.</summary>
+    public string? FullName { get; init; }
+
+    /// <summary>Return type, name and parameters, partly inferred. Ghidra only.</summary>
+    public string? Signature { get; init; }
+
+    /// <summary>The engine made the name up from the address (<c>FUN_00401000</c>, <c>sub_401000</c>).</summary>
+    public bool IsGeneratedName { get; init; }
+
+    public CodeOrigin Origin { get; init; }
+
+    /// <summary>Name of the source file without its folder, which can hold the name of a person.</summary>
+    public string? SourceFile { get; init; }
 }
 
 /// <summary>
@@ -142,7 +168,10 @@ public sealed record NativeBinaryInfo
     public IReadOnlyList<LibraryFingerprint> Libraries { get; init; } = [];
     public int StringCount { get; init; }
 
-    /// <summary>Functions from the decompiler provider; empty when only static header analysis ran.</summary>
+    /// <summary>
+    /// Functions from the decompiler provider; empty when only static header analysis ran. Zword's are in address order;
+    /// Ghidra's start with those that are not known as library code and end with stubs that only jump to another function.
+    /// </summary>
     public IReadOnlyList<NativeFunction> Functions { get; init; } = [];
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>

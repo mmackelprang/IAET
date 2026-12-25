@@ -46,7 +46,7 @@ public sealed record GhidraRunResult
 public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
 {
     public const string ScriptFileName = "PrybarGhidraExport.java";
-    public const string ScriptVersion = "2";
+    public const string ScriptVersion = "3";
     public const string LogFileName = "ghidra.log";
     private const int MaxReasonChars = 300;
     private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);

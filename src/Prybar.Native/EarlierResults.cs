@@ -1,4 +1,5 @@
 using Prybar.Core.Models;
+using Prybar.Native.Ghidra;
 
 namespace Prybar.Native;
 
@@ -23,8 +24,8 @@ public static class EarlierResults
         fresh = ghidraStays ? WithoutFunctions(fresh) : KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
-        // Export types depend on the function starts, so tables stay with the functions they were read with. When zword
-        // stood in, its new tables are used, and the types are set again below.
+        // Export types depend on the function starts, so tables stay with the functions they were read with. Otherwise the
+        // types are set again below.
         var keepTables = earlier.Evidence.Any(IsTables) && ((keepFunctions && !ghidraStays) || !fresh.Evidence.Any(IsTables));
         if (!keepFunctions && !keepTables)
             return fresh;
@@ -56,9 +57,18 @@ public static class EarlierResults
             Limitations = limitations,
         };
         if (keepTables)
-            result = result with { Imports = earlier.Imports, Exports = earlier.Exports, NeededLibraries = earlier.NeededLibraries, JniBindings = earlier.JniBindings };
+        {
+            // Without functions of its own, the new run cannot say which exports are functions.
+            var exports = keepFunctions || fresh.Functions.Count == 0 || fresh.Engine is null ? earlier.Exports : EngineRun.WithTypes(earlier.Exports, fresh.Engine.Starts);
+            result = result with { Imports = earlier.Imports, Exports = exports, NeededLibraries = earlier.NeededLibraries, JniBindings = earlier.JniBindings };
+        }
         else if (ghidraStays)
-            result = result with { Exports = EngineRun.WithTypes(fresh.Exports, EngineRun.StartsOf(earlier.Functions)) };
+        {
+            // The earlier exports also tell of functions past the limit, which are not stored.
+            var starts = GhidraExportParser.StartsOf(earlier.Functions);
+            starts.UnionWith(earlier.Exports.Where(e => e.Type == "function").Select(e => e.Address).OfType<ulong>());
+            result = result with { Exports = EngineRun.WithTypes(fresh.Exports, starts) };
+        }
         if (keepFunctions)
         {
             result = result with

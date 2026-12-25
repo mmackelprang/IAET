@@ -188,6 +188,9 @@ public sealed partial class TrafficRedactor
         Callees = [.. function.Callees.Select(RedactName)],
         ReferencedStrings = Known(RedactNamed(function.ReferencedStrings, function.Pseudocode)),
         Pseudocode = Known(function.Pseudocode),
+        FullName = function.FullName is null ? null : RedactName(function.FullName),
+        Signature = function.Signature is null ? null : RedactName(function.Signature),
+        SourceFile = function.SourceFile is null ? null : RedactName(function.SourceFile),
     };
 
     private NativeSymbol WithoutKnown(NativeSymbol symbol) => symbol with

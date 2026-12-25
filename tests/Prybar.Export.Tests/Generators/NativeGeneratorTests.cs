@@ -606,6 +606,17 @@ public sealed class NativeGeneratorTests
     }
 
     [Fact]
+    public void Stored_secrets_are_hidden_in_every_name_of_a_function()
+    {
+        const string secret = "plain-words-only";
+        var binary = Binary() with { Functions = [Function("f") with { FullName = $"Shop::{secret}::f", Signature = $"int f({secret} * this)", SourceFile = $"{secret}.cpp" }] };
+
+        var function = new TrafficRedactor([new("SHOP_KEY", secret)]).Redact(new NativeKnowledge { Binaries = [binary] }).Binaries[0].Functions[0];
+
+        new[] { function.FullName, function.Signature, function.SourceFile }.Should().OnlyContain(t => !string.IsNullOrEmpty(t) && !t.Contains(secret));
+    }
+
+    [Fact]
     public void An_uninstaller_does_not_say_what_the_application_is_for()
     {
         var uninstaller = Binary("native/app-binaries/unins000.exe") with { Sha256 = new string('b', 64), NeededLibraries = ["wininet.dll"] };
