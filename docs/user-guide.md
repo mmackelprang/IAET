@@ -729,7 +729,7 @@ The native part of the prompt is at most 40,000 characters. It ends with a list 
 
 A C or C++ program does not hold the names of its functions. When Visual C++ builds a program, it can write them to a second file, the debug file (PDB), and the program remembers the name and folder of that file. With the debug file, Ghidra gives functions their real names, and knows types and source files. Without it, most names are made up, such as `FUN_00401000`.
 
-Only Ghidra uses debug files; zword does not. For a 32-bit Windows program Prybar uses Ghidra by itself if it is installed. For a 64-bit one, add `--engine ghidra`.
+Only Ghidra uses debug files; zword does not. For a 32-bit Windows program Prybar uses Ghidra by itself if it is installed. For a 64-bit one, you need `--engine ghidra`, see [Analyze the Program](#analyze-the-program).
 
 #### Set Up Ghidra
 
@@ -748,9 +748,9 @@ Only Ghidra uses debug files; zword does not. For a 32-bit Windows program Pryba
    prybar doctor
    ```
 
-   The line `ghidra` must say `OK`. Its note names the JDK that Ghidra needs, but `doctor` does not check whether you have it. You notice a missing or wrong JDK only in the analysis: the output then has a limitation that starts with `Ghidra run failed` and ends with `Failed to find a supported JDK`, or says that the `java` command could not be found. Correct `JAVA_HOME` then and run the analysis again.
+   The line `ghidra` must say `OK`; it says `MISSING` also for a version before 11.3. Its note names the JDK that Ghidra needs, but `doctor` does not check whether you have it. You notice a missing or wrong JDK only in the analysis: the output then has a limitation that starts with `Ghidra run failed` and ends with `Failed to find a supported JDK`, or says that the `java` command could not be found. Correct `JAVA_HOME` then and run the analysis again.
 
-zword is not needed for this section. With it, Prybar also reads the import and export tables.
+zword is not needed for the names. But only zword reads the import and export tables, which say what the program uses from other libraries. Prybar uses it if it is installed, except with `--engine ghidra`.
 
 #### Analyze the Program
 
@@ -760,6 +760,14 @@ zword is not needed for this section. With it, Prybar also reads the import and 
    prybar project create --name shop --url file://shop --target-type desktop
    prybar native analyze --project shop --binary D:/tools/Shop.exe --decompile
    ```
+
+   For a 64-bit program, this uses zword. Run it a second time with `--engine ghidra`:
+
+   ```bash
+   prybar native analyze --project shop --binary D:/tools/Shop.exe --decompile --engine ghidra
+   ```
+
+   Keep this order. The second run takes the functions from Ghidra and keeps the import and export tables of the first one. The output says `64-bit` or `32-bit` behind the name of the processor.
 
 2. Read what the output says about the debug file:
 
@@ -773,11 +781,14 @@ zword is not needed for this section. With it, Prybar also reads the import and 
    | `Ghidra gives better code for 32-bit programs, but it was not found` | zword found the functions instead. It uses no debug file | [Set up Ghidra](#set-up-ghidra) |
    | `... could not be read` | It was found, but another program has it open, or you may not read it. Ghidra analyzed the program without it | Close the other program or change the permission |
    | `... is larger than 2 GB` | Prybar does not use files of this size. Ghidra analyzed the program without it | Nothing. Go on without it |
+   | `... is a debug file of .NET, which Ghidra cannot read` | The file has the right name, but belongs to the .NET part of the program | Look for another file of this name, made by the C++ compiler. If there is none, go on without it |
    | `... made Ghidra fail` | Ghidra failed with it and analyzed the program without it | Get a good copy, and see [Time limit of Ghidra](#prybar-native) |
-   | Nothing about a debug file | The program names none, or not by a plain file name that ends in `.pdb` | Nothing. The names stay made up |
+   | `... was found since. These functions were made without it` | Functions of an earlier run were kept, because the last run had none or poorer ones | Read the other limitations: they say why. Then run the command again |
+   | `Ghidra run failed` or `No decompiler ran`, and nothing about a debug file | No functions were found, so nothing is said about the debug file | [Set up Ghidra](#set-up-ghidra) |
+   | Nothing about a debug file, but functions were found | The program names none, or not by a plain file name that ends in `.pdb`, or it is the starter of a .NET program | Nothing. The names stay made up |
 
 3. If it was not found, look for a file with exactly this name, for example in the `Release` or `Debug` folder of the old project, in a backup or on the computer that built the program. Put it beside the program, under the same name.
-4. Run `prybar native analyze` from step 1 again. An earlier result is not served from the cache, because the debug file is new.
+4. Run `prybar native analyze` from step 1 again, for a 64-bit program the one with `--engine ghidra`. An earlier result is not served from the cache, because the debug file is new.
 
 Prybar looks in this order:
 
