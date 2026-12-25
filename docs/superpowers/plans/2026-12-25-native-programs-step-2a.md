@@ -90,13 +90,17 @@ internal static class FunctionOrigin { static CodeOrigin Of(string? sourcePath, 
 bool DebugFileLoaded;
 ```
 
-The script adds per function `fullName` (`getName(true)`), `nameSource` (`getSymbol().getSource()`), `sourcePath` (first entry of `getSourceFileManager().getSourceMapEntries(entry)`) and `functionId` (a bookmark whose category contains `Function ID`), and for the program `pdbLoaded` (option `PDB Loaded` of `Program Information`). It writes functions in this order: not a thunk and not known as library, other functions, thunks. Then `--max-functions` cuts the least useful ones.
+The script adds per function `fullName` (`getName(true)`), `nameSource` (`getSymbol().getSource()`), `sourcePaths` (all different paths of `getSourceFileManager().getSourceMapEntries(entry)`, because an inlined header or a function that the linker merged with another one can stand first) and `functionId` (a bookmark whose category contains `Function ID`), and for the program `pdbLoaded` (option `PDB Loaded` of `Program Information`). It writes functions in this order: own, unknown, library, thunks. Then `--max-functions` cuts the least useful ones.
 
-Rules of `FunctionOrigin.Of`, first match wins. Compare in lower case with `/`:
+For step 2b: an optimized library template can hold the program's own code, for example the body of a lambda. A specification must count and name such functions instead of leaving them out.
+
+The source of a function is its first path outside the library folders, else its first path. A path in a name, such as that of a lambda, is cut to the file name.
+
+Rules of `FunctionOrigin.Of`, first match wins. Compare in lower case with `/`. A wrong "Library" hides behaviour, so a folder is only listed when an owner's project is unlikely to have it:
 
 | Input | Result |
 |---|---|
-| path contains `/vc/include/`, `/vc/tools/msvc/`, `/crt_bld/`, `/crt/src/`, `/vctools/`, `/windows kits/`, `/microsoft sdks/`, `/public/sdk/`, `/atlmfc/`, `/ucrt/` | Library |
+| path contains `/vc/include/`, `/vc/tools/msvc/`, `/crt_bld/`, `/vc/crt/src/`, `/vc98/crt/src/`, `/vctools/crt`, `/crts/ucrt/`, `/windows kits/`, `/microsoft sdks/`, `/public/sdk/inc/`, `/vc/atlmfc/`, `/vc98/atl/`, `/vc98/mfc/`, `/vc98/include/` | Library |
 | any other path | Own |
 | no path, `knownLibraryFunction` | Library |
 | no path, name starts with `std::` or `_RTC_` | Library |
