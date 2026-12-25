@@ -30,6 +30,9 @@ internal static class TestAssembly
         /// <summary>The path of the PDB file; null for a program that was built without one.</summary>
         public string? Pdb { get; init; }
 
+        /// <summary>The entries of the debug directory as they are, in place of <see cref="Pdb"/>.</summary>
+        public IReadOnlyList<(DebugDirectoryEntryType Type, byte[] Data)> DebugEntries { get; init; } = [];
+
         /// <summary>The value of its DebuggableAttribute; null for a program without one.</summary>
         public int? DebuggingModes { get; init; }
 
@@ -81,6 +84,8 @@ internal static class TestAssembly
         DebugDirectoryBuilder? debug = null;
         if (build.Pdb is not null)
             (debug = new DebugDirectoryBuilder()).AddCodeViewEntry(build.Pdb, new BlobContentId(new Guid(4, 5, 6, new byte[8]), 7), 0);
+        foreach (var (kind, data) in build.DebugEntries)
+            (debug ??= new DebugDirectoryBuilder()).AddEntry(kind, 0, 0, data, (blob, bytes) => blob.WriteBytes(bytes));
         var header = new PEHeaderBuilder(build.Machine, imageCharacteristics: Characteristics.ExecutableImage);
         var image = new BlobBuilder();
         new ManagedPEBuilder(header, new MetadataRootBuilder(metadata), new BlobBuilder(), debugDirectoryBuilder: debug, entryPoint: main, flags: build.Flags).Serialize(image);

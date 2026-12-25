@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
+using System.Text;
 using Prybar.Core.Models;
 
 namespace Prybar.Native;
@@ -18,7 +19,9 @@ public static class DebugFiles
     internal const long MaxBytes = 2L * 1024 * 1024 * 1024;
     private const int HashDigits = 12;
     private const int MaxNameLength = 200;
+    private const int MaxEntries = 64;
     private const int MaxEntryBytes = 4096;
+    private const int SignatureLength = 4;
     private const string Extension = ".pdb";
     private static readonly SearchValues<char> NotInFolders = SearchValues.Create("<>:\"|?*");
 
@@ -42,8 +45,8 @@ public static class DebugFiles
         try
         {
             using var pe = new PEReader(program, PEStreamOptions.LeaveOpen);
-            return pe.ReadDebugDirectory().FirstOrDefault(e => e.Type == DebugDirectoryEntryType.CodeView) is { Type: DebugDirectoryEntryType.CodeView, DataSize: <= MaxEntryBytes } entry
-                ? pe.ReadCodeViewDebugDirectoryData(entry).Path : null;
+            return pe.ReadDebugDirectory().Take(MaxEntries).Where(e => e.Type == DebugDirectoryEntryType.CodeView)
+                .Select(e => PathOf(pe, program, e)).FirstOrDefault(path => !string.IsNullOrEmpty(path));
         }
 #pragma warning disable CA1031 // The reader throws many kinds of errors for damaged files.
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -51,6 +54,42 @@ public static class DebugFiles
         {
             return null;
         }
+    }
+
+    /// <summary>Null for an entry that is damaged or has another form, such as NB09 and NB11, which name no debug file.</summary>
+    private static string? PathOf(PEReader pe, Stream program, DebugDirectoryEntry entry)
+    {
+        long start = (uint)entry.DataPointer, size = (uint)entry.DataSize;
+        if (size is < SignatureLength or > MaxEntryBytes || start + size > program.Length)
+            return null;
+        var data = new byte[size];
+        program.Position = start;
+        program.ReadExactly(data);
+        if (data.AsSpan().StartsWith("NB10"u8))
+            return OldPathOf(data);
+        try
+        {
+            return data.AsSpan().StartsWith("RSDS"u8) ? pe.ReadCodeViewDebugDirectoryData(entry).Path : null;
+        }
+        catch (BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The entry of linkers before Visual C++ 7: signature, offset, time stamp and age with four bytes each, then the path
+    /// in the code page of the computer that built the program. That is not known, so every character outside ASCII
+    /// becomes a question mark, with which neither a name nor a folder is used.
+    /// </summary>
+    private static string? OldPathOf(ReadOnlySpan<byte> entry)
+    {
+        const int PathStart = 16;
+        if (entry.Length <= PathStart)
+            return null;
+        var path = entry[PathStart..];
+        var end = path.IndexOf((byte)0);
+        return Encoding.ASCII.GetString(end < 0 ? path : path[..end]);
     }
 
     /// <summary>The last part of a recorded path; null when it is not a plain name of a PDB file.</summary>

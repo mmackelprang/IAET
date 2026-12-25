@@ -165,6 +165,82 @@ public sealed class DebugFilesTests : IDisposable
     }
 
     [Fact]
+    public void Old_entry_of_Visual_Cpp_6_names_a_debug_file()
+    {
+        var recorded = Write("drive-c/build/shop/Shop.pdb", "x");
+        var program = WithEntries((DebugDirectoryEntryType.CodeView, Nb10(Recorded + "\0rest")));
+
+        DebugFiles.RecordedPath(program).Should().Be(Recorded);
+        Find(program, Empty())!.FullName.Should().Be(recorded);
+        DebugFiles.RecordedPath(WithEntries((DebugDirectoryEntryType.CodeView, Nb10("a.pdb")))).Should().Be("a.pdb", "the entry can end without a terminator");
+    }
+
+    [Fact]
+    public void Old_path_with_other_characters_is_only_used_for_its_name()
+    {
+        // The code page of the computer that built the program is not known.
+        Write("drive-c/b\u00FCro/Shop.pdb", "x");
+        var program = WithEntries((DebugDirectoryEntryType.CodeView, Nb10("C:\\b\u00FCro\\Shop.pdb\0")));
+        var beside = Write("other/Shop.pdb", "x");
+
+        Find(program, Empty()).Should().BeNull();
+        Find(program, Path.Combine(_dir, "other"))!.FullName.Should().Be(beside);
+        DebugFiles.NameOf(DebugFiles.RecordedPath(WithEntries((DebugDirectoryEntryType.CodeView, Nb10("C:\\x\\B\u00FCro.pdb\0"))))).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("NB09")]
+    [InlineData("NB11")]
+    [InlineData("XXXX")]
+    public async Task Entry_that_names_no_debug_file_counts_as_none(string signature)
+    {
+        ArgumentNullException.ThrowIfNull(signature);
+        var entry = Nb10("C:\\x\\Shop.pdb\0");
+        System.Text.Encoding.ASCII.GetBytes(signature).CopyTo(entry, 0);
+        using var ghidra = new FakeGhidra(succeeds: true);
+
+        (await AnalyzeAsync(WithEntries((DebugDirectoryEntryType.CodeView, entry)), ghidra, null)).DebugFile!.State.Should().Be(DebugFileState.NotRecorded);
+    }
+
+    [Fact]
+    public void Entries_that_cannot_be_used_are_skipped()
+    {
+        byte[][] unusable = [[1], Nb10(string.Empty), Nb10("\0x"), [.. "NB09"u8, .. new byte[20]], [.. "RSDS"u8, 1], new byte[5000]];
+        var good = Nb10(Recorded + "\0");
+
+        foreach (var bad in unusable)
+        {
+            DebugFiles.RecordedPath(WithEntries((DebugDirectoryEntryType.CodeView, bad))).Should().BeNull();
+            DebugFiles.RecordedPath(WithEntries((DebugDirectoryEntryType.CodeView, bad), (DebugDirectoryEntryType.CodeView, good))).Should().Be(Recorded);
+        }
+        const DebugDirectoryEntryType misc = (DebugDirectoryEntryType)4;
+        DebugFiles.RecordedPath(WithEntries((misc, good), (DebugDirectoryEntryType.CodeView, good))).Should().Be(Recorded);
+        DebugFiles.RecordedPath(WithEntries((misc, good))).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(uint.MaxValue, null)]
+    [InlineData(0x7FFF_FFF0u, null)]
+    [InlineData(null, uint.MaxValue)]
+    [InlineData(null, 0x7FFF_FFF0u)]
+    [InlineData(null, 0u)]
+    [InlineData(uint.MaxValue, 40u)]
+    public void Old_entry_outside_the_file_is_not_read(uint? position, uint? size)
+    {
+        var program = WithEntries((DebugDirectoryEntryType.CodeView, Nb10(Recorded + "\0")));
+        var image = File.ReadAllBytes(program);
+        int entry;
+        using (var pe = new PEReader(new MemoryStream(image)))
+            pe.PEHeaders.TryGetDirectoryOffset(pe.PEHeaders.PEHeader!.DebugTableDirectory, out entry).Should().BeTrue();
+        if (size is { } s)
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 16), s);
+        if (position is { } p)
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(entry + 24), p);
+
+        DebugFiles.RecordedPath(Write("app/changed.exe", image)).Should().BeNull();
+    }
+
+    [Fact]
     public void Link_in_the_recorded_folder_is_not_followed()
     {
         Write("elsewhere/shop/Shop.pdb", "x");
@@ -640,10 +716,18 @@ public sealed class DebugFilesTests : IDisposable
     /// <summary>A program in the folder app, with the path of its debug file as the linker writes it.</summary>
     private string Program(string? recorded, string name = "shop.exe", Machine machine = Machine.I386) => Write("app/" + name, NativePe(recorded, machine));
 
+    private string WithEntries(params (DebugDirectoryEntryType Type, byte[] Data)[] entries) =>
+        Write("app/shop.exe", NativePe(new TestAssembly.Build { DebugEntries = entries }));
+
+    /// <summary>The entry that linkers wrote before Visual C++ 7: signature, offset, time stamp, age and the path in the code page of the computer.</summary>
+    private static byte[] Nb10(string path) => [.. "NB10"u8, 0, 0, 0, 0, 1, 2, 3, 4, 1, 0, 0, 0, .. System.Text.Encoding.Latin1.GetBytes(path)];
+
+    private static byte[] NativePe(string? recorded, Machine machine = Machine.I386) => NativePe(new TestAssembly.Build { Machine = machine, Pdb = recorded });
+
     /// <summary>A .NET program without the header that makes it one: the rest is an ordinary program with a code section.</summary>
-    private static byte[] NativePe(string? recorded, Machine machine = Machine.I386)
+    private static byte[] NativePe(TestAssembly.Build build)
     {
-        var image = TestAssembly.CreateProgram("Shop", "Shop", "Program", new TestAssembly.Build { Machine = machine, Pdb = recorded });
+        var image = TestAssembly.CreateProgram("Shop", "Shop", "Program", build);
         using var pe = new PEReader(new MemoryStream(image));
         var headers = pe.PEHeaders;
         var directories = headers.PEHeaderStartOffset + (headers.PEHeader!.Magic == PEMagic.PE32 ? 96 : 112);
