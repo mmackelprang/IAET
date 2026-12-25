@@ -349,6 +349,8 @@ internal sealed class EngineRun(
                 limitations.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions).");
             if (!options.Decompile)
                 limitations.Add(NoPseudocode);
+            else if (Functions.All(f => f.Pseudocode is null))
+                limitations.Add("Ghidra exported no pseudocode for any function.");
         }
         else
         {
@@ -356,7 +358,7 @@ internal sealed class EngineRun(
             AddUnknown("ghidra-failed", $"Ghidra could not analyze {_fileName}: {ghidra.Error}", "ghidra",
                 format == BinaryFormat.Unknown
                     ? FailureAction(null, string.Empty, string.Empty)
-                    : "Check the log excerpt in native/work, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
+                    : $"Read {GhidraHeadlessRunner.LogFileName} in native/work/work/{sha[..12]} when it exists, try `--language <ghidra language id>` (e.g. ARM:LE:32:v8), or raise `--ghidra-timeout <minutes>`.");
         }
     }
 
@@ -386,24 +388,24 @@ internal sealed class EngineRun(
         };
         var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, runOptions.ParameterKey());
 
-        if (options.UseCache && cache.TryGet(key, out var cached))
+        if (options.UseCache)
         {
             try
             {
-                return new GhidraOutcome(GhidraExportParser.Parse(cached), FromCache: true, null);
+                if (cache.TryGet(key, out var cached))
+                    return new GhidraOutcome(GhidraExportParser.Parse(cached), FromCache: true, null);
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {
-                // Corrupt cache entry — fall through and regenerate.
+                // Corrupt, or another run is writing it — fall through and regenerate.
             }
         }
 
         var runner = new GhidraHeadlessRunner(launcher);
         var result = await runner.RunAsync(binaryPath, Path.Combine(_workDir, "work", sha[..12]), runOptions, ct).ConfigureAwait(false);
-        if (!result.Success)
+        if (!result.Success || result.ExportJson is not { } json)
             return new GhidraOutcome(null, false, result.ErrorMessage ?? "unknown error");
 
-        var json = await File.ReadAllTextAsync(result.OutputJsonPath, ct).ConfigureAwait(false);
         GhidraExport export;
         try
         {
@@ -415,7 +417,16 @@ internal sealed class EngineRun(
         }
 
         if (options.UseCache)
-            await cache.PutAsync(key, json, ct).ConfigureAwait(false);
+        {
+            try
+            {
+                await cache.PutAsync(key, json, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Another run uses the same entry, or it cannot be stored. This run already has its result.
+            }
+        }
         return new GhidraOutcome(export, false, null);
     }
 }

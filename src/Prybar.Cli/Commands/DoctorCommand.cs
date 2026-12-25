@@ -78,7 +78,7 @@ internal static class DoctorCommand
                 Optional = false,
             },
             await ProbeAsync("java", ["apk decompile (jadx)", "native analyze --decompile (Ghidra)"], "java", "-version",
-                "Install a JDK 21+ (https://adoptium.net). jadx needs 11+, Ghidra needs 21+.", ct).ConfigureAwait(false),
+                "Install a JDK (https://adoptium.net). jadx needs 11+, Ghidra 12.1 needs 21+, Ghidra 12.2 needs 25+.", ct).ConfigureAwait(false),
             await ProbeAsync("jadx", ["apk decompile", "apk analyze", "apk ble"], "jadx", "--version",
                 "Install jadx from https://github.com/skylot/jadx/releases and put it on PATH, or pass --jadx-path.", ct).ConfigureAwait(false),
             await ProbeAsync("apktool", ["apk resources fallback (manifest, res/)"], "apktool", "--version",

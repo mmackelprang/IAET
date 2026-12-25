@@ -43,7 +43,7 @@ public sealed record NativeAnalysisOptions
     public bool UseCache { get; init; } = true;
     public int MinStringLength { get; init; } = 5;
 
-    /// <summary>Scratch directory for Ghidra projects and exports (defaults to <c>&lt;project&gt;/native/work</c>).</summary>
+    /// <summary>Directory for caches, engine stores and logs (defaults to <c>&lt;project&gt;/native/work</c>).</summary>
     public string? WorkDirectory { get; init; }
 
     /// <summary>Ghidra language id override (e.g. <c>ARM:LE:32:v8</c>) when auto-detection picks the wrong processor.</summary>
