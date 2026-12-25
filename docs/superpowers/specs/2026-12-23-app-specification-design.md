@@ -139,10 +139,12 @@ example runs. The specification lists them as missing and asks the owner for the
    answers, both agents, and plain-language tests. Trial on a program whose original source is known.
 2. **Native programs** (C and C++): see below.
 3. **Compare** two specifications.
-4. **Recordings by the owner:** a checklist per test. The owner runs the application; Prybar takes in console output,
+4. **Rebuild checklist:** which requirements of the old application the new one already meets, see below. Added by the
+   owner on 2026-12-25.
+5. **Recordings by the owner:** a checklist per test. The owner runs the application; Prybar takes in console output,
    exit code, files before and after, database rows before and after, and screenshots. Inferred expectations become
    observed ones, or are corrected. Recordings can hold personal data, so they stay in the project like captures.
-5. **Screens and flows** for programs with windows, then websites, then Android.
+6. **Screens and flows** for programs with windows, then websites, then Android.
 
 Each step is a pull request of its own, usable without the next one.
 
@@ -164,6 +166,28 @@ The specification additionally needs the external interfaces that native code re
 messages sent through them. Facts from partial pseudocode have low confidence and say
 so. Where the order of the parts of a message cannot be established from the code, that is a question or a recording,
 not a requirement. Whether Ghidra gives better code for such programs is tested before this step is planned.
+
+## Rebuild checklist
+
+For an owner who replaces an old application. It starts from the specification of the old application and shows, for
+each requirement, how far the new one is. A requirement is only **done** when all of this holds:
+
+- it is named where the new application implements it
+- its tests cover normal, invalid and damaged input, or a reason says why one of these does not apply
+- all of these tests passed on the build that is checked, named by its SHA-256
+- no question about it is open, and nothing found contradicts it
+
+Otherwise it is **open**, and the checklist names what is missing. The owner's decision counts: **drop** needs no
+implementation, **change** needs the wanted behaviour and tests for it, and **undecided** stays open. A new build makes
+the passed tests of the old build outdated, so its requirements are open again until the tests are repeated.
+
+Prybar starts neither application. The owner, or a test run of the new project, supplies the results. Until step 5 the
+expected results of the old application come from its code or from the owner; the checklist shows which of them were
+never seen running. The number of requirements that are done is always shown with the total and the number of open
+questions, because a requirement that nobody found cannot be on the list.
+
+The commands, the file format of test results and how requirements are matched to the new application are designed
+before this step is planned, after step 3 has shown how well two specifications can be matched.
 
 ## How we know that it works
 
