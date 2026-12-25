@@ -1,7 +1,7 @@
 namespace Prybar.Native;
 
 /// <summary>
-/// Temporary folder of one zword run. A lock file stays open while the run lives, so a later run can tell folders
+/// Temporary folder of one run of zword, or of one debug file while it is copied into the project. A lock file stays open while the run lives, so a later run can tell folders
 /// left by a killed process from those still in use, and removes only the former.
 /// </summary>
 internal sealed class RunDirectory : IDisposable

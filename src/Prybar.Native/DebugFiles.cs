@@ -26,6 +26,9 @@ public static class DebugFiles
 
     /// <summary>An empty file beside a copy that Ghidra has loaded. The name cannot be that of a debug file.</summary>
     private const string Marker = "loaded";
+
+    /// <summary>Every .NET program with a starter names one of these. They stay with Microsoft, so nobody can look for them.</summary>
+    private static readonly string[] OfDotNetStarters = ["apphost.pdb", "singlefilehost.pdb"];
     private static readonly SearchValues<char> NotInFolders = SearchValues.Create("<>:\"|?*");
 
     /// <summary>The path that the linker wrote into the program (CodeView entry); null when there is none or it is damaged.</summary>
@@ -95,7 +98,7 @@ public static class DebugFiles
         return Encoding.ASCII.GetString(end < 0 ? path : path[..end]);
     }
 
-    /// <summary>The last part of a recorded path; null when it is not a plain name of a PDB file.</summary>
+    /// <summary>The last part of a recorded path; null when it is not a plain name of a PDB file that a user can have.</summary>
     internal static string? NameOf(string? recordedPath)
     {
         if (recordedPath is null)
@@ -105,6 +108,7 @@ public static class DebugFiles
             && name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
             && name.All(c => char.IsLetterOrDigit(c) || " ._-+".Contains(c, StringComparison.Ordinal))
             && !AppInventoryScanner.IsDeviceName(name)
+            && !OfDotNetStarters.Contains(name, StringComparer.OrdinalIgnoreCase)
             ? name : null;
     }
 
@@ -114,7 +118,7 @@ public static class DebugFiles
     /// </summary>
     /// <param name="programPath">The program, or a copy of it.</param>
     /// <param name="sourceFolder">The folder the program came from; null for the one it is in.</param>
-    public static FileInfo? Find(string programPath, string? sourceFolder) => Find(programPath, sourceFolder, FixedDrive);
+    internal static FileInfo? Find(string programPath, string? sourceFolder) => Find(programPath, sourceFolder, FixedDrive);
 
     /// <param name="programPath">The program.</param>
     /// <param name="sourceFolder">The folder it came from.</param>
@@ -183,7 +187,7 @@ public static class DebugFiles
     /// not need the original. Another file of that name has another folder, so it never replaces this one. Returns the
     /// copy, or null when that was not possible.
     /// </summary>
-    public static async Task<string?> CopyIntoProjectAsync(FileInfo pdb, string programSha256, string nativeDirectory, CancellationToken ct = default)
+    internal static async Task<string?> CopyIntoProjectAsync(FileInfo pdb, string programSha256, string nativeDirectory, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pdb);
         ArgumentNullException.ThrowIfNull(programSha256);
@@ -422,6 +426,10 @@ public sealed record ProvidedDebugFile(string Path)
 /// <param name="Problem">Why a file that was found cannot be used, as the end of a sentence.</param>
 internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha256, string? Problem)
 {
+    // These two starts are stored in knowledge and compared later; do not reword.
+    internal const string NoteStart = "The debug file ";
+    internal const string NotFoundStart = "The program names a debug file (";
+
     /// <summary>Returns null when the program names none, or none with a plain name.</summary>
     public static async Task<RecordedDebugFile?> ReadAsync(byte[] program, string? path, CancellationToken ct, long maxBytes = DebugFiles.MaxBytes)
     {
@@ -433,12 +441,23 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
         try
         {
             var sha = await DebugFiles.HashAsync(path, maxBytes, ct).ConfigureAwait(false);
-            return new RecordedDebugFile(name, path, sha, sha is null ? "is larger than 2 GB" : null);
+            return new RecordedDebugFile(name, path, sha, sha is null ? "is larger than 2 GB"
+                : await IsOfDotNetAsync(path, ct).ConfigureAwait(false) ? "is a debug file of .NET, which Ghidra cannot read," : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new RecordedDebugFile(name, path, null, null).Unreadable();
         }
+    }
+
+    /// <summary>A portable PDB, which has nothing but the name in common with those of Windows programs.</summary>
+    private static async Task<bool> IsOfDotNetAsync(string path, CancellationToken ct)
+    {
+        var start = new byte[4];
+        var file = File.OpenRead(path);
+        await using (file.ConfigureAwait(false))
+            await file.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+        return start.AsSpan().SequenceEqual("BSJB"u8);
     }
 
     /// <summary>The file, when it can be given to Ghidra.</summary>
@@ -469,9 +488,9 @@ internal sealed record RecordedDebugFile(string Name, string? Path, string? Sha2
     /// <param name="loaded">As for <see cref="InfoFor"/>.</param>
     public string? NoteFor(bool? loaded) => StateFor(loaded) switch
     {
-        DebugFileState.NotFound => $"The program names a debug file ({Name}) that was not found; function names are made up by the engine.",
-        DebugFileState.Refused => $"The debug file {Name} could not be loaded by Ghidra, because it belongs to another build or is damaged, and was not used.",
-        DebugFileState.NotUsed when Problem is not null => $"The debug file {Name} {Problem} and was not used.",
+        DebugFileState.NotFound => $"{NotFoundStart}{Name}) that was not found; function names are made up by the engine.",
+        DebugFileState.Refused => $"{NoteStart}{Name} could not be loaded by Ghidra, because it belongs to another build or is damaged, and was not used.",
+        DebugFileState.NotUsed when Problem is not null => $"{NoteStart}{Name} {Problem} and was not used.",
         _ => null,
     };
 }

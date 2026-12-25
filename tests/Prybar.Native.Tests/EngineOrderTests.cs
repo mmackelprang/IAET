@@ -132,6 +132,26 @@ public sealed class EngineOrderTests : IDisposable
         info.Unknowns.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(NativeEngine.Ghidra, "Pe import and export tables were not read (--engine ghidra does not use zword; run once without --engine to read them), so empty lists do not mean there are none.")]
+    [InlineData(NativeEngine.None, "Pe import and export tables were not read (this needs zword), so empty lists do not mean there are none.")]
+    public async Task Missing_tables_name_the_reason(NativeEngine engine, string expected) =>
+        (await AnalyzeAsync(X64, Zword(), await SeedGhidraAsync(), o => o with { Engine = engine })).Limitations.Should().Contain(expected);
+
+    [Fact]
+    public async Task X64_program_has_tables_and_functions_of_Ghidra_when_zword_ran_first()
+    {
+        var launcher = await SeedGhidraAsync();
+        var first = await AnalyzeAsync(X64, Zword(), launcher);
+
+        var info = EarlierResults.Keep(first, await AnalyzeAsync(X64, Zword(), launcher, o => o with { Engine = NativeEngine.Ghidra }));
+
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("ghidra");
+        info.Imports.Should().NotBeEmpty();
+        info.Exports.Should().NotBeEmpty();
+        info.Limitations.Should().NotContain(l => l.Contains("tables were not read"));
+    }
+
     [Fact]
     public async Task Tables_are_kept_when_both_engines_fail()
     {

@@ -782,7 +782,7 @@ public sealed class DebugFilesTests : IDisposable
         foreach (var kept in new[] { once, EarlierResults.Keep(once, second) })
         {
             kept.Functions.Should().BeSameAs(first.Functions);
-            kept.DebugFile.Should().Be(first.DebugFile);
+            kept.DebugFile.Should().Be(!usedDebugFile && usesDebugFile ? second.DebugFile! with { State = DebugFileState.NotUsed } : first.DebugFile);
             kept.Evidence.Count(e => e.Provider == "ghidra").Should().Be(1);
             kept.Limitations.Should().NotContain(TimedOut, "it is not true for the functions that stay").And.OnlyHaveUniqueItems();
             kept.Limitations.Should().ContainSingle(l => l.Contains(MoreTime)).Which.Should().StartWith("Functions (1, by ghidra) are from an earlier run").And.Contain("time limit");
@@ -996,6 +996,71 @@ public sealed class DebugFilesTests : IDisposable
         ghidra.FilesBesideProgram().Should().NotContain("Shop.pdb");
     }
 
+    [Fact]
+    public async Task Debug_file_of_DotNet_is_not_given_to_Ghidra()
+    {
+        const string note = "The debug file Shop.pdb is a debug file of .NET, which Ghidra cannot read, and was not used.";
+        var program = Program(Recorded);
+        var debug = Write("app/Shop.pdb", "BSJB and more");
+        using var ghidra = new FakeGhidra(succeeds: true);
+
+        var info = await AnalyzeAsync(program, ghidra, debug);
+        var byZword = await AnalyzeAsync(program, ghidra, debug, NativeEngine.Zword);
+
+        ghidra.FilesBesideProgram().Should().NotContain("Shop.pdb");
+        foreach (var one in new[] { info, byZword })
+        {
+            one.DebugFile!.State.Should().Be(DebugFileState.NotUsed);
+            one.Limitations.Should().ContainSingle(l => l == note);
+            NativeBinaryAnalyzer.OnlyGhidraCouldUseDebugFile(one).Should().BeFalse();
+        }
+    }
+
+    [Theory]
+    [InlineData(@"D:\a\_work\1\s\apphost.pdb")]
+    [InlineData(@"D:\a\_work\1\s\singlefilehost.pdb")]
+    [InlineData("AppHost.PDB")]
+    public async Task Starter_of_a_DotNet_program_names_no_debug_file(string recorded)
+    {
+        var program = Program(recorded);
+        using var ghidra = new FakeGhidra(succeeds: true);
+
+        var info = await AnalyzeAsync(program, ghidra, await ProvideAsync(program));
+
+        info.DebugFile.Should().Be(new DebugFileInfo(string.Empty, DebugFileState.NotRecorded, null));
+        info.Limitations.Should().NotContain(l => l.Contains("debug file"));
+    }
+
+    [Theory]
+    [InlineData("fail", null)]
+    [InlineData("time", null)]
+    [InlineData("dotnet", "The debug file Shop.pdb is a debug file of .NET, which Ghidra cannot read, and was not used.")]
+    public async Task Debug_file_that_was_found_later_is_not_called_missing(string how, string? note)
+    {
+        var program = Program(Recorded);
+        using var works = new FakeGhidra(succeeds: true);
+        using var broken = new FakeGhidra(succeeds: false);
+        using var stopped = new FakeGhidra(succeeds: true, loadsDebugFile: true, timesOut: true);
+        var first = await AnalyzeAsync(program, works, (string?)null, NativeEngine.Auto);
+        var debug = Write("app/Shop.pdb", how == "dotnet" ? "BSJB" : "x");
+        var second = await AnalyzeAsync(program, how == "time" ? stopped : broken, debug, NativeEngine.Auto, useCache: false);
+        first.Limitations.Should().Contain(NotFound);
+
+        var once = EarlierResults.Keep(first, EarlierResults.Keep(first, second));
+
+        foreach (var kept in new[] { once, EarlierResults.Keep(once, second) })
+        {
+            kept.Functions.Should().BeSameAs(first.Functions);
+            kept.DebugFile!.State.Should().Be(DebugFileState.NotUsed);
+            kept.DebugFile.Sha256.Should().NotBeNull();
+            kept.Limitations.Should().NotContain(NotFound).And.OnlyHaveUniqueItems()
+                .And.ContainSingle(l => l == "The debug file Shop.pdb was found since. These functions were made without it.");
+            kept.Evidence.SelectMany(e => e.Limitations).Should().NotContain(NotFound);
+            if (note is not null)
+                kept.Limitations.Should().ContainSingle(l => l == note);
+        }
+    }
+
     [Theory]
     [InlineData(NativeEngine.Zword, true)]
     [InlineData(NativeEngine.Auto, false)]
@@ -1032,8 +1097,8 @@ public sealed class DebugFilesTests : IDisposable
         var kept = EarlierResults.Keep(first, EarlierResults.Keep(first, failed));
 
         NativeBinaryAnalyzer.FunctionEngine(kept).Should().Be("ghidra");
-        kept.DebugFile.Should().Be(first.DebugFile);
-        kept.Limitations.Count(l => l == NotFound).Should().Be(wasFoundFirst ? 0 : 1);
+        kept.DebugFile.Should().Be(wasFoundFirst ? first.DebugFile : failed.DebugFile);
+        kept.Limitations.Should().NotContain(NotFound);
         EarlierResults.Keep(first with { DebugFile = null }, failed).DebugFile.Should().Be(failed.DebugFile, "knowledge written before does not say");
     }
 

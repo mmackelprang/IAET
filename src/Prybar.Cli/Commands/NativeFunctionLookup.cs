@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text;
 using Prybar.Core.Models;
 using Prybar.Core.Utilities;
@@ -146,16 +145,14 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
     private const int MaxStubs = 5;
     private const int MaxNameInList = 160;
 
-    /// <summary>Characters that a shell reads inside double quotes, or that end them.</summary>
-    private static readonly SearchValues<char> NotInQuotes = SearchValues.Create("\"'$`%!\\");
-
     /// <summary>
-    /// The user copies this into a shell, and the file name is from an unknown program. Empty when no quoting makes the
-    /// name safe in every shell, or when it is not shown as it is.
+    /// The user copies this into a shell, and the file name is from an unknown program. Only characters that are known to
+    /// be harmless in double quotes are used: PowerShell, for one, also ends them at a typographic quote. Empty for any
+    /// other name, and when the name is not shown as it is.
     /// </summary>
     private static string BinaryArgument(string file, string shown)
     {
-        if (file != shown || TerminalText.Escape(file) != file || file.StartsWith('-') || file.AsSpan().ContainsAny(NotInQuotes))
+        if (file != shown || file.StartsWith('-') || !file.All(c => char.IsLetterOrDigit(c) || " ._-()+,&;".Contains(c, StringComparison.Ordinal)))
             return string.Empty;
         return file.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') ? $" --binary {file}" : $" --binary \"{file}\"";
     }

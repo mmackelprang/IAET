@@ -78,6 +78,7 @@ public static class NativeBinaryAnalyzer
     /// <summary>The limitation of a file for which no engine is needed. It states what was checked, not more.</summary>
     public const string NoCode = "No section or segment of this file is marked as code and it has no entry point, so there are no functions to recover. Code inside resources or data was not looked for.";
 
+    // Part of a text that is stored in knowledge and compared later; do not reword. The CLI looks for it too.
     internal const string TablesNotRead = "import and export tables were not read";
 
     private static readonly string[] PreferredAbiOrder = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86", "armeabi"];
@@ -218,7 +219,7 @@ public static class NativeBinaryAnalyzer
         // ElfReader stays the source for ELF; zword reads the PE and Mach-O tables.
         var tables = run.Tables;
         if (tables is null && detection.Format is BinaryFormat.Pe or BinaryFormat.MachO or BinaryFormat.MachOFat)
-            limitations.Add($"{detection.Format} {TablesNotRead} (this needs zword), so empty lists do not mean there are none.");
+            limitations.Add($"{detection.Format} {TablesNotRead} ({(options.Engine == NativeEngine.Ghidra ? "--engine ghidra does not use zword; run once without --engine to read them" : "this needs zword")}), so empty lists do not mean there are none.");
         var exports = elf?.Exports ?? tables?.Exports ?? [];
         var jni = NativeArtifactExtractor.ExtractJniBindings(exports);
 
@@ -302,7 +303,7 @@ public static class NativeBinaryAnalyzer
     {
         ArgumentNullException.ThrowIfNull(binary);
         return binary.DebugFile?.State == DebugFileState.NotUsed && FunctionEngine(binary) != "ghidra"
-            && !binary.Limitations.Any(l => l.StartsWith("The debug file ", StringComparison.Ordinal));
+            && !binary.Limitations.Any(l => l.StartsWith(RecordedDebugFile.NoteStart, StringComparison.Ordinal));
     }
 
     /// <summary>Whether the last run tried Ghidra without success. Advice to use Ghidra would then lead nowhere.</summary>
@@ -336,7 +337,7 @@ public static class NativeBinaryAnalyzer
         }
         if (binary.Limitations.Any(l => l.StartsWith(ElfFailed, StringComparison.Ordinal)))
             return "its structure could not be read";
-        return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith("zword run failed", StringComparison.Ordinal) || l.StartsWith("Ghidra run failed", StringComparison.Ordinal))
+        return binary.Functions.Count == 0 && binary.Limitations.Any(l => l.StartsWith(EngineRun.ZwordRunFailed, StringComparison.Ordinal) || l.StartsWith(EngineRun.GhidraRunFailed, StringComparison.Ordinal))
             ? "the decompiler failed on it" : null;
     }
 

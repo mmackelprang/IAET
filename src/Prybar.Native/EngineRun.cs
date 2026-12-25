@@ -24,7 +24,10 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
+
+    // These texts are stored in knowledge and compared later; do not reword.
     internal const string GhidraRunFailed = "Ghidra run failed: ";
+    internal const string ZwordRunFailed = "zword run failed: ";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     /// <summary>See <see cref="AnalysisSeconds"/>: up to half an hour, the option does not change the time for the analysis.</summary>
@@ -108,7 +111,7 @@ internal sealed class EngineRun(
             if (error is not null && !_foundNothing)
             {
                 _outcome = EngineOutcome.Failed;
-                AddGap($"zword run failed: {error}", $"zword run failed: {error}");
+                AddGap(ZwordRunFailed + error, ZwordRunFailed + error);
             }
             AddGap(NativeBinaryAnalyzer.NoCode, NativeBinaryAnalyzer.NoCode);
             return;
@@ -144,7 +147,7 @@ internal sealed class EngineRun(
                 }
                 return;
             }
-            AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
+            AddGap(ZwordRunFailed + zwordError, ZwordRunFailed + zwordError);
         }
 
         if (selection.GhidraLauncher is not null)
@@ -210,7 +213,7 @@ internal sealed class EngineRun(
                 return;
             }
             if (zwordError is not null)
-                AddGap($"zword run failed: {zwordError}", $"zword run failed: {zwordError}");
+                AddGap(ZwordRunFailed + zwordError, ZwordRunFailed + zwordError);
             AddGhidraUnknown(ghidraError);
         }
     }

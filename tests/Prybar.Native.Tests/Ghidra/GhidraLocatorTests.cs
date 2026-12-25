@@ -56,6 +56,28 @@ public sealed class GhidraLocatorTests : IDisposable
         GhidraLocator.FindAnalyzeHeadless(explicitPath: "/nope/ghidra", getEnv: _ => null, pathVariable: string.Empty).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("11.2.1", false)]
+    [InlineData("9.2", false)]
+    [InlineData("11.3", true)]
+    [InlineData("11.10", true)]
+    [InlineData("12.1.4", true)]
+    [InlineData("12.2_DEV", true)]
+    [InlineData("", true)]
+    public async Task Doctor_names_a_Ghidra_that_is_too_old(string version, bool works)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "Ghidra"));
+        await File.WriteAllTextAsync(Path.Combine(_root, "Ghidra", "application.properties"), $"application.version={version}\napplication.java.min=21\n");
+
+        var health = await new GhidraToolProvider().CheckAsync(GhidraLocator.ResolveLauncher(_root), default);
+
+        health.Available.Should().Be(works);
+        if (works)
+            health.Message.Should().StartWith("Headless analyzer available; it needs JDK 21");
+        else
+            health.Message.Should().Be($"This is Ghidra {version}, which is too old: Prybar needs version 11.3 or later.");
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

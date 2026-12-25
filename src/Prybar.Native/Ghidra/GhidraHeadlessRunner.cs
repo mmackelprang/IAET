@@ -68,6 +68,9 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     public const string ScriptVersion = "3";
     public const string LogFileName = "ghidra.log";
     public const string DebugFileLogName = "ghidra-with-debug-file.log";
+
+    /// <summary>The first version with the source file map, which the script needs to compile.</summary>
+    internal const string MinVersion = "11.3";
     private const string TooOld = "package ghidra.program.model.sourcemap does not exist";
     private const string TimedOut = "Analysis timed out at ";
     private const int MaxReasonChars = 300;
@@ -264,7 +267,7 @@ public sealed class GhidraHeadlessRunner(string analyzeHeadlessPath)
     internal static string Reason(string log)
     {
         if (log.Contains(TooOld, StringComparison.Ordinal))
-            return ": this Ghidra is too old, Prybar needs version 11.3 or later";
+            return $": this Ghidra is too old, Prybar needs version {MinVersion} or later";
         var lines = log.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var line = lines.FirstOrDefault(l => l.StartsWith("ERROR", StringComparison.Ordinal))
             ?? lines.FirstOrDefault(l => l.StartsWith("Exception in thread", StringComparison.Ordinal))

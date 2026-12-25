@@ -305,6 +305,12 @@ public sealed class NativeFunctionLookupTests : IDisposable
     [InlineData("a\u001bb.exe", "")]
     [InlineData("a\u202eb.exe", "")]
     [InlineData("-x.exe", "")]
+    [InlineData("a\u201d;Write-Output PWNED;\u201c.exe", "")]
+    [InlineData("a\u201c.exe", "")]
+    [InlineData("a\u201d.exe", "")]
+    [InlineData("a\u201e.exe", "")]
+    [InlineData("a\u2019b.exe", "")]
+    [InlineData("a#b.exe", "")]
     public async Task Suggested_command_is_safe_to_paste(string file, string expected)
     {
         var binary = Binary("ghidra", Named("Shop::apply", "0x401000"), Named("Orders::apply", "0x402000")) with { Path = "native/binaries/" + file };

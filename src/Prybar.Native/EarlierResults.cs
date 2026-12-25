@@ -6,13 +6,14 @@ namespace Prybar.Native;
 /// <summary>Keeps what an engine found in an earlier run when a new run of the same bytes did not find it.</summary>
 public static class EarlierResults
 {
-    private const string Marker = "From an earlier run of Prybar on the same bytes";
-    private const string FormerMarker = "From an earlier run of IAET on the same bytes";
-    private const string OtherNames = " Names in it can differ, because only one of the two runs used the debug file.";
-    private const string StoppedEarly = " In a later run Ghidra stopped its analysis at the time limit, so those functions, which can be incomplete, were not taken. " + EngineRun.MoreTime;
-    private const string CodeNote = "The pseudocode of ";
-    private const string CodeTimedOut = " Ghidra had stopped that analysis at the time limit.";
-    private const string CodeFromEarlier = " is from an earlier run on the same bytes; the last run did not ask for it.";
+    // These texts, except StoppedEarly, are stored in knowledge and compared later; do not reword.
+    internal const string Marker = "From an earlier run of Prybar on the same bytes";
+    internal const string FormerMarker = "From an earlier run of IAET on the same bytes";
+    internal const string OtherNames = " Names in it can differ, because only one of the two runs used the debug file.";
+    internal const string StoppedEarly = " In a later run Ghidra stopped its analysis at the time limit, so those functions, which can be incomplete, were not taken. " + EngineRun.MoreTime;
+    internal const string CodeNote = "The pseudocode of ";
+    internal const string CodeTimedOut = " Ghidra had stopped that analysis at the time limit.";
+    internal const string CodeFromEarlier = " is from an earlier run on the same bytes; the last run did not ask for it.";
     private static readonly string[] EngineProviders = ["zword", "ghidra"];
 
     public static NativeBinaryInfo Keep(NativeBinaryInfo? earlier, NativeBinaryInfo fresh)
@@ -39,9 +40,15 @@ public static class EarlierResults
         if (!keepFunctions && !keepTables)
             return fresh;
 
+        // Advice to look for a file that is there by now would be wrong.
+        var foundSince = keepFunctions && earlier.DebugFile?.State == DebugFileState.NotFound && fresh.DebugFile?.State is DebugFileState.Used or DebugFileState.NotUsed or DebugFileState.Refused
+            ? fresh.DebugFile : null;
+        IEnumerable<string> Current(IEnumerable<string> notes) => foundSince is null || !notes.Any(IsNotFound) ? notes
+            : [.. notes.Where(l => !IsNotFound(l)), $"{RecordedDebugFile.NoteStart}{foundSince.Name} was found since. These functions were made without it.", .. new[] { fresh.Engine?.DebugFileNote }.OfType<string>()];
+
         var kept = earlier.Evidence
             .Where(e => (keepTables && IsTables(e)) || (keepFunctions && IsFunctions(e)))
-            .Select(e => e with { Limitations = e.Limitations.Where(l => l != FormerMarker).Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
+            .Select(e => e with { Limitations = Current(e.Limitations).Where(l => l != FormerMarker).Append(Marker).Distinct(StringComparer.Ordinal).ToList() })
             .ToList();
         var gaps = keepFunctions ? fresh.Engine?.Gaps ?? [] : [];
         var limitations = fresh.Limitations
@@ -86,13 +93,15 @@ public static class EarlierResults
                 Functions = earlier.Functions,
                 FunctionTotal = earlier.FunctionTotal,
                 // It says where the names of these functions are from. Older knowledge has no such entry.
-                DebugFile = earlier.DebugFile ?? fresh.DebugFile,
+                DebugFile = foundSince is { State: DebugFileState.Used } ? foundSince with { State = DebugFileState.NotUsed } : foundSince ?? earlier.DebugFile ?? fresh.DebugFile,
                 // The question an engine failure raises is answered by the functions that were kept.
                 Unknowns = fresh.Unknowns.Where(u => u.Source != "decompiler" && !EngineProviders.Contains(u.Source, StringComparer.Ordinal)).ToList(),
             };
         }
         return result;
     }
+
+    private static bool IsNotFound(string limitation) => limitation.StartsWith(RecordedDebugFile.NotFoundStart, StringComparison.Ordinal);
 
     private static bool UsedDebugFile(NativeBinaryInfo info) => info.DebugFile?.State == DebugFileState.Used;
 
