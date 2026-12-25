@@ -116,6 +116,17 @@ public sealed class ScriptRedactionTests
     }
 
     [Theory]
+    [InlineData("""token = {a:1,b:c?"my fake9 pass":d};""", """token = {a:1,b:c?"[REDACTED]":d};""")]
+    [InlineData("""token = {a:1,"b":"my fake9 pass"};""", """token = {a:1,"b":"[REDACTED]"};""")]
+    public void An_object_of_a_secret_name_keeps_its_structure(string script, string expected) =>
+        new TrafficRedactor().RedactBody(script, "application/javascript").Should().Be(expected);
+
+    /// <summary>Copying what was found for each object shows only in long scripts.</summary>
+    [Fact]
+    public void Many_objects_take_linear_time() =>
+        LinearTime.Check(count => string.Concat(Enumerable.Repeat("token={a:\"b\"};var x=1;", count)), 100_000, text => new TrafficRedactor().RedactBody(text, "application/javascript"));
+
+    [Theory]
     [InlineData("a=\"Password: \"+k;")]
     [InlineData("`${")]
     [InlineData("=/[")]

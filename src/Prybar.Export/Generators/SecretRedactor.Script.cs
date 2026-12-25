@@ -102,7 +102,10 @@ internal static partial class SecretRedactor
             else if (script[secret.Start] != '{' || parts.At(secret.Start) is not null || TextsOfObject(script, secret.Start, parts) is not { } texts)
                 kept.Add(secret);
             else
-                (kept, isComplete) = ([.. kept, .. texts], false);
+            {
+                kept.AddRange(texts);
+                isComplete = false;
+            }
         }
         // The search goes on after what it found. So behind something wrong, each text and comment is searched on its own.
         if (!isComplete)
@@ -127,11 +130,14 @@ internal static partial class SecretRedactor
         {
             if (script[i] is '"' or '\'' or '`' && parts.At(i + 1) is { } text && text.Start == i + 1)
             {
-                // A name before a colon is no value.
+                // A name between { or , and a colon is no value. In a ? "x" : "y", both are.
+                var before = i - 1;
+                while (before > start && char.IsWhiteSpace(script[before]))
+                    before--;
                 var next = text.End + 1;
                 while (next < limit && char.IsWhiteSpace(script[next]))
                     next++;
-                if (next >= limit || script[next] != ':')
+                if (next >= limit || script[next] != ':' || script[before] is not ('{' or ','))
                     texts.Add(text);
                 i = text.End;
                 digits = 0;
