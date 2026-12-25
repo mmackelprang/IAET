@@ -281,6 +281,7 @@ public static class NativeBinaryAnalyzer
         return report with
         {
             Gaps = report.Gaps.Select(g => new EngineGap(Hide(g.Limitation), g.Reason is null ? null : Hide(g.Reason))).ToList(),
+            FunctionNotes = report.FunctionNotes.Select(Hide).ToList(),
             FullMessages = full,
         };
     }

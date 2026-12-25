@@ -11,6 +11,7 @@ namespace Prybar.Native.Tests;
 public sealed class EngineOrderTests : IDisposable
 {
     private const ushort X86 = 0x14C, X64 = 0x8664;
+    private const string NoFunctions = """{"functionCount":0,"functions":[]}""";
     private const string UsedZword = "Used zword for functions because Ghidra failed.";
     private const string GhidraIsBetter = "Ghidra gives better code for 32-bit programs";
 
@@ -101,7 +102,7 @@ public sealed class EngineOrderTests : IDisposable
     [Fact]
     public async Task Zword_steps_in_when_Ghidra_finds_no_functions()
     {
-        var info = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync("""{"functionCount":0,"functions":[]}"""));
+        var info = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync(NoFunctions));
 
         NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("zword");
         info.Limitations.Should().ContainSingle(l => l.Contains("the export has no functions")).And.Contain(UsedZword);
@@ -193,9 +194,100 @@ public sealed class EngineOrderTests : IDisposable
         Engine(byGhidra, byNone).Should().Be("ghidra");
         Engine(byZword, byNone).Should().Be("zword");
         Engine(byZword, byGhidra).Should().Be("ghidra");
-        Engine(byGhidra, byZword).Should().Be("zword");
+        Engine(byGhidra, byZword).Should().Be("ghidra", "a failure of Ghidra must not cost its better functions");
 
         static string? Engine(NativeBinaryInfo earlier, NativeBinaryInfo fresh) => NativeBinaryAnalyzer.FunctionEngine(EarlierResults.Keep(earlier, fresh));
+    }
+
+    [Theory]
+    [InlineData(false, "produced no export file")]
+    [InlineData(true, "the export has no functions")]
+    public async Task Functions_of_Ghidra_stay_when_it_fails_later(bool foundNothing, string reason)
+    {
+        using var broken = new FakeGhidra(succeeds: false);
+        const string withCode = """{"functionCount":1,"functions":[{"name":"FUN_2","entry":"0x00002000","callers":["main"],"callees":["Sleep"],"pseudocode":"void FUN_2(void) {}"}]}""";
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync(withCode, decompile: true), o => o with { Decompile = true });
+        first.Functions.Should().ContainSingle().Which.Pseudocode.Should().NotBeNull();
+        var failed = foundNothing
+            ? await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync(NoFunctions))
+            : await AnalyzeAsync(X86, Zword(), broken.Launcher);
+        failed.Functions.Should().ContainSingle().Which.Name.Should().Be("Start");
+        // Only the tables that were read now have this import.
+        failed = failed with { Imports = [.. failed.Imports, new NativeSymbol { Name = "Beep" }] };
+
+        // Results are compared with the stored ones twice in a run, and they must survive the next failure too.
+        var kept = EarlierResults.Keep(first, EarlierResults.Keep(first, failed));
+        foreach (var info in new[] { kept, EarlierResults.Keep(kept, failed) })
+        {
+            info.Functions.Should().BeEquivalentTo(first.Functions);
+            info.FunctionTotal.Should().Be(1);
+            NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("ghidra");
+            info.Providers.Should().Equal("format-detector", "strings", "zword", "ghidra");
+            info.Evidence.Where(e => e.Kind == EvidenceKind.Derivation && e.Provider is "zword" or "ghidra").Should().ContainSingle(e => e.Provider == "ghidra");
+            info.Imports.Select(i => i.Name).Should().Equal("Sleep", "Beep");
+            info.Exports.Select(e => (e.Name, e.Type)).Should().Equal([("Start", "unknown"), ("Settings", "function")], "types follow the functions that are listed");
+            info.Limitations.Should().ContainSingle(l => l.StartsWith("Functions (1, by ghidra) are from an earlier run") && l.Contains("Ghidra run failed") && l.Contains(reason))
+                .And.NotContain(l => l.Contains("zword") || l.Contains("--decompile")).And.OnlyHaveUniqueItems();
+            info.Unknowns.Should().BeEmpty();
+        }
+
+        EarlierResults.Keep(first with { Sha256 = "other" }, failed).Should().BeSameAs(failed, "the bytes changed");
+        var again = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        EarlierResults.Keep(kept, again).Functions.Select(f => f.Name).Should().Equal(["FUN_1", "Outside"], "Ghidra works again");
+    }
+
+    [Fact]
+    public async Task Functions_of_Ghidra_are_replaced_when_the_user_names_zword()
+    {
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        var named = await AnalyzeAsync(X86, Zword(), launcher: null, o => o with { Engine = NativeEngine.Zword });
+
+        NativeBinaryAnalyzer.FunctionEngine(EarlierResults.Keep(first, named)).Should().Be("zword");
+    }
+
+    [Fact]
+    public async Task Nothing_of_a_sweep_without_code_stays_next_to_the_functions_of_Ghidra()
+    {
+        using var broken = new FakeGhidra(succeeds: false);
+        var zword = Zword();
+        zword.Tsv = FakeZword.Row(0x1000, "failed", string.Empty);
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+        var failed = await AnalyzeAsync(X86, zword, broken.Launcher, o => o with { UseCache = false });
+        failed.Limitations.Should().Contain(l => l.Contains("could not be decompiled"));
+
+        EarlierResults.Keep(first, failed).Limitations.Should().NotContain(l => l.Contains("could not be decompiled") || l.Contains("zword"));
+    }
+
+    [Fact]
+    public async Task Pseudocode_that_is_lost_with_a_change_of_engine_is_mentioned()
+    {
+        const string lost = "The pseudocode of an earlier run by zword was removed";
+        var byZword = await AnalyzeAsync(X86, Zword(), launcher: null, o => o with { Decompile = true });
+        var byGhidra = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());
+
+        var changed = EarlierResults.Keep(byZword, EarlierResults.Keep(byZword, byGhidra));
+
+        NativeBinaryAnalyzer.FunctionEngine(changed).Should().Be("ghidra");
+        changed.Limitations.Should().ContainSingle(l => l.StartsWith(lost) && l.Contains("--decompile"));
+        var withoutCode = byZword with { Functions = byZword.Functions.Select(f => f with { Pseudocode = null }).ToList() };
+        EarlierResults.Keep(withoutCode, byGhidra).Limitations.Should().NotContain(l => l.StartsWith(lost), "there was none");
+        EarlierResults.Keep(changed, byGhidra).Limitations.Should().NotContain(l => l.StartsWith(lost), "that was one run ago");
+    }
+
+    [Fact]
+    public async Task DotNet_file_is_not_a_32_bit_program_for_Ghidra()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+        var image = AppInventoryTests.Pe(cli: true, pe32: true);
+        image[0x80 + 40] = 1; // entry point, so that the file counts as code
+
+        var info = await AnalyzeAsync(image, Zword(), ghidra.Launcher);
+        var withoutGhidra = await AnalyzeAsync(image, Zword(), launcher: null);
+
+        info.Architecture.Should().Be("x86");
+        WasStarted(ghidra).Should().BeFalse();
+        NativeBinaryAnalyzer.FunctionEngine(info).Should().Be("zword");
+        withoutGhidra.Limitations.Should().NotContain(l => l.Contains(GhidraIsBetter));
     }
 
     private Task<NativeBinaryInfo> AnalyzeAsync(ushort machine, FakeZword zword, string? launcher, Func<NativeAnalysisOptions, NativeAnalysisOptions>? change = null) =>
@@ -235,14 +327,14 @@ public sealed class EngineOrderTests : IDisposable
     private static bool WasStarted(FakeGhidra ghidra) => File.Exists(Path.Combine(ghidra.Root, "args.txt"));
 
     /// <summary>Puts an export for the 32-bit and the 64-bit program in the cache, so that no process is needed.</summary>
-    private async Task<string> SeedGhidraAsync(string export = """{"functionCount":1,"functions":[{"name":"FUN_1","entry":"0x00001000"},{"name":"Outside","entry":"0x00002000","isExternal":true}]}""")
+    private async Task<string> SeedGhidraAsync(string export = """{"functionCount":1,"functions":[{"name":"FUN_1","entry":"0x00001000"},{"name":"Outside","entry":"0x00002000","isExternal":true}]}""", bool decompile = false)
     {
         var launcher = Path.Combine(_dir, "analyzeHeadless");
         await File.WriteAllTextAsync(launcher, string.Empty);
         foreach (var machine in new[] { X86, X64 })
         {
             var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Program(machine)));
-            var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, new GhidraRunOptions().ParameterKey());
+            var key = NativeAnalysisCache.ComputeKey(sha, "ghidra-export", GhidraHeadlessRunner.ScriptVersion, new GhidraRunOptions { Decompile = decompile }.ParameterKey());
             await new NativeAnalysisCache(Path.Combine(_dir, "work", "cache")).PutAsync(key, export);
         }
         return launcher;

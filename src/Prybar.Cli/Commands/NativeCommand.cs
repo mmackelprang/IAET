@@ -537,10 +537,12 @@ internal static class NativeCommand
     {
         if (options.Engine == NativeEngine.None)
             return "Engine: none (static providers only)";
+        var ghidraNotFound = options is { Engine: NativeEngine.Auto, UseGhidra: true } && !string.IsNullOrWhiteSpace(options.GhidraPath) && selection.GhidraLauncher is null
+            ? $"{Environment.NewLine}Note: Ghidra was not found at '{options.GhidraPath}', so it is not used." : null;
         if (selection.Zword is null)
         {
             return selection.GhidraLauncher is null
-                ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode)."
+                ? $"Engine: none found, running static providers only (put zword on PATH{(options.UseGhidra ? " or set GHIDRA_INSTALL_DIR" : string.Empty)} for functions and pseudocode).{ghidraNotFound}"
                 : $"Engine: Ghidra ({selection.GhidraLauncher})";
         }
         var hasGhidraOptions = options.GhidraPath is not null || options.GhidraLanguageId is not null;
@@ -550,7 +552,7 @@ internal static class NativeCommand
                 + (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only to 32-bit Windows programs and to files on which zword fails. Pass --engine ghidra to use Ghidra for all files." : string.Empty);
         }
         return $"Engine: zword ({selection.Zword.ExecutablePath})"
-            + (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty);
+            + (ghidraNotFound ?? (hasGhidraOptions ? Environment.NewLine + "Note: Ghidra options apply only if zword fails. Pass --engine ghidra to use Ghidra." : string.Empty));
     }
 
     /// <param name="binaries">What is stored.</param>

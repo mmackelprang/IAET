@@ -23,11 +23,13 @@ internal sealed class EngineRun(
     List<string> limitations)
 {
     private const string AnalyzeCommand = "prybar native analyze --project <name> --decompile";
+    internal const string GhidraFailed = "Ghidra run failed: ";
     internal const string NoPseudocode = "Pseudocode not exported — re-run with --decompile to include it.";
 
     private readonly string _fileName = Path.GetFileName(binaryPath);
     private readonly List<string> _zwordNotes = [];
     private readonly List<EngineGap> _gaps = [];
+    private readonly List<string> _functionNotes = [];
     private EngineOutcome _outcome;
     private bool _tablesTried;
 
@@ -45,7 +47,7 @@ internal sealed class EngineRun(
     /// <summary>Where the engines are on this computer.</summary>
     public IReadOnlyList<string?> EnginePaths { get; private set; } = [];
 
-    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps);
+    public EngineReport Report => new(Functions.Count > 0 ? EngineOutcome.FunctionsFound : _outcome, _gaps) { FunctionNotes = _functionNotes };
 
     /// <summary>Records why there are no functions. The reason alone is used when functions of an earlier run stay.</summary>
     private void AddGap(string limitation, string? reason)
@@ -56,6 +58,7 @@ internal sealed class EngineRun(
 
     /// <summary>
     /// True for a 32-bit x86 Windows program when the user named no engine. Zword misses many call arguments there.
+    /// A .NET file can have the same header, so the caller checks for that.
     /// </summary>
     internal static bool PrefersGhidra(BinaryDetection detection, NativeEngine engine) =>
         engine == NativeEngine.Auto && detection is { Format: BinaryFormat.Pe, Bitness: 32, Architecture: "x86" };
@@ -95,7 +98,7 @@ internal sealed class EngineRun(
             return;
         }
 
-        var prefersGhidra = PrefersGhidra(detection, options.Engine);
+        var prefersGhidra = PrefersGhidra(detection, options.Engine) && !IsDotNet();
         if (prefersGhidra && selection.GhidraLauncher is not null)
         {
             await RunGhidraFirstAsync(selection.GhidraLauncher, selection.Zword, ct).ConfigureAwait(false);
@@ -137,6 +140,13 @@ internal sealed class EngineRun(
         }
     }
 
+    /// <summary>The native code of a .NET file is only a start-up stub, which is not worth a slow Ghidra run.</summary>
+    private bool IsDotNet()
+    {
+        using var stream = new MemoryStream(image, writable: false);
+        return AppFileClassifier.Classify(stream, _fileName).Kind == AppFileKind.DotNet;
+    }
+
     /// <summary>
     /// Ghidra looks for the functions, and zword, when it is there, only reads the tables. If Ghidra has no functions,
     /// zword looks for them too, in the store it already has.
@@ -164,7 +174,9 @@ internal sealed class EngineRun(
                 zwordError = await SweepWithZwordAsync(zword, ct).ConfigureAwait(false);
             if (zword is not null && zwordError is null)
             {
-                limitations.Add("Used zword for functions because Ghidra failed.");
+                const string UsedZword = "Used zword for functions because Ghidra failed.";
+                limitations.Add(UsedZword);
+                _functionNotes.Add(UsedZword);
                 return;
             }
             if (zwordError is not null)
@@ -272,7 +284,7 @@ internal sealed class EngineRun(
 
         if (sweep is not null)
         {
-            MarkFunctionExports(sweep.Starts);
+            MarkExports(sweep.Starts);
             var (names, namesError) = await client.ReadFunctionNamesAsync(imageId, options.MaxFunctions, ct).ConfigureAwait(false);
             Functions = ApplyNames(sweep.Functions, names);
             FunctionTotal = sweep.TotalFunctions;
@@ -363,13 +375,16 @@ internal sealed class EngineRun(
             tables.Problems.Count == 0 ? ConfidenceLevel.High : ConfidenceLevel.Medium, [.. _zwordNotes, .. tables.Problems]);
     }
 
+    private void MarkExports(IReadOnlySet<ulong> starts) => Tables = Tables is null ? null : Tables with { Exports = WithTypes(Tables.Exports, starts) };
+
     /// <summary>An export is only called a function when an engine found a function start at its address.</summary>
-    private void MarkFunctionExports(IReadOnlySet<ulong> starts)
-    {
-        if (Tables is null)
-            return;
-        Tables = Tables with { Exports = Tables.Exports.Select(e => e.Address is { } a && starts.Contains(a) ? e with { Type = "function" } : e).ToList() };
-    }
+    internal static List<NativeSymbol> WithTypes(IReadOnlyList<NativeSymbol> exports, IReadOnlySet<ulong> starts) =>
+        exports.Select(e => e with { Type = e.Address is { } a && starts.Contains(a) ? "function" : "unknown" }).ToList();
+
+    /// <summary>Entry addresses, without external functions, whose address is not one in this file.</summary>
+    internal static HashSet<ulong> StartsOf(IReadOnlyList<NativeFunction> functions) => functions.Where(f => !f.IsExternal)
+        .Select(f => ZwordSweepParser.TryParseAddress(f.EntryAddress, out var entry) ? entry : (ulong?)null)
+        .OfType<ulong>().ToHashSet();
 
     private List<NativeFunction> ApplyNames(IReadOnlyList<NativeFunction> functions, IReadOnlyDictionary<string, string> names)
     {
@@ -421,6 +436,7 @@ internal sealed class EngineRun(
         }
 
         limitations.AddRange(found);
+        _functionNotes.AddRange(found);
     }
 
     /// <summary>Returns null when functions were recovered, else why not.</summary>
@@ -435,17 +451,14 @@ internal sealed class EngineRun(
         if (ghidra.Export is null)
         {
             var error = ghidra.Error ?? "unknown error";
-            AddGap($"Ghidra run failed: {error}", $"Ghidra run failed: {error}");
+            AddGap(GhidraFailed + error, GhidraFailed + error);
             return error;
         }
 
         providers.Add("ghidra");
         Functions = ghidra.Export.Functions;
         FunctionTotal = ghidra.Export.FunctionCount;
-        // The address of an external function is not one in this file.
-        MarkFunctionExports(Functions.Where(f => !f.IsExternal)
-            .Select(f => ZwordSweepParser.TryParseAddress(f.EntryAddress, out var entry) ? entry : (ulong?)null)
-            .OfType<ulong>().ToHashSet());
+        MarkExports(StartsOf(Functions));
         AddEvidence(EvidenceKind.Derivation, "ghidra", $"language={ghidra.Export.LanguageId} imageBase={ghidra.Export.ImageBase}",
             ConfidenceLevel.High, BuildGhidraLimitations(ghidra.Export, ghidra.FromCache));
         if (ghidra.Export.Truncated)

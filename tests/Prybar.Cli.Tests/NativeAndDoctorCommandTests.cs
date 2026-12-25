@@ -271,6 +271,8 @@ public class NativeAndDoctorCommandTests
             Line(both).Should().StartWith($"Engine: zword ({zword}); for 32-bit Windows programs Ghidra ({ghidra})").And.Contain("Ghidra options apply only to 32-bit Windows programs");
             Line(both with { Engine = NativeEngine.Zword }).Should().StartWith($"Engine: zword ({zword})").And.NotContain("32-bit");
             Line(both with { UseGhidra = false }).Should().NotContain("32-bit");
+            var missing = Path.Combine(folder, "missing");
+            Line(both with { GhidraPath = missing }).Should().StartWith($"Engine: zword ({zword})").And.Contain($"Ghidra was not found at '{missing}'").And.NotContain("apply only");
             Line(both with { ZwordPath = null, Engine = NativeEngine.Ghidra }).Should().Be($"Engine: Ghidra ({ghidra})");
         }
         finally

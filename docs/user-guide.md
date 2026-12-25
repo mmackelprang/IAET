@@ -1275,7 +1275,7 @@ Each `--binary` file has one copy and one entry in the project:
 - The same file name with the same bytes, wherever it is, uses the existing entry. When the first of these files changes later, it gets an entry of its own, so the shared one stays for the others.
 - Another file with the same name gets a new name, such as `b_core.dll` for `b/core.dll`. Prybar prints it, and the report, the prompt and the dashboard show `core.dll (stored as b_core.dll)`. An entry written before Prybar recorded source paths counts as another file, and so does a file you put in `native/binaries/` yourself.
 
-If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing.
+If a run finds no functions or tables (`--engine none`, a missing or a failing engine) and the bytes are unchanged, the results of the earlier run stay with their limitations, and a limitation says so. An engine that starts but returns no functions counts as failing. Ghidra's functions also stay when Ghidra fails later and zword stands in for it; the new import and export tables are used. When a run without `--decompile` changes the engine, the pseudocode of the earlier engine is removed, and a limitation says so.
 
 Results are saved while a run goes on. If a run is stopped or still going on, also one over single files or an APK, the report, the prompt, the exports and the dashboard say that it is not finished. They say how many files were not reached and how many of those have results of an earlier run. The remark goes away when a later run has analyzed these files.
 
@@ -1290,7 +1290,7 @@ Paths on your computer, such as the one of zword, are printed on the console but
 | Value | Behaviour |
 |---|---|
 | `auto` (default) | zword if found, else Ghidra, else static analysis only. If zword fails, Ghidra is used when installed, and the failure is listed as a limitation |
-| `auto`, 32-bit Windows (x86) program | Ghidra if found, because its code for these programs is better. This takes longer. zword, if found, reads the import and export tables. If Ghidra fails or finds no functions, zword looks for them, and the reason is listed as a limitation. Without Ghidra, zword is used, and a limitation says so |
+| `auto`, 32-bit Windows (x86) program | Ghidra if found, because its code for these programs is better. This takes longer. zword, if found, reads the import and export tables. If Ghidra fails or finds no functions, zword looks for them, and the reason is listed as a limitation. Without Ghidra, zword is used, and a limitation says so. A .NET file given with `--binary` does not count as such a program |
 | `zword`, `ghidra` | Only that engine. If it is not found, Prybar prints an error, records an unknown, saves the static results and exits with code 1. It also exits with 1 when the engine runs but recovers no functions from one of the files that has code. With `--app`, it exits with 1 when the engine is missing, breaks down or times out on a file, when a file could not be copied or analyzed, or when it finds functions in none of the files with code |
 | `none` | Static analysis only. No external tool runs, so .NET files are read without ilspycmd |
 

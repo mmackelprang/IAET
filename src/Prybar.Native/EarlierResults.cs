@@ -14,11 +14,16 @@ public static class EarlierResults
         ArgumentNullException.ThrowIfNull(fresh);
         if (earlier is null || earlier.Sha256 != fresh.Sha256)
             return fresh;
-        fresh = KeepPseudocode(earlier, fresh);
+
+        // Zword only stood in for Ghidra, whose earlier functions of the same bytes are better.
+        var ghidraStays = NativeBinaryAnalyzer.FunctionEngine(earlier) == "ghidra" && NativeBinaryAnalyzer.FunctionEngine(fresh) == "zword"
+            && fresh.Engine?.Gaps.Any(g => g.Limitation.StartsWith(EngineRun.GhidraFailed, StringComparison.Ordinal)) == true;
+        fresh = ghidraStays ? WithoutFunctions(fresh) : KeepPseudocode(earlier, fresh);
 
         var keepFunctions = earlier.Functions.Count > 0 && NativeBinaryAnalyzer.FunctionEngine(fresh) is null;
-        // Export types depend on the function starts, so tables stay with the functions they were read with.
-        var keepTables = earlier.Evidence.Any(IsTables) && (keepFunctions || !fresh.Evidence.Any(IsTables));
+        // Export types depend on the function starts, so tables stay with the functions they were read with. When zword
+        // stood in, its new tables are used, and the types are set again below.
+        var keepTables = earlier.Evidence.Any(IsTables) && ((keepFunctions && !ghidraStays) || !fresh.Evidence.Any(IsTables));
         if (!keepFunctions && !keepTables)
             return fresh;
 
@@ -50,6 +55,8 @@ public static class EarlierResults
         };
         if (keepTables)
             result = result with { Imports = earlier.Imports, Exports = earlier.Exports, NeededLibraries = earlier.NeededLibraries, JniBindings = earlier.JniBindings };
+        else if (ghidraStays)
+            result = result with { Exports = EngineRun.WithTypes(fresh.Exports, EngineRun.StartsOf(earlier.Functions)) };
         if (keepFunctions)
         {
             result = result with
@@ -63,14 +70,33 @@ public static class EarlierResults
         return result;
     }
 
+    private static NativeBinaryInfo WithoutFunctions(NativeBinaryInfo fresh)
+    {
+        var evidence = fresh.Evidence.Where(e => !IsFunctions(e)).ToList();
+        return fresh with
+        {
+            Functions = [],
+            FunctionTotal = null,
+            Evidence = evidence,
+            Limitations = fresh.Limitations.Except(fresh.Engine?.FunctionNotes ?? [], StringComparer.Ordinal).ToList(),
+            Providers = fresh.Providers.Where(p => p != "zword" || evidence.Any(IsTables)).ToList(),
+        };
+    }
+
     /// <summary>
     /// A run without <c>--decompile</c> lists functions without their code. It must not remove the code that the same
-    /// engine wrote before.
+    /// engine wrote before. Code of another engine does not fit the new functions, so its loss is only mentioned.
     /// </summary>
     private static NativeBinaryInfo KeepPseudocode(NativeBinaryInfo earlier, NativeBinaryInfo fresh)
     {
-        if (!fresh.Limitations.Contains(EngineRun.NoPseudocode) || NativeBinaryAnalyzer.FunctionEngine(fresh) is not { } engine || engine != NativeBinaryAnalyzer.FunctionEngine(earlier))
+        if (!fresh.Limitations.Contains(EngineRun.NoPseudocode) || NativeBinaryAnalyzer.FunctionEngine(fresh) is not { } engine || NativeBinaryAnalyzer.FunctionEngine(earlier) is not { } earlierEngine)
             return fresh;
+        if (engine != earlierEngine)
+        {
+            var lost = $"The pseudocode of an earlier run by {Label(earlierEngine)} was removed, because the functions are now from {Label(engine)} and this run did not ask for code. Run it again with --decompile to get code back.";
+            // Results are compared with the stored ones more than once in a run.
+            return earlier.Functions.All(f => f.Pseudocode is null) || fresh.Limitations.Contains(lost) ? fresh : fresh with { Limitations = [.. fresh.Limitations, lost] };
+        }
         var code = new Dictionary<string, NativeFunction>(StringComparer.Ordinal);
         foreach (var function in earlier.Functions.Where(f => f.Pseudocode is not null))
             code.TryAdd(function.EntryAddress, function);
@@ -89,6 +115,7 @@ public static class EarlierResults
             Evidence = fresh.Evidence.Select(e => e with { Limitations = Replace(e.Limitations) }).ToList(),
         };
 
+        static string Label(string name) => name == "ghidra" ? "Ghidra" : name;
         List<string> Replace(IReadOnlyList<string> limitations) => limitations.Select(l => l == EngineRun.NoPseudocode ? note : l).ToList();
     }
 

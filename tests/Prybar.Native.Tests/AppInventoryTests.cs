@@ -19,7 +19,7 @@ public sealed class AppInventoryTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     /// <summary>The headers of a PE file and nothing else.</summary>
-    private static byte[] Pe(bool dll = false, bool cli = false, ushort subsystem = 3, bool pe32 = false, int headerAt = 0x80, int directoryCount = 16, int length = 0)
+    internal static byte[] Pe(bool dll = false, bool cli = false, ushort subsystem = 3, bool pe32 = false, int headerAt = 0x80, int directoryCount = 16, int length = 0)
     {
         var image = new byte[Math.Max(length, headerAt + 24 + 240 + (cli ? 40 + 80 : 0))];
         image[0] = (byte)'M';
